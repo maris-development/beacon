@@ -105,8 +105,7 @@ impl TableFunctionImpl for ReadDeltaFunc {
         })?;
         let state = ctx.state();
         let listing_factory = state.config().get_extension::<ListingFactory>().expect("");
-        let (store_url, path) = listing_factory.resolve_store_path(&state, &location)?;
-        let store = state.runtime_env().object_store(&store_url)?;
+        let (store_url, path, store) = listing_factory.resolve_store_path(&state, &location)?;
         let provider = tokio::task::block_in_place(|| {
             self.runtime_handle.block_on(async move {
                 open_delta_provider(ctx, store, &store_url, &path, time_travel).await

@@ -398,30 +398,34 @@ async fn an_insert_is_refused_with_a_reason_and_changes_nothing() {
     );
 }
 
-/// A runtime with a 4-row table at `argo/tbl` in the datasets store, and an
-/// in-memory store at `s3://other` with a 5-row copy at `tbl`.
-async fn two_store_runtime(tag: &str) -> (TestRuntime, tempfile::TempDir) {
+/// A runtime with a 4-row table at `rel` in the datasets store, and an in-memory
+/// store at `s3://other` with a 5-row copy at the same path. Gives the runtime,
+/// the staging directory and `rel`.
+async fn two_store_runtime(tag: &str) -> (TestRuntime, tempfile::TempDir, String) {
+    let (rel, _location) = names(tag);
     let other = Arc::new(InMemory::new());
     let rt = common::runtime_with(tag, {
         let other = other.clone() as Arc<dyn ObjectStore>;
         move |b| b.with_object_store(url::Url::parse("s3://other").unwrap(), other)
     })
     .await;
-    let _local = IcebergFixture::create(rt.tmp_dir(), rt.datasets_dir(), "argo/tbl").await;
+    let _local = IcebergFixture::create(rt.tmp_dir(), rt.datasets_dir(), &rel).await;
 
     let staging = tempfile::tempdir().expect("staging dir");
-    let remote = IcebergFixture::create(staging.path(), staging.path(), "tbl").await;
+    let remote = IcebergFixture::create(staging.path(), staging.path(), &rel).await;
     remote.insert("VALUES (5, 'ship', 3.5)").await;
     remote.publish();
-    upload_dir(&other, &staging.path().join("tbl"), "tbl").await;
-    (rt, staging)
+    upload_dir(&other, &staging.path().join(&rel), &rel).await;
+    (rt, staging, rel)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_iceberg_location_with_a_scheme_reads_its_own_bucket() {
-    let (rt, _staging) = two_store_runtime("iceberg-scheme").await;
-    rt.sql("CREATE EXTERNAL TABLE i STORED AS ICEBERG LOCATION 's3://other/tbl'")
-        .await;
+    let (rt, _staging, rel) = two_store_runtime("scheme").await;
+    rt.sql(&format!(
+        "CREATE EXTERNAL TABLE i STORED AS ICEBERG LOCATION 's3://other/{rel}'"
+    ))
+    .await;
 
     let count = scalar_i64(&rt.sql("SELECT count(*) FROM i").await);
     assert_eq!(count, 5, "the table reads the s3://other copy");
@@ -429,11 +433,15 @@ async fn an_iceberg_location_with_a_scheme_reads_its_own_bucket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_datasets_iceberg_location_is_unchanged() {
-    let (rt, _staging) = two_store_runtime("iceberg-datasets").await;
-    rt.sql("CREATE EXTERNAL TABLE i1 STORED AS ICEBERG LOCATION 'datasets://argo/tbl'")
-        .await;
-    rt.sql("CREATE EXTERNAL TABLE i2 STORED AS ICEBERG LOCATION 'argo/tbl'")
-        .await;
+    let (rt, _staging, rel) = two_store_runtime("datasets").await;
+    rt.sql(&format!(
+        "CREATE EXTERNAL TABLE i1 STORED AS ICEBERG LOCATION 'datasets://{rel}'"
+    ))
+    .await;
+    rt.sql(&format!(
+        "CREATE EXTERNAL TABLE i2 STORED AS ICEBERG LOCATION '{rel}'"
+    ))
+    .await;
 
     for table in ["i1", "i2"] {
         let count = scalar_i64(&rt.sql(&format!("SELECT count(*) FROM {table}")).await);

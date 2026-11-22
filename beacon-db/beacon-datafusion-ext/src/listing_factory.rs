@@ -143,7 +143,8 @@ impl ListingFactory {
         )
     }
 
-    /// Resolve `location` into the store that holds it and the path in that store.
+    /// Resolve `location` into the URL of the store that holds it, the path in that
+    /// store, and the store.
     ///
     /// The rule is [`beacon_object_store::resolve_location`]. In dynamic mode a path
     /// with no scheme is in the `file://` store. The session registry builds a missing
@@ -152,14 +153,16 @@ impl ListingFactory {
         &self,
         session: &dyn Session,
         location: &str,
-    ) -> datafusion::error::Result<(ObjectStoreUrl, String)> {
+    ) -> datafusion::error::Result<(ObjectStoreUrl, String, Arc<dyn object_store::ObjectStore>)>
+    {
         let resolved = beacon_object_store::resolve_location(self.default_store_url(), location)?;
         let store_url = match resolved.store_url {
             Some(url) => url,
             None => ObjectStoreUrl::parse("file://")?,
         };
-        session.runtime_env().object_store(&store_url)?;
-        Ok((store_url, resolved.path.trim_start_matches('/').to_string()))
+        let store = session.runtime_env().object_store(&store_url)?;
+        let path = resolved.path.trim_start_matches('/').to_string();
+        Ok((store_url, path, store))
     }
 
     pub fn rewrite_path(&self, path: &str) -> String {
@@ -431,6 +434,16 @@ mod tests {
         (ObjectStoreUrl::parse(store).unwrap(), path.to_string())
     }
 
+    /// The store URL and path that `resolve_store_path` gives for `location`.
+    fn resolved(
+        factory: &ListingFactory,
+        session: &dyn Session,
+        location: &str,
+    ) -> (ObjectStoreUrl, String) {
+        let (url, path, _store) = factory.resolve_store_path(session, location).unwrap();
+        (url, path)
+    }
+
     #[test]
     fn configured_resolve_store_path_follows_the_rule() {
         let ctx = session_with_stores();
@@ -443,7 +456,7 @@ mod tests {
             ("s3://bucket/a.nc", "s3://bucket", "a.nc"),
         ] {
             assert_eq!(
-                factory.resolve_store_path(&state, location).unwrap(),
+                resolved(&factory, &state, location),
                 store_path(store, path),
                 "location={location}"
             );
@@ -456,16 +469,12 @@ mod tests {
         let state = ctx.state();
         let factory = ListingFactory::dynamic();
         assert_eq!(
-            factory
-                .resolve_store_path(&state, "s3://bucket/prefix/a.parquet")
-                .unwrap(),
+            resolved(&factory, &state, "s3://bucket/prefix/a.parquet"),
             store_path("s3://bucket", "prefix/a.parquet")
         );
         // A path with no scheme is in the local filesystem store.
         assert_eq!(
-            factory
-                .resolve_store_path(&state, "/abs/argo/a.nc")
-                .unwrap(),
+            resolved(&factory, &state, "/abs/argo/a.nc"),
             store_path("file://", "abs/argo/a.nc")
         );
     }

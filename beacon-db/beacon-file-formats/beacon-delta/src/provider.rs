@@ -22,7 +22,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Once};
 
 use anyhow::Context;
-use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::execution::context::SessionState;
 use datafusion::execution::object_store::ObjectStoreUrl;
@@ -242,6 +241,11 @@ fn location_to_prefix(path: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// The table as `store_url` plus the path in it, for error messages.
+fn table_location(store_url: &ObjectStoreUrl, path: &str) -> String {
+    format!("{}{}", store_url.as_str(), path.trim_matches('/'))
+}
+
 /// Mint the per-table synthetic URL whose authority uniquely identifies the
 /// store and table prefix, so its object store gets a distinct registry key.
 fn table_url(store_url: &ObjectStoreUrl, prefix: &str) -> anyhow::Result<Url> {
@@ -268,7 +272,7 @@ async fn load_delta_table(
 
     let prefix = location_to_prefix(path)?;
     let url = table_url(store_url, &prefix)?;
-    let location = format!("{}{prefix}", store_url.as_str());
+    let location = table_location(store_url, &prefix);
 
     // Scope Beacon's datasets store to the table directory. The synthetic URL has
     // an empty path, so delta-rs adds no further prefix and resolves data files
@@ -308,7 +312,7 @@ async fn load_delta_table(
 ///
 /// The provider supports reads, time travel (via `time_travel`), and
 /// `INSERT INTO` (append/overwrite) natively through delta-rs. `store_url` names
-/// `store`; [`ListingFactory::resolve_store_path`] gives both from a `LOCATION`.
+/// `store`; [`resolve_store_path`](beacon_datafusion_ext::listing_factory::ListingFactory::resolve_store_path) gives both from a `LOCATION`.
 pub async fn open_delta_provider(
     ctx: Arc<SessionContext>,
     store: Arc<dyn ObjectStore>,
@@ -352,7 +356,10 @@ pub async fn reopen_delta_provider(
         .table_provider()
         .with_session(Arc::new(session_state.clone()))
         .await
-        .with_context(|| format!("failed to build Delta provider for {path:?}"))?;
+        .with_context(|| {
+            let location = table_location(store_url, path);
+            format!("failed to build Delta provider for {location:?}")
+        })?;
 
     Ok(provider)
 }

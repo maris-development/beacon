@@ -459,6 +459,14 @@ mod tests {
     }
 
     #[test]
+    fn the_same_prefix_in_two_stores_gets_two_keys() {
+        assert_ne!(
+            store_key("datasets:///", "argo/obs"),
+            store_key("s3://other/", "argo/obs")
+        );
+    }
+
+    #[test]
     fn an_unregistered_prefix_names_itself_in_the_error() {
         let error = registered_store("never/registered").unwrap_err();
         assert!(error.to_string().contains("never/registered"), "{error}");

@@ -65,9 +65,8 @@ impl BeaconDeltaTable {
             .config()
             .get_extension::<ListingFactory>()
             .expect("");
-        let (store_url, path) =
+        let (store_url, path, store) =
             listing_factory.resolve_store_path(session, &self.definition.location)?;
-        let store = session.runtime_env().object_store(&store_url)?;
 
         reopen_delta_provider(session, store, &store_url, &path, self.time_travel.clone())
             .await

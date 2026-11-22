@@ -110,8 +110,7 @@ impl TableFunctionImpl for ReadIcebergFunc {
                     "read_iceberg requires a ListingFactory extension"
                 )
             })?;
-        let (store_url, path) = listing_factory.resolve_store_path(&state, &location)?;
-        let store = state.runtime_env().object_store(&store_url)?;
+        let (store_url, path, store) = listing_factory.resolve_store_path(&state, &location)?;
 
         let opened = tokio::task::block_in_place(|| {
             self.runtime_handle.block_on(async move {

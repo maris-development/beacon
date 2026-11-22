@@ -43,25 +43,24 @@ impl TableDefinition for IcebergTableDefinition {
             .config()
             .get_extension::<ListingFactory>()
             .expect("Iceberg table requires a ListingFactory extension");
-        let (store_url, path) = listing_factory.resolve_store_path(&state, &self.location)?;
+        let (store_url, path, store) =
+            listing_factory.resolve_store_path(&state, &self.location)?;
         if listing_factory
             .default_store_url()
             .is_some_and(|datasets| *datasets != store_url)
         {
             tracing::warn!(table = %self.name, store = %store_url, "table location names its own store; before this release it read the datasets store");
         }
-        let store = state.runtime_env().object_store(&store_url)?;
 
         let snapshot_id = snapshot_id_from_options(&self.options)?;
         let prefix = location_to_prefix(&path)?;
-        let opened =
-            open_iceberg_table(store.clone(), &store_url, &prefix, None, snapshot_id).await?;
+        let opened = open_iceberg_table(store, &store_url, &prefix, None, snapshot_id).await?;
 
         // Wrap so the catalog can recover this definition from the registered
         // provider when persisting/reloading `table.json`, and so later queries
         // follow the table as another system writes it.
         Ok(Arc::new(BeaconIcebergTable::new(
-            store,
+            state.runtime_env().object_store_registry.clone(),
             store_url,
             prefix,
             self.clone(),
