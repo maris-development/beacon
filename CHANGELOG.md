@@ -52,8 +52,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 - **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
   one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
   `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret change applies to the next
-  read, with no restart. A table over another bucket needs `CREATE PERSISTENT SECRET` or the
-  environment, because a plain secret is lost at restart. Icechunk reads S3 secrets too. See
+  read, with no restart. Beacon forgets a plain secret when the server stops. A table over
+  another bucket therefore needs `CREATE PERSISTENT SECRET` or the environment. Only a super-user
+  can run `CREATE SECRET`. Icechunk reads S3 secrets too. See
   [Secrets](docs/docs/2.1.0-rc3/sql/secrets.md).
 
 ### Changed
@@ -62,14 +63,17 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   table with `LOCATION 's3://other/tbl'` now reads the bucket `other`. Before, Beacon removed the
   scheme and read `other/tbl` in the datasets store. Beacon logs a warning when it loads such a
   table. Change the `LOCATION` to `other/tbl` to keep the old target.
-- **Only a super-user can read by URL scheme.** A `read_*` function, `read_*_schema`,
-  `list_datasets()`, `read_delta`, `read_iceberg`, `read_icechunk`, a plugin `read_<format>` and
-  the `from` of a JSON query refuse a path with a scheme other than `datasets://` for other
-  callers, also when `BEACON_AUTH_ENFORCE` is off. A read of a table needs only the table grant,
-  wherever its files are.
+- **Only a super-user can read by URL scheme.** For other callers, these sources refuse a path
+  with a scheme other than `datasets://`, also when `BEACON_AUTH_ENFORCE` is off:
+  - the `read_*` and `read_*_schema` functions, and `list_datasets()`
+  - `read_delta`, `read_iceberg` and `read_icechunk`
+  - the `read_<format>` function of a plugin
+  - the `from` of a JSON query
+
+  A read of a table needs only the table grant, wherever its files are.
 - **An absolute path names the datasets store.** With a datasets store, `/obs/a.parquet` is
   `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
-  `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets root.
+  `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets store.
 - **A storage secret scope names a bucket, not a path.** `SCOPE 's3://bucket/obs'` fails.
 
 - **The server owns users and roles.** The engine has no users, no roles and no identity. The server

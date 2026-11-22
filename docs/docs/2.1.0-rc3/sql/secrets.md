@@ -7,6 +7,8 @@ description: CREATE SECRET stores credentials under a name. A storage secret giv
 `CREATE SECRET` stores a credential under a name. The credential never appears in the statement
 that uses it, and never appears in a log. Beacon has two kinds of secrets:
 
+Only a super-user can run `CREATE SECRET` and `CREATE PERSISTENT SECRET`.
+
 - A **storage secret** (`TYPE S3`, `GCS` or `AZURE`) gives the credentials of one bucket or of one
   backend. Beacon uses it when a path or a `LOCATION` names that bucket with a scheme.
 - A **Beacon secret** (`TYPE BEACON`) gives the credentials for
@@ -46,6 +48,8 @@ for each caller with the table grant. See
 | `GCS` | `GS` | `gs://` |
 | `AZURE` | `AZ` | `az://`, `azure://`, `abfs://`, `abfss://`, `wasb://`, `wasbs://`, `adl://` |
 
+With no `SCOPE`, an `AZURE` secret covers `az://` only.
+
 `TYPE HTTP` secrets have no effect. Beacon reads an `https://` URL without credentials.
 
 ### Options
@@ -61,8 +65,8 @@ for each caller with the table grant. See
 | `SKIP_SIGNATURE` | `'true'` sends requests with no signature, for a public bucket |
 | `SCOPE` | The backend or the bucket that the secret covers |
 
-Beacon does not find the region of a bucket. Give `REGION` for a bucket in another region than the
-environment of the server.
+Beacon does not find the region of a bucket. Give `REGION` for a bucket in a region other than
+`AWS_REGION`.
 
 A public bucket needs no keys:
 
@@ -96,7 +100,7 @@ A scope with a path fails:
 
 ```sql
 CREATE SECRET a (TYPE S3, SCOPE 's3://other-bucket/obs');
--- error: a storage secret scope names a bucket, not a path
+-- error: a storage secret scope names a bucket, not a path: 's3://other-bucket/obs'
 ```
 
 Two secrets can cover one bucket. Then the secret with the longest scope applies. A bucket that no
@@ -106,7 +110,7 @@ A new, changed or dropped secret applies to the next read. You restart nothing.
 
 ### Tables over another bucket
 
-A table keeps its `LOCATION`, not its credentials. A plain `CREATE SECRET` is lost when the server
+A table keeps its `LOCATION`, not its credentials. Beacon forgets a plain secret when the server
 stops. After a restart, a table over another bucket then has no credentials. Use one of these:
 
 - `CREATE PERSISTENT SECRET`. See [Session or persistent](#session-or-persistent).
@@ -149,7 +153,7 @@ DROP SECRET IF EXISTS wod;
 ## Session or persistent
 
 A plain `CREATE SECRET` lives in the **session only**. Beacon holds it in memory and forgets it when
-the session ends. On a server, the secret is lost when the server stops.
+the session ends. Beacon forgets a plain secret when the server stops.
 
 `CREATE PERSISTENT SECRET` writes it **into `beacon.db`, encrypted** with XChaCha20-Poly1305. Beacon
 reloads it when it opens the file:
@@ -174,4 +178,4 @@ drop each persistent secret. Create each one again under the new key.
 - [Object Storage](/docs/2.1.0-rc3/data-sources/object-storage): the datasets store and other buckets
 - [ATTACH](/docs/2.1.0-rc3/data-sources/attach): mirror a remote catalog
 - [Remote Tables](/docs/2.1.0-rc3/sql/remote-tables): one remote table instead of a whole catalog
-- [Access Control](/docs/2.1.0-rc3/security/access-control): who may run `CREATE SECRET`
+- [Access Control](/docs/2.1.0-rc3/security/access-control#the-model-at-a-glance): who may run `CREATE SECRET`

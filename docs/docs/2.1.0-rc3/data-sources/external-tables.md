@@ -70,9 +70,9 @@ STORED AS PARQUET
 LOCATION 's3://other-bucket/obs/';
 ```
 
-A caller with the table grant reads `other_obs`. The caller needs no other grant. A plain
-`CREATE SECRET` is lost when the server stops, so use `CREATE PERSISTENT SECRET` or the environment
-of the server. See [Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket).
+A caller with the table grant reads `other_obs`. The caller needs no other grant. Beacon forgets
+a plain secret when the server stops. Use `CREATE PERSISTENT SECRET` or the environment of the
+server. See [Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket).
 
 ### Local files
 

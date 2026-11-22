@@ -81,7 +81,7 @@ STORED AS ICEBERG
 LOCATION 'iceberg/ocean_profiles'
 ```
 
-Beacon resolves a location with no scheme against the datasets root. The default Docker container
+Beacon resolves a location with no scheme against the datasets store. The default Docker container
 uses `/beacon/data/datasets`. An object store uses the configured bucket and prefix. Beacon reads
 the columns from the table metadata. Declare no columns.
 

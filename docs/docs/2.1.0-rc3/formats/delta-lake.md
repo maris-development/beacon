@@ -80,7 +80,7 @@ STORED AS DELTA
 LOCATION 'delta/ocean_profiles'
 ```
 
-Beacon resolves a path with no scheme against its dataset storage root. In the default Docker
+Beacon resolves a path with no scheme against its datasets store. In the default Docker
 container the root is `/beacon/data/datasets`. On object storage the root is the S3 prefix. Beacon
 reads the schema from the transaction log. You declare no columns.
 

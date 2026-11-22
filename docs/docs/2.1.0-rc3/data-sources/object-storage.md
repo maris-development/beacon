@@ -16,7 +16,7 @@ also name another bucket with a URL scheme, such as `s3://other-bucket/obs/`. Se
 ## Queries do not name the store
 
 This is the part that matters when you write SQL. **A path with no scheme is relative to the
-datasets root.** The same query text works on a local server and on a bucket-backed one:
+datasets store.** The same query text works on a local server and on a bucket-backed one:
 
 ```sql
 SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
@@ -45,7 +45,7 @@ Beacon uses one rule for each table `LOCATION` and for each path in a `read_*` f
 | Path | Store |
 | --- | --- |
 | `obs/a.parquet` | The datasets store |
-| `/obs/a.parquet` | The datasets store. A leading `/` has no effect: this is `obs/a.parquet`. |
+| `/obs/a.parquet` | The datasets store. Beacon removes the leading `/`. |
 | `datasets://obs/a.parquet` | The datasets store |
 | `s3://other-bucket/obs/` | The bucket `other-bucket` |
 | `gs://bucket/obs/`, `az://container/obs/` | That Google Cloud Storage bucket or Azure container |
@@ -74,11 +74,14 @@ a new target. For other callers, a `read_*` path with a scheme fails with this e
 permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store
 ```
 
-This rule applies to each function that reads files by path: the `read_*` functions, the
-`read_*_schema` functions, `list_datasets()`, the `read_<format>` function of a plugin,
-`read_delta`, `read_iceberg`, `read_icechunk` and the `from` of a
-[JSON query](/docs/2.1.0-rc3/api/querying/json). The embedded database has no users, so it
-allows each scheme.
+This rule applies to each source that reads files by path:
+
+- the `read_*` and `read_*_schema` functions, and `list_datasets()`
+- `read_delta`, `read_iceberg` and `read_icechunk`
+- the `read_<format>` function of a plugin
+- the `from` of a [JSON query](/docs/2.1.0-rc3/api/querying/json)
+
+The embedded database has no users, so it allows each scheme.
 
 ## Point a server at a bucket
 
@@ -115,7 +118,8 @@ also covers virtual-hosted addressing and plain HTTP endpoints for a local MinIO
 ## Read another bucket
 
 A super-user can create a table over a bucket that is not the datasets store. Give the credentials
-of that bucket with a [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets):
+of that bucket with a [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets). Only a
+super-user can run `CREATE SECRET` and `CREATE PERSISTENT SECRET`.
 
 ```sql
 CREATE PERSISTENT SECRET other (
@@ -136,7 +140,7 @@ A caller with a grant on `other_obs` reads the table. The caller needs no grant 
 - A bucket without a secret uses the `AWS_*` environment of the server.
 - Beacon does not find the region of a bucket. Give `REGION` in the secret of a bucket in another
   region.
-- A plain `CREATE SECRET` is lost when the server stops. A table over another bucket then fails
+- Beacon forgets a plain secret when the server stops. A table over another bucket then fails
   after a restart. Use `CREATE PERSISTENT SECRET`, or give the credentials in the environment.
 - A new or changed secret applies to the next read. You restart nothing.
 
@@ -150,6 +154,8 @@ On a server, `file://` names the **local datasets directory**, `BEACON_DATA_DIR/
   `file:///obs/a.nc` is in the local datasets directory. Use this for a volume that you mount into
   the container next to the bucket.
 - A `file://` URL with a host, such as `file://localhost/obs`, fails.
+- [Icechunk](/docs/2.1.0-rc3/formats/icechunk#storage) refuses `file://` when Beacon has a datasets
+  store.
 
 The embedded database with an S3 datasets store has no local datasets directory. There, a
 `file://` path fails with this error:

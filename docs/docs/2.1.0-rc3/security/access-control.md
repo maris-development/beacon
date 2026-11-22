@@ -23,6 +23,8 @@ model of Beacon.
 - **Authorization controls reads.** A grant and a deny belong to a role. Beacon
   applies them when a query scans a table or a file. You cannot grant a write or a
   management action to a role. Those actions need the super-user.
+- **Only the super-user manages secrets.** `CREATE SECRET`, `CREATE PERSISTENT SECRET` and
+  `DROP SECRET` need the super-user. See [Secrets](/docs/2.1.0-rc3/sql/secrets).
 - **A deny wins. The default is deny.** With enforcement on, Beacon allows a read
   only with a matching grant and without a matching deny.
 

@@ -130,8 +130,9 @@ hold a scheme, and each caller with the table grant reads the table. See
 ### Can I query a second bucket with `CREATE SECRET`?
 
 Yes. Create a storage secret with the scope of the bucket. Then create a table with
-`LOCATION 's3://other-bucket/…'`. Only a super-user can create a table. Give `REGION` when the bucket is in another region.
-Use `CREATE PERSISTENT SECRET`, because a plain secret is lost when the server stops. See
+`LOCATION 's3://other-bucket/…'`. Only a super-user can run `CREATE SECRET` and create a table.
+Give `REGION` when the bucket is in another region. Beacon forgets a plain secret when the server
+stops. Use `CREATE PERSISTENT SECRET`. See
 [Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket) and
 [Secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets).
 
