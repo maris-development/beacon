@@ -249,6 +249,7 @@ async fn copy_to_an_absolute_path_writes_inside_the_datasets_directory() {
         .find(|path| path.ends_with(Path::new(&folder).join("out.parquet")))
         .expect("the COPY output is inside the datasets directory");
     // On Windows the drive of the absolute path becomes one more folder level.
-    #[cfg(not(windows))]
-    assert_eq!(written, dirs.datasets.join(&folder).join("out.parquet"));
+    if cfg!(not(windows)) {
+        assert_eq!(written, dirs.datasets.join(&folder).join("out.parquet"));
+    }
 }
