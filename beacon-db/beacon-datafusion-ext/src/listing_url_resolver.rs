@@ -12,14 +12,11 @@ use crate::object_store_registry::{build_object_store, store_key_url};
 /// Resolve a user-supplied glob/path into a DataFusion [`ListingTableUrl`],
 /// registering the backing object store on demand when the path carries its own scheme.
 ///
-/// Resolution rules (the `default_store_url` and an in-path scheme are mutually
-/// exclusive):
-/// - `Some(default)` + a schemed path (`s3://…`) → **error**: the default is
-///   prepended, so a schemed path would be nonsensical.
-/// - `Some(default)` + a relative path → prepend the default store URL (the
-///   historical behavior). The default store must already be registered.
-/// - `None` + a schemed path → use the scheme verbatim; if it is a remote
-///   backend (`s3`/`gs`/`az`/`http`…) and not yet registered, build the store
+/// Resolution rules:
+/// - `Some(default)` + a relative path or a `datasets://` path → prepend the
+///   default store URL. The default store must already be registered.
+/// - A schemed path (`s3://…`, also `file://` next to a default store) → use
+///   the scheme verbatim; if its store is not yet registered, build the store
 ///   from the environment and register it on `registry`.
 /// - `None` + a relative/absolute path → treat it as a **local** filesystem
 ///   path (`file://` + the absolute path), ensuring the local store is
@@ -47,20 +44,24 @@ pub fn parse_listing_table_url(
     // - The local branch preserves directory semantics (trailing slash), which
     //   the verbatim-scheme path did not.
     //
-    // With a default store the rewrite is skipped, so the mutual-exclusion check
-    // below still rejects a schemed path instead of silently treating it as
-    // relative to the default store.
+    // With a default store the rewrite is skipped, so `file://` keeps its scheme
+    // and goes to the registry instead of the default store.
     let normalized = match default_store_url
         .is_none()
         .then(|| strip_file_scheme(normalized.as_ref()))
         .flatten()
     {
-        Some(local) => std::borrow::Cow::Owned(
-            strip_windows_verbatim_prefix(&local).into_owned(),
-        ),
+        Some(local) => std::borrow::Cow::Owned(strip_windows_verbatim_prefix(&local).into_owned()),
         None => normalized,
     };
     let glob_path = normalized.as_ref();
+    // `datasets://` names the default store, so its path is relative.
+    let glob_path = match scheme_of(glob_path) {
+        Some(scheme) if default_store_url.is_some() && scheme.eq_ignore_ascii_case("datasets") => {
+            glob_path[scheme.len() + "://".len()..].trim_start_matches('/')
+        }
+        _ => glob_path,
+    };
 
     // Split the path into (base, optional glob) and detect a leading scheme
     // (e.g. `s3://`) on the raw input.
@@ -69,13 +70,6 @@ pub fn parse_listing_table_url(
 
     // Build the complete base URL string (no glob yet), per the branch.
     let mut full_path: String = match (default_store_url.as_ref(), scheme) {
-        // Mutually exclusive: a default store URL AND a schemed path.
-        (Some(_), Some(scheme)) => {
-            return Err(exec_datafusion_err!(
-                "a default object store URL was provided but the path already \
-                 contains a `{scheme}://` scheme; these are mutually exclusive"
-            ));
-        }
         // Default store URL + relative path → prepend the default (historical
         // behavior). Verify the default store is registered first.
         (Some(default), None) => {
@@ -100,9 +94,9 @@ pub fn parse_listing_table_url(
             }
             prefix
         }
-        // No default + schemed path → the path carries its own store. Lazily
-        // build + register the backing store, then use the path verbatim.
-        (None, Some(_)) => {
+        // A schemed path carries its own store. Lazily build + register the
+        // backing store, then use the path verbatim.
+        (_, Some(_)) => {
             let base_str = base_path.as_os_str().to_string_lossy().replace('\\', "/");
             let base_url = Url::parse(&base_str)
                 .map_err(|e| exec_datafusion_err!("failed to parse URL {base_str}: {e}"))?;
@@ -125,8 +119,7 @@ pub fn parse_listing_table_url(
             // listed instead. `Url::from_file_path` drops the trailing separator,
             // so restore it when the input asked for a directory (trailing
             // separator) or the path is in fact a directory.
-            let is_dir =
-                glob_path.ends_with('/') || glob_path.ends_with('\\') || abs.is_dir();
+            let is_dir = glob_path.ends_with('/') || glob_path.ends_with('\\') || abs.is_dir();
             if is_dir && !url.ends_with('/') {
                 url.push('/');
             }
@@ -411,12 +404,30 @@ mod tests {
     }
 
     #[test]
-    fn test_default_store_with_scheme_in_path_errors() {
+    fn a_scheme_next_to_a_default_store_uses_its_own_store() {
+        let registry = registry_with_datasets();
+        registry.register_store(
+            &Url::parse("s3://other").unwrap(),
+            Arc::new(InMemory::new()),
+        );
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        let url = parse_listing_table_url(Some(store_url), "s3://other/obs/*.parquet", &registry)
+            .unwrap();
+        assert_eq!(url.object_store().as_str(), "s3://other/");
+        assert_eq!(url.prefix().as_ref(), "obs");
+        assert_eq!(
+            url.get_glob().as_ref().map(glob::Pattern::as_str),
+            Some("*.parquet")
+        );
+    }
+
+    #[test]
+    fn datasets_scheme_resolves_in_the_default_store() {
         let registry = registry_with_datasets();
         let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
-        // A schemed path combined with a default store URL is rejected.
-        let res = parse_listing_table_url(Some(store_url), "s3://bucket/x.parquet", &registry);
-        assert!(res.is_err(), "expected error for default + schemed path");
+        let url = parse_listing_table_url(Some(store_url), "datasets://obs/", &registry).unwrap();
+        assert_eq!(url.object_store().as_str(), "datasets:///");
+        assert_eq!(url.prefix().as_ref(), "obs");
     }
 
     #[test]
@@ -502,7 +513,10 @@ mod tests {
             r"\\server\share\x.nc"
         );
         // Plain paths are untouched.
-        assert_eq!(strip_windows_verbatim_prefix(r"C:\data\x.nc"), r"C:\data\x.nc");
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"C:\data\x.nc"),
+            r"C:\data\x.nc"
+        );
         assert_eq!(strip_windows_verbatim_prefix("rel/x.nc"), "rel/x.nc");
     }
 
@@ -529,18 +543,35 @@ mod tests {
             "a file:// URL must resolve identically to the bare path"
         );
         // Not degenerate: the location survived rather than collapsing to the root.
-        assert!(from_url.as_str().len() > "file:///".len(), "url={}", from_url.as_str());
+        assert!(
+            from_url.as_str().len() > "file:///".len(),
+            "url={}",
+            from_url.as_str()
+        );
         // Trailing slash preserved, so the directory is listed, not opened.
-        assert!(from_url.as_str().ends_with('/'), "url={}", from_url.as_str());
+        assert!(
+            from_url.as_str().ends_with('/'),
+            "url={}",
+            from_url.as_str()
+        );
     }
 
     #[test]
     fn strip_file_scheme_handles_each_authority_form() {
         // Rooted POSIX path.
-        assert_eq!(strip_file_scheme("file:///data/x.nc").as_deref(), Some("/data/x.nc"));
+        assert_eq!(
+            strip_file_scheme("file:///data/x.nc").as_deref(),
+            Some("/data/x.nc")
+        );
         // Drive letter, with and without the extra slash.
-        assert_eq!(strip_file_scheme("file:///C:/data/x.nc").as_deref(), Some("C:/data/x.nc"));
-        assert_eq!(strip_file_scheme("file://C:/data/x.nc").as_deref(), Some("C:/data/x.nc"));
+        assert_eq!(
+            strip_file_scheme("file:///C:/data/x.nc").as_deref(),
+            Some("C:/data/x.nc")
+        );
+        assert_eq!(
+            strip_file_scheme("file://C:/data/x.nc").as_deref(),
+            Some("C:/data/x.nc")
+        );
         // Schemes are case-insensitive.
         assert_eq!(strip_file_scheme("FILE:///data").as_deref(), Some("/data"));
         // A non-drive authority stays a UNC path.
@@ -554,19 +585,19 @@ mod tests {
         assert_eq!(strip_file_scheme("file"), None);
     }
 
-    /// With a default store configured, a `file://` path stays schemed so the
-    /// mutual-exclusion check rejects it — rather than being silently rewritten
-    /// into a path relative to the default store.
+    /// With a default store, `file://` is not made relative to the default store.
     #[test]
-    fn file_url_with_a_default_store_is_still_rejected() {
+    fn file_url_with_a_default_store_uses_the_registry() {
         let registry = registry_with_datasets();
-        let err = parse_listing_table_url(
+        registry.register_store(&Url::parse("file://").unwrap(), Arc::new(InMemory::new()));
+        let url = parse_listing_table_url(
             Some(ObjectStoreUrl::parse("datasets://").unwrap()),
             "file:///data/x.nc",
             &registry,
         )
-        .expect_err("a schemed path plus a default store must not resolve");
-        assert!(err.to_string().contains("mutually exclusive"), "got: {err}");
+        .unwrap();
+        assert_eq!(url.object_store().as_str(), "file:///");
+        assert_eq!(url.prefix().as_ref(), "data/x.nc");
     }
 
     #[cfg(windows)]
@@ -577,16 +608,36 @@ mod tests {
         // Backslash drive path with a space in a directory name.
         let url =
             parse_listing_table_url(None, r"D:\rws-inlaad\RWS DataV2\test.nc", &registry).unwrap();
-        assert!(url.as_str().starts_with("file:///D:/"), "url={}", url.as_str());
+        assert!(
+            url.as_str().starts_with("file:///D:/"),
+            "url={}",
+            url.as_str()
+        );
         // The space is percent-encoded in the URL.
-        assert!(url.as_str().contains("RWS%20DataV2"), "url={}", url.as_str());
-        assert!(url.get_glob().is_none(), "unexpected glob: {:?}", url.get_glob());
+        assert!(
+            url.as_str().contains("RWS%20DataV2"),
+            "url={}",
+            url.as_str()
+        );
+        assert!(
+            url.get_glob().is_none(),
+            "unexpected glob: {:?}",
+            url.get_glob()
+        );
 
         // Forward-slash drive path with a doubled separator (`C://…`) must be
         // treated as a local file, not a `c://` object store.
         let url = parse_listing_table_url(None, "C://some_user/file.nc", &registry).unwrap();
-        assert!(url.as_str().starts_with("file:///C:/"), "url={}", url.as_str());
-        assert!(url.as_str().contains("some_user/file.nc"), "url={}", url.as_str());
+        assert!(
+            url.as_str().starts_with("file:///C:/"),
+            "url={}",
+            url.as_str()
+        );
+        assert!(
+            url.as_str().contains("some_user/file.nc"),
+            "url={}",
+            url.as_str()
+        );
     }
 
     #[cfg(windows)]
@@ -595,8 +646,7 @@ mod tests {
         // A `\\?\C:\...\*.nc` path must resolve to a `file://` URL whose glob is
         // exactly `*.nc` — the `?` in the verbatim prefix must not leak in.
         let registry = DefaultObjectStoreRegistry::new();
-        let url =
-            parse_listing_table_url(None, r"\\?\C:\data\dir\*.nc", &registry).unwrap();
+        let url = parse_listing_table_url(None, r"\\?\C:\data\dir\*.nc", &registry).unwrap();
         assert!(url.as_str().starts_with("file:///"), "url={}", url.as_str());
         assert!(url.as_str().contains("C:/data/dir"), "url={}", url.as_str());
         assert_eq!(

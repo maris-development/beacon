@@ -103,7 +103,20 @@ mod tests {
         let found = host.resolve("datasets://obs/a.txt").unwrap();
         assert_eq!(found.store_url.unwrap().as_str(), "datasets:///");
         assert_eq!(found.path, "obs/a.txt");
-        let found = host.resolve("/data/a.txt").unwrap();
-        assert_eq!(found.store_url, None);
+    }
+
+    #[test]
+    fn the_host_sends_a_scheme_to_its_own_store() {
+        let host = BeaconHost {
+            stores: Arc::new(DefaultObjectStoreRegistry::new()),
+            datasets_url: Some(ObjectStoreUrl::parse("datasets://").unwrap()),
+            datasets_base_url: None,
+        };
+        let found = host.resolve("s3://other/obs/a.txt").unwrap();
+        assert_eq!(found.store_url.unwrap().as_str(), "s3://other/");
+        assert_eq!(found.path, "obs/a.txt");
+        let found = host.resolve("/obs/a.txt").unwrap();
+        assert_eq!(found.store_url.unwrap().as_str(), "datasets:///");
+        assert_eq!(found.path, "obs/a.txt");
     }
 }

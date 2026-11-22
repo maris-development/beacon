@@ -37,43 +37,54 @@ fn split_scheme(location: &str) -> Option<(&str, &str)> {
 /// Resolves `location` for a Beacon with the datasets store `datasets_url`, or with none.
 ///
 /// - A relative location is a path in the datasets store.
+/// - An absolute path is a path in the datasets store, without the leading `/` or drive.
 /// - `datasets://a/b` and `datasets:///a/b` are the path `a/b` in the datasets store.
 /// - A location with another scheme gives the store `scheme://authority` and its path.
 ///   The path keeps a query string and percent codes as text.
-/// - An absolute local path stays, with no store.
-/// - Without a datasets store, a relative location stays, with no store.
+/// - Without a datasets store, a location with no scheme stays, with no store.
 pub fn resolve_location(datasets_url: Option<&ObjectStoreUrl>, location: &str) -> Result<Location> {
-    if let Some((scheme, rest)) = split_scheme(location) {
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let datasets_authority = datasets_url
-            .and_then(|url| split_scheme(url.as_str()))
-            .filter(|(found, _)| found.eq_ignore_ascii_case(scheme))
-            .map(|(_, rest)| rest.trim_end_matches('/'));
-        let in_datasets = match datasets_authority {
-            // The registry keys a store by scheme and authority, so the first segment is path.
-            Some("") => Some(rest.trim_start_matches('/')),
-            Some(found) if found.eq_ignore_ascii_case(authority) => Some(path),
-            _ => None,
-        };
-        if let Some(path) = in_datasets {
-            return Ok(Location {
-                store_url: datasets_url.cloned(),
-                path: path.to_string(),
-            });
-        }
-        return Ok(Location {
-            store_url: Some(ObjectStoreUrl::parse(format!("{scheme}://{authority}"))?),
-            path: path.to_string(),
+    let scheme = split_scheme(location);
+    let Some(datasets_url) = datasets_url else {
+        return Ok(match scheme {
+            Some((scheme, rest)) => in_own_store(scheme, rest)?,
+            None => Location {
+                store_url: None,
+                path: location.to_string(),
+            },
         });
-    }
-    let store_url = match is_absolute_path(location) {
-        true => None,
-        false => datasets_url.cloned(),
+    };
+    let path = match scheme {
+        // The registry keys a store by scheme and authority, so the first segment is path.
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("datasets") => {
+            rest.trim_start_matches('/')
+        }
+        Some((scheme, rest)) => return in_own_store(scheme, rest),
+        None if is_absolute_path(location) => strip_root(location),
+        None => location,
     };
     Ok(Location {
-        store_url,
-        path: location.to_string(),
+        store_url: Some(datasets_url.clone()),
+        path: path.to_string(),
     })
+}
+
+/// Gives the store `scheme://authority` and the path after the authority.
+fn in_own_store(scheme: &str, rest: &str) -> Result<Location> {
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    Ok(Location {
+        store_url: Some(ObjectStoreUrl::parse(format!("{scheme}://{authority}"))?),
+        path: path.to_string(),
+    })
+}
+
+/// Removes the drive and the leading separators of an absolute path.
+fn strip_root(location: &str) -> &str {
+    let bytes = location.as_bytes();
+    let rest = match bytes.get(1) {
+        Some(b':') if bytes[0].is_ascii_alphabetic() => &location[2..],
+        _ => location,
+    };
+    rest.trim_start_matches(['/', '\\'])
 }
 
 #[cfg(test)]
@@ -116,10 +127,14 @@ mod tests {
                 Some("https://example.com/".to_string()),
                 "api",
             ),
-            ("/beacon/data/x.lance", None, "/beacon/data/x.lance"),
-            (r"C:\data\x.lance", None, r"C:\data\x.lance"),
-            ("C:/data/x.lance", None, "C:/data/x.lance"),
-            ("C://data/x", None, "C://data/x"),
+            (
+                "/beacon/data/x.lance",
+                datasets.clone(),
+                "beacon/data/x.lance",
+            ),
+            (r"C:\data\x.lance", datasets.clone(), r"data\x.lance"),
+            ("C:/data/x.lance", datasets.clone(), "data/x.lance"),
+            ("C://data/x", datasets.clone(), "data/x"),
             (
                 "file:///beacon/data/x",
                 Some("file:///".to_string()),
@@ -135,15 +150,37 @@ mod tests {
     }
 
     #[test]
-    fn a_datasets_store_with_an_authority_matches_only_that_authority() {
-        let datasets = Some("s3://bucket/".to_string());
+    fn datasets_scheme_maps_to_the_datasets_store() {
+        let datasets = Some("datasets:///".to_string());
         assert_eq!(
-            resolved(Some("s3://bucket"), "obs/a"),
+            resolved(Some("datasets://"), "datasets://obs/a"),
             (datasets.clone(), "obs/a".to_string())
         );
         assert_eq!(
-            resolved(Some("s3://bucket"), "s3://bucket/obs/a"),
+            resolved(Some("datasets://"), "DATASETS:///obs/a"),
             (datasets, "obs/a".to_string())
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_resolves_in_the_datasets_store() {
+        assert_eq!(
+            resolved(Some("datasets://"), "/obs/a"),
+            (Some("datasets:///".to_string()), "obs/a".to_string())
+        );
+        assert_eq!(resolved(None, "/obs/a"), (None, "/obs/a".to_string()));
+    }
+
+    #[test]
+    fn a_scheme_resolves_in_its_own_store() {
+        let bucket = Some("s3://bucket/".to_string());
+        assert_eq!(
+            resolved(Some("s3://bucket"), "obs/a"),
+            (bucket.clone(), "obs/a".to_string())
+        );
+        assert_eq!(
+            resolved(Some("s3://bucket"), "s3://bucket/obs/a"),
+            (bucket, "obs/a".to_string())
         );
         assert_eq!(
             resolved(Some("s3://bucket"), "s3://other/obs/a"),
