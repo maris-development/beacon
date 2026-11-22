@@ -1,25 +1,118 @@
 ---
-description: CREATE SECRET stores the credentials for ATTACH to a remote Beacon server as a named secret. A secret lives in the session or encrypted in the beacon.db file.
+description: CREATE SECRET stores credentials under a name. A storage secret gives the credentials of one bucket or one backend. A BEACON secret gives the credentials for ATTACH to a remote Beacon server.
 ---
 
 # Secrets
 
-`CREATE SECRET` stores a credential under a name. [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach)
-then uses that name to reach a remote Beacon server. The credential never appears in the statement
-that uses it, and never appears in a log.
+`CREATE SECRET` stores a credential under a name. The credential never appears in the statement
+that uses it, and never appears in a log. Beacon has two kinds of secrets:
 
-::: info Storage credentials are not secrets
-A server reads its datasets from **one** store: either a local directory or **one** S3-compatible
-bucket. That store is chosen at startup, by
-[configuration](/docs/2.1.0-rc3/server/configuration), and it takes its credentials from the
-standard `AWS_*` environment chain. There is nothing to declare in SQL. See
+- A **storage secret** (`TYPE S3`, `GCS` or `AZURE`) gives the credentials of one bucket or of one
+  backend. Beacon uses it when a path or a `LOCATION` names that bucket with a scheme.
+- A **Beacon secret** (`TYPE BEACON`) gives the credentials for
+  [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach) to a remote Beacon server.
+
+::: info The datasets store takes no secret
+A path with no scheme names the datasets store. The configuration selects that store at startup,
+and the store takes its credentials from the standard `AWS_*` environment chain. See
 [Object Storage](/docs/2.1.0-rc3/data-sources/object-storage).
-
-A secret covers the one case that the configuration cannot. It holds the credentials for **another
-Beacon server**. You choose that server for each query, not at startup.
 :::
 
-## Create a secret
+## Storage secrets
+
+A storage secret gives the credentials of the buckets in its `SCOPE`:
+
+```sql
+CREATE SECRET other (
+    TYPE S3,
+    KEY_ID 'your-access-key',
+    SECRET 'your-secret-key',
+    REGION 'eu-central-1',
+    SCOPE 's3://other-bucket'
+);
+
+SELECT * FROM read_parquet('s3://other-bucket/obs/*.parquet') LIMIT 10;
+```
+
+Only a super-user can read by a URL scheme in a `read_*` function. A table over the bucket works
+for each caller with the table grant. See
+[Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes).
+
+### Types
+
+| `TYPE` | Alias | Schemes |
+| --- | --- | --- |
+| `S3` | | `s3://`, `s3a://` |
+| `GCS` | `GS` | `gs://` |
+| `AZURE` | `AZ` | `az://`, `azure://`, `abfs://`, `abfss://`, `wasb://`, `wasbs://`, `adl://` |
+
+`TYPE HTTP` secrets have no effect. Beacon reads an `https://` URL without credentials.
+
+### Options
+
+| Option | Meaning |
+| --- | --- |
+| `KEY_ID` | The access key ID |
+| `SECRET` | The secret access key |
+| `SESSION_TOKEN` | A session token for temporary credentials |
+| `REGION` | The region of the bucket |
+| `ENDPOINT` | The endpoint URL, for an S3-compatible service such as SeaweedFS |
+| `ALLOW_HTTP` | `'true'` lets the store use an `http://` endpoint |
+| `SKIP_SIGNATURE` | `'true'` sends requests with no signature, for a public bucket |
+| `SCOPE` | The backend or the bucket that the secret covers |
+
+Beacon does not find the region of a bucket. Give `REGION` for a bucket in another region than the
+environment of the server.
+
+A public bucket needs no keys:
+
+```sql
+CREATE SECRET public_data (TYPE S3, SKIP_SIGNATURE 'true', REGION 'us-west-2', SCOPE 's3://public-bucket');
+```
+
+An S3-compatible service on plain HTTP needs `ENDPOINT` and `ALLOW_HTTP`:
+
+```sql
+CREATE SECRET lab (
+    TYPE S3,
+    KEY_ID 'your-access-key',
+    SECRET 'your-secret-key',
+    ENDPOINT 'http://seaweedfs:8333',
+    ALLOW_HTTP 'true',
+    SCOPE 's3://lab-bucket'
+);
+```
+
+### Scope
+
+A scope names a whole backend or one bucket:
+
+| `SCOPE` | Covers |
+| --- | --- |
+| `'s3://'` | Each S3 bucket. This is the default when you give no `SCOPE`. |
+| `'s3://other-bucket'` | The bucket `other-bucket` only |
+
+A scope with a path fails:
+
+```sql
+CREATE SECRET a (TYPE S3, SCOPE 's3://other-bucket/obs');
+-- error: a storage secret scope names a bucket, not a path
+```
+
+Two secrets can cover one bucket. Then the secret with the longest scope applies. A bucket that no
+secret covers uses the environment of the server (`AWS_*` for S3).
+
+A new, changed or dropped secret applies to the next read. You restart nothing.
+
+### Tables over another bucket
+
+A table keeps its `LOCATION`, not its credentials. A plain `CREATE SECRET` is lost when the server
+stops. After a restart, a table over another bucket then has no credentials. Use one of these:
+
+- `CREATE PERSISTENT SECRET`. See [Session or persistent](#session-or-persistent).
+- The credentials in the environment of the server.
+
+## Beacon secrets
 
 ```sql
 CREATE SECRET wod (TYPE BEACON, USERNAME 'analyst', PASSWORD '…');
@@ -30,8 +123,6 @@ Use a bearer token instead of a username and password:
 ```sql
 CREATE SECRET wod (TYPE BEACON, TOKEN '…');
 ```
-
-## Use it
 
 Name the secret in the `ATTACH` statement:
 
@@ -58,7 +149,7 @@ DROP SECRET IF EXISTS wod;
 ## Session or persistent
 
 A plain `CREATE SECRET` lives in the **session only**. Beacon holds it in memory and forgets it when
-the session ends.
+the session ends. On a server, the secret is lost when the server stops.
 
 `CREATE PERSISTENT SECRET` writes it **into `beacon.db`, encrypted** with XChaCha20-Poly1305. Beacon
 reloads it when it opens the file:
@@ -80,6 +171,7 @@ drop each persistent secret. Create each one again under the new key.
 
 ## Next
 
+- [Object Storage](/docs/2.1.0-rc3/data-sources/object-storage): the datasets store and other buckets
 - [ATTACH](/docs/2.1.0-rc3/data-sources/attach): mirror a remote catalog
 - [Remote Tables](/docs/2.1.0-rc3/sql/remote-tables): one remote table instead of a whole catalog
 - [Access Control](/docs/2.1.0-rc3/security/access-control): who may run `CREATE SECRET`

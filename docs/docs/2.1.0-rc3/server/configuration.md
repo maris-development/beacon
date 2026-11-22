@@ -166,7 +166,7 @@ Beacon creates and uses these paths under `BEACON_DATA_DIR`:
 
 | Path | Purpose |
 | --- | --- |
-| `datasets/` | Local datasets store (the files you query in place). |
+| `datasets/` | Local datasets store (the files you query in place). `file://` paths name this directory. |
 | `tables/beacon.db` | The single-file tables store: catalog, managed table data, and the auth directory. |
 | `tmp/` | Temporary files (e.g. materialized query output). |
 | `plugins/` | The installed [plugins](/docs/2.1.0-rc3/sql/plugins), one folder for each plugin. |
@@ -236,8 +236,10 @@ container. On Linux, give the directory write permission for the container user 
 ## S3 object storage
 
 Set `BEACON_S3_DATASETS=true` to put the **datasets** store on an S3-compatible
-bucket. Beacon then does not use the local `datasets/` directory. Beacon finds and
-queries every file in the bucket. This works like a local datasets directory.
+bucket. A path with no scheme then names the bucket, not the local `datasets/` directory. Beacon
+finds and queries every file in the bucket. This works like a local datasets directory. A
+`file://` path still names the local `datasets/` directory. See
+[Local paths](/docs/2.1.0-rc3/data-sources/object-storage#local-paths).
 `tables/beacon.db` and `tmp/` stay on local disk. `BEACON_DATA_DIR` therefore
 still applies.
 

@@ -80,9 +80,18 @@ STORED AS DELTA
 LOCATION 'delta/ocean_profiles'
 ```
 
-Beacon resolves the path against its dataset storage root. In the default Docker container the root
-is `/beacon/data/datasets`. On object storage the root is the S3 prefix. Beacon reads the schema
-from the transaction log. You declare no columns.
+Beacon resolves a path with no scheme against its dataset storage root. In the default Docker
+container the root is `/beacon/data/datasets`. On object storage the root is the S3 prefix. Beacon
+reads the schema from the transaction log. You declare no columns.
+
+A `LOCATION` with a scheme, such as `s3://other-bucket/ocean_profiles`, reads the store that the
+scheme names. See [Another bucket](/docs/2.1.0-rc3/data-sources/external-tables#another-bucket).
+
+::: warning Changed in 2.1.0
+Before 2.1.0, Beacon removed the scheme of a Delta `LOCATION`. `s3://other/tbl` read `other/tbl` in
+the datasets store. Now it reads the bucket `other`. Beacon logs a warning when it loads such a
+table. Change the `LOCATION` to `other/tbl` to keep the old target.
+:::
 
 ### `OPTIONS`
 
@@ -133,13 +142,15 @@ that Beacon registers at the latest version.
 
 ## Storage backends
 
-Beacon resolves a Delta table through its dataset store. A Delta table therefore works the same way
-on both backends:
+Beacon resolves a Delta table with no scheme in its location through its dataset store. A Delta
+table therefore works the same way on both backends:
 
 - **Local file system**: under the configured datasets directory.
 - **Object storage**: under the configured bucket and prefix.
 
-You need no Delta configuration. Beacon reads the table location like any other dataset path. See
+You need no Delta configuration. Beacon reads the table location like any other dataset path. A
+location with a scheme reads that store, with the credentials of a
+[storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets). See
 [Configuration](/docs/2.1.0-rc3/server/configuration) for the storage setup.
 
 ## Query and inspect

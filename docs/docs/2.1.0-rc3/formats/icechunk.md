@@ -132,8 +132,12 @@ WHERE lat BETWEEN 40 AND 45 AND time >= '2024-01-01';
 Beacon reads a repository in place. Beacon makes no local copy.
 
 A `location` with a scheme opens through that backend. Use `s3://bucket/repo`,
-`gs://bucket/repo` or `az://account/container/repo`. Beacon takes the credentials from the
-environment. It reads `AWS_*`, `GOOGLE_*` and `AZURE_*`.
+`gs://bucket/repo` or `az://account/container/repo`. An `s3://` location takes the credentials of
+an S3 [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets) whose scope covers the bucket.
+Without such a secret, Beacon takes the credentials from the environment. It reads `AWS_*`,
+`GOOGLE_*` and `AZURE_*`. A secret change applies to the next read.
+
+`file://` fails when Beacon has a datasets store. Use a path with no scheme.
 
 A `location` without a scheme resolves against the datasets store:
 

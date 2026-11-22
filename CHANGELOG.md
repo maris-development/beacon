@@ -44,8 +44,33 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `type_widening_on_conflict` set the schema merge rule of one table. `parallel_schema_inference`
   infers the file schemas on parallel tasks. A scan error names the table, the file type and the
   file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc3/sql/create-external-table.md).
+- **Tables over other buckets.** A `LOCATION` with a scheme, such as `s3://other-bucket/obs/`,
+  `gs://`, `az://` or `https://`, reads that store, for each table type and for plugins. A path
+  with no scheme, an absolute path and `datasets://` name the datasets store. On a server,
+  `file://` names the local datasets directory, also when the datasets store is S3. See
+  [Object Storage](docs/docs/2.1.0-rc3/data-sources/object-storage.md).
+- **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
+  one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
+  `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret change applies to the next
+  read, with no restart. A table over another bucket needs `CREATE PERSISTENT SECRET` or the
+  environment, because a plain secret is lost at restart. Icechunk reads S3 secrets too. See
+  [Secrets](docs/docs/2.1.0-rc3/sql/secrets.md).
 
 ### Changed
+
+- **Breaking: a scheme in a Delta or Iceberg `LOCATION` names its own store.** A Delta or Iceberg
+  table with `LOCATION 's3://other/tbl'` now reads the bucket `other`. Before, Beacon removed the
+  scheme and read `other/tbl` in the datasets store. Beacon logs a warning when it loads such a
+  table. Change the `LOCATION` to `other/tbl` to keep the old target.
+- **Only a super-user can read by URL scheme.** A `read_*` function, `read_*_schema`,
+  `list_datasets()`, `read_delta`, `read_iceberg`, `read_icechunk`, a plugin `read_<format>` and
+  the `from` of a JSON query refuse a path with a scheme other than `datasets://` for other
+  callers, also when `BEACON_AUTH_ENFORCE` is off. A read of a table needs only the table grant,
+  wherever its files are.
+- **An absolute path names the datasets store.** With a datasets store, `/obs/a.parquet` is
+  `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
+  `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets root.
+- **A storage secret scope names a bucket, not a path.** `SCOPE 's3://bucket/obs'` fails.
 
 - **The server owns users and roles.** The engine has no users, no roles and no identity. The server
   checks each request, and it gives the engine the access rules of the caller. The server keeps

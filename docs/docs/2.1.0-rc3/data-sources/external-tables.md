@@ -48,6 +48,46 @@ two forms:
 - A folder path. Beacon scans every file in it.
 - A glob pattern, for example `argo/**/*.nc` or `data/*.parquet`.
 
+A `LOCATION` with no scheme, with a leading `/` or with `datasets://` names the datasets store.
+`/obs/` and `obs/` are the same folder.
+
+### Another bucket
+
+A `LOCATION` with a scheme names its own store. Give the credentials of that bucket with a scoped
+[storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets):
+
+```sql
+CREATE PERSISTENT SECRET other (
+    TYPE S3,
+    KEY_ID 'your-access-key',
+    SECRET 'your-secret-key',
+    REGION 'eu-central-1',
+    SCOPE 's3://other-bucket'
+);
+
+CREATE EXTERNAL TABLE other_obs
+STORED AS PARQUET
+LOCATION 's3://other-bucket/obs/';
+```
+
+A caller with the table grant reads `other_obs`. The caller needs no other grant. A plain
+`CREATE SECRET` is lost when the server stops, so use `CREATE PERSISTENT SECRET` or the environment
+of the server. See [Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket).
+
+### Local files
+
+On a server, `file://` names the local datasets directory, `BEACON_DATA_DIR/datasets`. This is
+also true when the datasets store is an S3 bucket:
+
+```sql
+CREATE EXTERNAL TABLE local_obs
+STORED AS PARQUET
+LOCATION 'file:///obs/';
+```
+
+With an S3 datasets store, `LOCATION 'obs/'` reads the bucket, and `LOCATION 'file:///obs/'` reads
+the local directory. See [Local paths](/docs/2.1.0-rc3/data-sources/object-storage#local-paths).
+
 ## Formats
 
 ### Parquet
@@ -174,6 +214,13 @@ A Delta table supports consistent snapshots. It supports **time travel** through
 `OPTIONS ('version' '12')` or `('timestamp' '…')`. It also supports `INSERT INTO`, which commits a
 new Delta version. See [Delta Lake](/docs/2.1.0-rc3/formats/delta-lake) for the
 full reference.
+
+::: warning Changed in 2.1.0: a scheme in a Delta or Iceberg `LOCATION`
+A Delta or Iceberg table with a scheme in `LOCATION`, such as `s3://other/tbl`, now reads the store
+that the scheme names. Before 2.1.0, Beacon removed the scheme and read `other/tbl` in the datasets
+store. Beacon logs a warning when it loads such a table. Change the `LOCATION` to `other/tbl` to
+keep the old target.
+:::
 
 ### Apache Iceberg
 

@@ -132,6 +132,10 @@ each scan and matches each file against the rules:
   a view. They apply to the read functions and to file sources in a query.
 - **A deny matches a path in any case.** A disk that ignores case reads `SECRET/x` from
   `secret/x`, so a deny on `secret/**` also stops `SECRET/x`. A grant matches in its own case.
+- **A read function with a URL scheme is for the super-user only.** `read_parquet('s3://other/x')`
+  fails for other callers, also when enforcement is off. `datasets://` is not a scheme here. A
+  path grant therefore never matches a file in another store. See
+  [Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes).
 - **A source whose files Beacon cannot see is refused.** The `*_schema` table functions and
   `list_datasets()` need the same grants as a read of the files.
 - **`DESCRIBE <table>`** needs the super-user when enforcement is on. Use

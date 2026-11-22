@@ -16,9 +16,10 @@ SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
 On a local server `obs/` is a directory. On a bucket-backed server it is a key prefix. You write the
 same thing.
 
-::: warning A scheme in the path does not work
-`read_parquet('s3://my-bucket/obs/*.parquet')` does not reach `my-bucket`. The scheme is ignored and
-the string is joined onto the datasets root. Write relative paths.
+::: info A scheme names another store
+A path with no scheme always names the datasets store. `read_parquet('s3://my-bucket/obs/*.parquet')`
+reads the bucket `my-bucket`. Only a super-user can use a scheme in a `read_*` function. See
+[Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes).
 :::
 
 ## Point the server at your bucket
@@ -40,10 +41,11 @@ For a public bucket, drop the keys and set `AWS_SKIP_SIGNATURE=true`.
 See [Object Storage](/docs/2.1.0-rc3/data-sources/object-storage) for every setting, and
 [Configuration](/docs/2.1.0-rc3/server/configuration) for the full list.
 
-::: info There is no SQL statement for storage credentials
-`CREATE SECRET` covers one case. It holds the credentials for **another Beacon server**, which you
-reach with [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach). Storage credentials come from the
-configuration. A server has one store. It selects that store at startup.
+::: info Credentials of other buckets
+The datasets store takes its credentials from the configuration. A bucket that a `LOCATION` names
+with a scheme takes the credentials of a
+[storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets). See
+[Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket).
 :::
 
 ## Make it fast

@@ -113,14 +113,27 @@ Point the server at the bucket when it starts. Set `BEACON_S3_DATASETS=true` and
 `BEACON_S3_BUCKET`. The server takes its credentials from the standard `AWS_*` variables. For a
 public bucket, set `AWS_SKIP_SIGNATURE=true`.
 
-A path in a query is relative to the bucket. Write `read_parquet('obs/*.parquet')`. Do not write an
-`s3://` scheme. See [Query Data on S3](/docs/2.1.0-rc3/guides/query-s3).
+A path in a query is relative to the bucket. Write `read_parquet('obs/*.parquet')`. A path with no
+scheme always names the datasets store. See [Query Data on S3](/docs/2.1.0-rc3/guides/query-s3).
+
+### What does a scheme such as `s3://` in a path do?
+
+A scheme selects a store other than the datasets store. `s3://other-bucket/obs/` names the bucket
+`other-bucket`. `datasets://obs/` and `/obs/` name `obs/` in the datasets store. On a server,
+`file://` names the local datasets directory.
+
+Only a super-user can use a scheme in a `read_*` function, also when enforcement is off. Other
+callers get "permission denied: only a super-user can read by URL scheme". A table `LOCATION` can
+hold a scheme, and each caller with the table grant reads the table. See
+[Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes).
 
 ### Can I query a second bucket with `CREATE SECRET`?
 
-No. A server reads its datasets from one store, and the configuration selects it. A secret holds
-the credentials for another Beacon server only. Use it with
-[`ATTACH`](/docs/2.1.0-rc3/data-sources/attach). See [Secrets](/docs/2.1.0-rc3/sql/secrets).
+Yes. Create a storage secret with the scope of the bucket. Then create a table with
+`LOCATION 's3://other-bucket/…'`. Only a super-user can create a table. Give `REGION` when the bucket is in another region.
+Use `CREATE PERSISTENT SECRET`, because a plain secret is lost when the server stops. See
+[Read another bucket](/docs/2.1.0-rc3/data-sources/object-storage#read-another-bucket) and
+[Secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets).
 
 ### Beacon ignores my region setting
 
@@ -135,8 +148,8 @@ the error message for the file that fails. See [NetCDF](/docs/2.1.0-rc3/formats/
 ### `CREATE PERSISTENT SECRET` fails
 
 A persistent secret needs a master key. Set the key with `BEACON_SECRETS_KEY`. Beacon never writes
-a plaintext credential to disk. A plain `CREATE SECRET` needs no key. That secret lives only for
-the session.
+a plaintext credential to disk. A plain `CREATE SECRET` needs no key. That secret lives only until
+the server stops.
 
 ### I rotated `BEACON_SECRETS_KEY` and my SQL database tables stopped working
 
