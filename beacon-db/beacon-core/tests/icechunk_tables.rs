@@ -197,6 +197,41 @@ async fn a_plain_zarr_store_still_reads() {
     assert!(count > 0, "a plain zarr store must still read");
 }
 
+/// The scoped `file://` store has no native root, so an Icechunk `file://`
+/// location next to a datasets store fails instead of opening the datasets root.
+#[tokio::test(flavor = "multi_thread")]
+async fn icechunk_refuses_file_scheme_with_a_datasets_store() {
+    let rt: TestRuntime = common::runtime("icechunk-file-scheme").await;
+
+    let err = rt
+        .try_sql("CREATE EXTERNAL TABLE i STORED AS ICECHUNK LOCATION 'file:///repo'")
+        .await
+        .expect_err("a file:// Icechunk location must fail with a datasets store");
+    assert!(
+        format!("{err:#}").contains("use a path with no scheme"),
+        "{err:#}"
+    );
+}
+
+/// A secret change makes the table open its repository again, and the table
+/// still reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_reads_after_a_secret_change() {
+    let rt: TestRuntime = common::runtime("icechunk-secret-change").await;
+
+    let rel = format!("icechunk_secret_{}", std::process::id());
+    let (location, _) = write_fixture(rt.datasets_dir(), &rel).await;
+    rt.sql(&format!(
+        "CREATE EXTERNAL TABLE secret_tip STORED AS ICECHUNK LOCATION '{location}'"
+    ))
+    .await;
+
+    rt.sql("CREATE SECRET other (TYPE S3, KEY_ID 'AK', SECRET 'SK', SCOPE 's3://other')")
+        .await;
+    let count = scalar_i64(&rt.sql("SELECT count(*) FROM secret_tip").await);
+    assert_eq!(count, fixture::ROWS as i64);
+}
+
 /// Recursively copy a directory tree.
 fn copy_dir(source: &Path, target: &Path) {
     std::fs::create_dir_all(target).unwrap();
