@@ -71,7 +71,11 @@ pub fn parse_listing_table_url(
     // Split the path into (base, optional glob) and detect a leading scheme
     // (e.g. `s3://`) on the raw input.
     let (base_path, glob_pattern) = split_path_and_glob(glob_path);
-    let scheme = scheme_of(glob_path);
+    // The raw text decides the store once: the rest of a default-store path is never a scheme.
+    let scheme = match in_default {
+        Some(_) => None,
+        None => scheme_of(glob_path),
+    };
 
     // Build the complete base URL string (no glob yet), per the branch.
     let mut full_path: String = match (default_store_url.as_ref(), scheme) {
@@ -435,6 +439,31 @@ mod tests {
             let url =
                 parse_listing_table_url(Some(store_url.clone()), location, &registry).unwrap();
             assert_eq!(url.as_str(), "datasets:///obs/a", "{location}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_after_a_root_or_datasets_prefix_stays_in_the_default_store() {
+        let registry = registry_with_datasets();
+        registry.register_store(
+            &Url::parse("s3://probe").unwrap(),
+            Arc::new(InMemory::new()),
+        );
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        for location in [
+            "/s3://probe/a.parquet",
+            "C:/s3://probe/a.parquet",
+            "datasets://s3://probe/a.parquet",
+            "datasets:///s3://probe/a.parquet",
+        ] {
+            // `s3:` is a path segment; the `//` after it is an empty segment that the store refuses.
+            match parse_listing_table_url(Some(store_url.clone()), location, &registry) {
+                Ok(url) => assert_eq!(url.object_store().as_str(), "datasets:///", "{location}"),
+                Err(e) => assert!(
+                    e.to_string().contains("empty path segment"),
+                    "{location}: {e}"
+                ),
+            }
         }
     }
 

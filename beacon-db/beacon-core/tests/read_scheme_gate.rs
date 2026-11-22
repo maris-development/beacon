@@ -213,6 +213,24 @@ async fn an_unprivileged_read_by_scheme_fails_before_any_store_call() {
     }
 }
 
+/// Spellings whose scheme follows a root or a `datasets://` prefix: a path in the datasets store.
+const SCHEME_AFTER_A_PREFIX: &[&str] = &[
+    "SELECT * FROM read_parquet('/s3://probe/a.parquet')",
+    "SELECT * FROM read_parquet('C:/s3://probe/a.parquet')",
+    "SELECT * FROM read_parquet('datasets://s3://probe/a.parquet')",
+    "SELECT * FROM read_parquet('datasets:///s3://probe/a.parquet')",
+    "SELECT * FROM list_datasets('/s3://probe/*')",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheme_after_a_prefix_never_reaches_its_store() {
+    let (rt, probe) = probe_runtime("gate-prefix").await;
+    for sql in SCHEME_AFTER_A_PREFIX {
+        let text = rendered(&rt.try_sql_as(sql, unprivileged()).await);
+        assert_eq!(probe.calls(), 0, "{sql} reached the store: {text}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_privileged_read_by_scheme_passes_the_gate() {
     let (rt, _probe) = probe_runtime("gate-read-admin").await;
@@ -266,8 +284,7 @@ async fn a_table_location_skips_the_gate() {
         .await;
 
     let result = rt.try_sql_as("SELECT * FROM t", unprivileged()).await;
-    let text = rendered(&result);
-    assert!(!text.contains(GATE), "{text}");
+    assert_eq!(rendered(&result), "3 rows");
 
     let rows = rt.sql("SELECT * FROM t").await;
     assert_eq!(total_rows(&rows), 3);

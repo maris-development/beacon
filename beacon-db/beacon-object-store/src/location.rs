@@ -206,4 +206,17 @@ mod tests {
             (Some("s3://bucket/".to_string()), "a".to_string())
         );
     }
+
+    #[test]
+    fn a_scheme_after_a_root_or_datasets_prefix_stays_in_the_datasets_store() {
+        for location in [
+            "/s3://probe/a.parquet",
+            "C:/s3://probe/a.parquet",
+            "datasets://s3://probe/a.parquet",
+            "datasets:///s3://probe/a.parquet",
+        ] {
+            let (store, _) = resolved(Some("datasets://"), location);
+            assert_eq!(store.as_deref(), Some("datasets:///"), "{location}");
+        }
+    }
 }
