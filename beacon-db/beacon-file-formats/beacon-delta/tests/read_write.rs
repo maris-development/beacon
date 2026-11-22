@@ -6,6 +6,7 @@ use std::sync::Arc;
 use arrow::array::{Int32Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
 use beacon_delta::{open_delta_provider, TimeTravel};
+use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::SessionContext;
 use deltalake::protocol::SaveMode;
 use deltalake::DeltaTableBuilder;
@@ -37,10 +38,15 @@ async fn write_fixture(root: &std::path::Path) {
         .unwrap();
 }
 
+/// The URL that names the store of [`datasets_store`].
+fn datasets_url() -> ObjectStoreUrl {
+    ObjectStoreUrl::parse("datasets://").unwrap()
+}
+
 /// The store backing `datasets://` locations, rooted at `root`.
 ///
 /// `open_delta_provider` scopes this to the table's prefix itself (via
-/// `PrefixStore`), so `datasets://tbl` resolves to `<root>/tbl`.
+/// `PrefixStore`), so the path `tbl` resolves to `<root>/tbl`.
 fn datasets_store(root: &std::path::Path) -> Arc<dyn ObjectStore> {
     Arc::new(LocalFileSystem::new_with_prefix(root).unwrap())
 }
@@ -64,7 +70,7 @@ async fn reads_latest_and_time_travels() {
 
     // Latest version: 4 rows.
     let ctx = Arc::new(SessionContext::new());
-    let provider = open_delta_provider(ctx.clone(), store.clone(), "datasets://tbl", None)
+    let provider = open_delta_provider(ctx.clone(), store.clone(), &datasets_url(), "tbl", None)
         .await
         .unwrap();
     ctx.register_table("latest", provider).unwrap();
@@ -74,7 +80,8 @@ async fn reads_latest_and_time_travels() {
     let provider_v0 = open_delta_provider(
         ctx.clone(),
         store.clone(),
-        "datasets://tbl",
+        &datasets_url(),
+        "tbl",
         Some(TimeTravel::Version(0)),
     )
     .await
@@ -90,7 +97,7 @@ async fn insert_into_appends_a_new_version() {
     let store = datasets_store(tmp.path());
 
     let ctx = Arc::new(SessionContext::new());
-    let provider = open_delta_provider(ctx.clone(), store.clone(), "datasets://tbl", None)
+    let provider = open_delta_provider(ctx.clone(), store.clone(), &datasets_url(), "tbl", None)
         .await
         .unwrap();
     ctx.register_table("dt", provider).unwrap();
@@ -106,7 +113,7 @@ async fn insert_into_appends_a_new_version() {
 
     // Re-open to observe the freshly committed version (6 rows total).
     let ctx2 = Arc::new(SessionContext::new());
-    let reopened = open_delta_provider(ctx2.clone(), store.clone(), "datasets://tbl", None)
+    let reopened = open_delta_provider(ctx2.clone(), store.clone(), &datasets_url(), "tbl", None)
         .await
         .unwrap();
     ctx2.register_table("dt2", reopened).unwrap();

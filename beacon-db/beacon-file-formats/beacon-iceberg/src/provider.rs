@@ -21,6 +21,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::TableProvider;
+use datafusion::execution::object_store::ObjectStoreUrl;
 use futures::StreamExt as _;
 use iceberg::io::FileIOBuilder;
 use iceberg::spec::TableMetadata;
@@ -30,7 +31,9 @@ use iceberg_datafusion::IcebergStaticTableProvider;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt as _};
 
-use crate::storage::{register_store, BeaconStorage, BeaconStorageFactory, BEACON_ICEBERG_SCHEME};
+use crate::storage::{
+    register_store, store_key, BeaconStorage, BeaconStorageFactory, BEACON_ICEBERG_SCHEME,
+};
 
 /// The namespace reported for a location-named table. Nothing resolves through
 /// it — Iceberg only wants an identifier — but it keeps error messages readable.
@@ -72,15 +75,10 @@ pub fn snapshot_id_from_options(options: &HashMap<String, String>) -> anyhow::Re
     }
 }
 
-/// Strip an optional `scheme://` and the surrounding slashes from a Beacon
-/// location, yielding the path of the table directory relative to the datasets
-/// store root (e.g. `datasets://argo/obs` -> `argo/obs`).
-pub(crate) fn location_to_prefix(location: &str) -> anyhow::Result<String> {
-    let without_scheme = match location.split_once("://") {
-        Some((_scheme, rest)) => rest,
-        None => location,
-    };
-    let trimmed = without_scheme.trim_matches('/');
+/// Trim the slashes around a path in a store, yielding the path of the table
+/// directory in that store (e.g. `/argo/obs/` -> `argo/obs`).
+pub(crate) fn location_to_prefix(path: &str) -> anyhow::Result<String> {
+    let trimmed = path.trim_matches('/');
     anyhow::ensure!(
         !trimmed.is_empty(),
         "Iceberg table location must not be empty"
@@ -210,7 +208,10 @@ async fn read_version_hint(
     Ok(None)
 }
 
-/// Open the Iceberg table at `location` and build a DataFusion provider for it.
+/// Open the Iceberg table at `path` in `store` and build a DataFusion provider for it.
+///
+/// `store_url` names `store`. `ListingFactory::resolve_store_path` gives both
+/// from a `LOCATION`.
 ///
 /// `metadata_location` pins a metadata file (relative to the table directory) so
 /// a plan and its scan read the same table version; pass `None` to resolve the
@@ -218,15 +219,18 @@ async fn read_version_hint(
 /// time travel.
 pub async fn open_iceberg_table(
     store: Arc<dyn ObjectStore>,
-    location: &str,
+    store_url: &ObjectStoreUrl,
+    path: &str,
     metadata_location: Option<&str>,
     snapshot_id: Option<i64>,
 ) -> anyhow::Result<OpenedTable> {
-    let prefix = location_to_prefix(location)?;
+    let prefix = location_to_prefix(path)?;
+    let key = store_key(store_url.as_str(), &prefix);
+    let location = key.as_str();
 
-    // The storage looks its object store up by prefix, because `iceberg::io::Storage`
+    // The storage looks its object store up by key, because `iceberg::io::Storage`
     // must be serializable and an object store is not.
-    register_store(&prefix, store.clone());
+    register_store(&key, store.clone());
 
     let metadata_location = match metadata_location {
         Some(pinned) => pinned.to_string(),
@@ -237,7 +241,7 @@ pub async fn open_iceberg_table(
     // table directory. Going through Iceberg's own reader (rather than the object
     // store) keeps gzip-compressed metadata working.
     let bootstrap = FileIOBuilder::new(Arc::new(BeaconStorageFactory::new(
-        BeaconStorage::bootstrap(&prefix),
+        BeaconStorage::bootstrap(&key, &prefix),
     )))
     .build();
     let metadata = TableMetadata::read_from(
@@ -252,7 +256,7 @@ pub async fn open_iceberg_table(
     // Phase 2: the metadata declares the table root, which is what every manifest
     // and data-file path is written against. Rebase those onto Beacon's store.
     let file_io = FileIOBuilder::new(Arc::new(BeaconStorageFactory::new(
-        BeaconStorage::rooted_at(&prefix, metadata.location()),
+        BeaconStorage::rooted_at(&key, &prefix, metadata.location()),
     )))
     .build();
 
@@ -307,14 +311,10 @@ mod tests {
     }
 
     #[test]
-    fn location_to_prefix_strips_scheme_and_slashes() {
-        assert_eq!(
-            location_to_prefix("datasets://argo/obs").unwrap(),
-            "argo/obs"
-        );
+    fn location_to_prefix_strips_slashes() {
         assert_eq!(location_to_prefix("/argo/obs/").unwrap(), "argo/obs");
         assert_eq!(location_to_prefix("argo/obs").unwrap(), "argo/obs");
-        assert!(location_to_prefix("datasets://").is_err());
+        assert!(location_to_prefix("").is_err());
         assert!(location_to_prefix("///").is_err());
     }
 

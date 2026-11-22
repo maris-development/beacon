@@ -6,10 +6,6 @@ use datafusion::{
 };
 use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use object_store::ObjectMeta;
-use url::Url;
-
-use crate::listing_url_resolver::scheme_of;
-use crate::object_store_registry::store_key_url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootStore {
@@ -147,20 +143,23 @@ impl ListingFactory {
         )
     }
 
-    pub fn parse_to_store(&self, _session: &dyn Session, path: &str) -> Option<ObjectStoreUrl> {
-        match &self.default_store {
-            // Configured: everything lives in the default store.
-            Some(default) => Some(default.url.clone()),
-            // Dynamic: derive the store from the path's own scheme, or the local
-            // filesystem store when the path carries no scheme.
-            None => match scheme_of(path) {
-                Some(_) => {
-                    let url = Url::parse(path).ok()?;
-                    ObjectStoreUrl::parse(store_key_url(&url).as_str()).ok()
-                }
-                None => ObjectStoreUrl::parse("file://").ok(),
-            },
-        }
+    /// Resolve `location` into the store that holds it and the path in that store.
+    ///
+    /// The rule is [`beacon_object_store::resolve_location`]. In dynamic mode a path
+    /// with no scheme is in the `file://` store. The session registry builds a missing
+    /// store. The path has no leading `/`.
+    pub fn resolve_store_path(
+        &self,
+        session: &dyn Session,
+        location: &str,
+    ) -> datafusion::error::Result<(ObjectStoreUrl, String)> {
+        let resolved = beacon_object_store::resolve_location(self.default_store_url(), location)?;
+        let store_url = match resolved.store_url {
+            Some(url) => url,
+            None => ObjectStoreUrl::parse("file://")?,
+        };
+        session.runtime_env().object_store(&store_url)?;
+        Ok((store_url, resolved.path.trim_start_matches('/').to_string()))
     }
 
     pub fn rewrite_path(&self, path: &str) -> String {
@@ -261,6 +260,7 @@ impl ObjectListing {
 #[cfg(test)]
 mod tests {
     use datafusion::execution::context::SessionContext;
+    use url::Url;
 
     use super::*;
 
@@ -413,43 +413,71 @@ mod tests {
         );
     }
 
-    // ---- parse_to_store --------------------------------------------------
+    // ---- resolve_store_path ----------------------------------------------
+
+    /// A session with in-memory stores at `datasets://` and `s3://bucket`.
+    fn session_with_stores() -> SessionContext {
+        let ctx = SessionContext::new();
+        for url in ["datasets://", "s3://bucket"] {
+            ctx.runtime_env().register_object_store(
+                &Url::parse(url).unwrap(),
+                Arc::new(object_store::memory::InMemory::new()),
+            );
+        }
+        ctx
+    }
+
+    fn store_path(store: &str, path: &str) -> (ObjectStoreUrl, String) {
+        (ObjectStoreUrl::parse(store).unwrap(), path.to_string())
+    }
 
     #[test]
-    fn configured_parse_to_store_always_returns_the_default_store() {
-        let ctx = SessionContext::new();
+    fn configured_resolve_store_path_follows_the_rule() {
+        let ctx = session_with_stores();
         let state = ctx.state();
         let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
-        let datasets = ObjectStoreUrl::parse("datasets://").unwrap();
-        // The path is irrelevant when a default store is configured.
-        for path in ["argo/a.nc", "s3://bucket/a.nc", "/abs/a.nc"] {
+        for (location, store, path) in [
+            ("argo/a.nc", "datasets://", "argo/a.nc"),
+            ("/abs/a.nc", "datasets://", "abs/a.nc"),
+            ("datasets:///argo/a.nc", "datasets://", "argo/a.nc"),
+            ("s3://bucket/a.nc", "s3://bucket", "a.nc"),
+        ] {
             assert_eq!(
-                factory.parse_to_store(&state, path),
-                Some(datasets.clone()),
-                "path={path}"
+                factory.resolve_store_path(&state, location).unwrap(),
+                store_path(store, path),
+                "location={location}"
             );
         }
     }
 
     #[test]
-    fn dynamic_parse_to_store_derives_the_store_from_the_scheme() {
-        let ctx = SessionContext::new();
+    fn dynamic_resolve_store_path_derives_the_store_from_the_scheme() {
+        let ctx = session_with_stores();
         let state = ctx.state();
         let factory = ListingFactory::dynamic();
-        // A schemed path resolves to its own scheme://authority store key.
         assert_eq!(
-            factory.parse_to_store(&state, "s3://bucket/prefix/a.parquet"),
-            Some(ObjectStoreUrl::parse("s3://bucket").unwrap())
+            factory
+                .resolve_store_path(&state, "s3://bucket/prefix/a.parquet")
+                .unwrap(),
+            store_path("s3://bucket", "prefix/a.parquet")
         );
-        // A schemeless path — relative or absolute — is a local filesystem path.
-        let file_store = ObjectStoreUrl::parse("file://").unwrap();
+        // A path with no scheme is in the local filesystem store.
         assert_eq!(
-            factory.parse_to_store(&state, "argo/a.nc"),
-            Some(file_store.clone())
+            factory
+                .resolve_store_path(&state, "/abs/argo/a.nc")
+                .unwrap(),
+            store_path("file://", "abs/argo/a.nc")
         );
-        assert_eq!(
-            factory.parse_to_store(&state, "/abs/argo/a.nc"),
-            Some(file_store)
+    }
+
+    #[test]
+    fn resolve_store_path_fails_for_a_store_the_registry_cannot_give() {
+        let ctx = session_with_stores();
+        let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
+        assert!(
+            factory
+                .resolve_store_path(&ctx.state(), "s3://missing/a.nc")
+                .is_err()
         );
     }
 

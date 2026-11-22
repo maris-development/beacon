@@ -25,6 +25,7 @@ use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{not_impl_err, Statistics};
 use datafusion::datasource::TableType;
+use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::logical_expr::dml::InsertOp;
 use datafusion::logical_expr::TableProviderFilterPushDown;
 use datafusion::physical_plan::ExecutionPlan;
@@ -49,9 +50,11 @@ pub struct BeaconIcebergTable {
     definition: IcebergTableDefinition,
     /// The pinned snapshot for time travel, if the table OPTIONS named one.
     snapshot_id: Option<i64>,
-    /// Beacon's datasets store, resolved when the table was registered. It comes
-    /// from the runtime's object-store registry, which outlives any one session.
+    /// The store the table location names, resolved when the table was registered.
+    /// It comes from the runtime's object-store registry, which outlives any one session.
     store: Arc<dyn ObjectStore>,
+    /// The URL of `store`.
+    store_url: ObjectStoreUrl,
     /// Path of the table directory inside `store`.
     prefix: String,
     current: RwLock<CurrentTable>,
@@ -71,6 +74,7 @@ impl std::fmt::Debug for CurrentTable {
 impl BeaconIcebergTable {
     pub fn new(
         store: Arc<dyn ObjectStore>,
+        store_url: ObjectStoreUrl,
         prefix: String,
         definition: IcebergTableDefinition,
         snapshot_id: Option<i64>,
@@ -81,6 +85,7 @@ impl BeaconIcebergTable {
             definition,
             snapshot_id,
             store,
+            store_url,
             prefix,
             current: RwLock::new(CurrentTable {
                 metadata_location: opened.metadata_location,
@@ -111,7 +116,8 @@ impl BeaconIcebergTable {
 
         let opened = open_iceberg_table(
             self.store.clone(),
-            &self.definition.location,
+            &self.store_url,
+            &self.prefix,
             Some(&metadata_location),
             self.snapshot_id,
         )

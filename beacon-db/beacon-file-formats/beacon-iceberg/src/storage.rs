@@ -27,7 +27,7 @@
 //!
 //! [`Storage`] is a `typetag` trait, so an implementation must be `Serialize` +
 //! `DeserializeOwned`; an `Arc<dyn ObjectStore>` is neither. The store therefore
-//! lives in a process-global registry keyed by the table prefix, and only the
+//! lives in a process-global registry keyed by the store URL and table prefix, and only the
 //! key is serialized — the same shape `beacon-delta` uses for its log-store
 //! factory.
 
@@ -52,31 +52,36 @@ use serde::{Deserialize, Serialize};
 /// known. See [`BeaconStorage::relative_path`].
 pub(crate) const BEACON_ICEBERG_SCHEME: &str = "beacon-iceberg";
 
-/// Table prefix -> the Beacon object store that serves it.
+/// Store URL and table prefix -> the Beacon object store that serves it.
 ///
 /// Populated by [`register_store`] each time a table is opened, and read back
 /// when `typetag` deserializes a [`BeaconStorage`].
 static STORES: LazyLock<RwLock<HashMap<String, Arc<dyn ObjectStore>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Record the object store that serves the table at `prefix`.
-pub(crate) fn register_store(prefix: &str, store: Arc<dyn ObjectStore>) {
+/// The registry key of the table at `prefix` in the store `store_url`.
+pub(crate) fn store_key(store_url: &str, prefix: &str) -> String {
+    format!("{store_url}{prefix}")
+}
+
+/// Record the object store that serves the table with the registry key `key`.
+pub(crate) fn register_store(key: &str, store: Arc<dyn ObjectStore>) {
     STORES
         .write()
         .expect("iceberg store registry is not poisoned")
-        .insert(prefix.to_string(), store);
+        .insert(key.to_string(), store);
 }
 
-fn registered_store(prefix: &str) -> IcebergResult<Arc<dyn ObjectStore>> {
+fn registered_store(key: &str) -> IcebergResult<Arc<dyn ObjectStore>> {
     STORES
         .read()
         .expect("iceberg store registry is not poisoned")
-        .get(prefix)
+        .get(key)
         .cloned()
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::Unexpected,
-                format!("no Beacon object store is registered for Iceberg table {prefix:?}"),
+                format!("no Beacon object store is registered for Iceberg table {key:?}"),
             )
         })
 }
@@ -108,8 +113,9 @@ fn read_only(operation: &str, path: &str) -> Error {
 /// object store.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BeaconStorage {
-    /// Path of the table directory inside Beacon's store, e.g. `argo/obs`. Also
-    /// the key into the store registry.
+    /// The key into the store registry, from [`store_key`].
+    store_key: String,
+    /// Path of the table directory inside Beacon's store, e.g. `argo/obs`.
     prefix: String,
     /// The table root as the metadata declares it, e.g.
     /// `file:///warehouse/argo/obs`. `None` while the metadata file itself is
@@ -120,8 +126,9 @@ pub struct BeaconStorage {
 impl BeaconStorage {
     /// A storage that resolves only synthetic `beacon-iceberg:///<path>` URLs,
     /// used to read the metadata file that declares the table root.
-    pub(crate) fn bootstrap(prefix: impl Into<String>) -> Self {
+    pub(crate) fn bootstrap(store_key: impl Into<String>, prefix: impl Into<String>) -> Self {
         Self {
+            store_key: store_key.into(),
             prefix: prefix.into(),
             declared_root: None,
         }
@@ -129,8 +136,13 @@ impl BeaconStorage {
 
     /// A storage that also rebases the absolute paths recorded in the table
     /// metadata (manifest lists, manifests, data and delete files).
-    pub(crate) fn rooted_at(prefix: impl Into<String>, declared_root: impl Into<String>) -> Self {
+    pub(crate) fn rooted_at(
+        store_key: impl Into<String>,
+        prefix: impl Into<String>,
+        declared_root: impl Into<String>,
+    ) -> Self {
         Self {
+            store_key: store_key.into(),
             prefix: prefix.into(),
             declared_root: Some(declared_root.into()),
         }
@@ -185,7 +197,7 @@ impl BeaconStorage {
     }
 
     fn store(&self) -> IcebergResult<Arc<dyn ObjectStore>> {
-        registered_store(&self.prefix)
+        registered_store(&self.store_key)
     }
 }
 
@@ -329,7 +341,8 @@ mod tests {
 
     #[test]
     fn a_declared_root_is_stripped_from_absolute_paths() {
-        let storage = BeaconStorage::rooted_at("argo/obs", "file:///warehouse/obs");
+        let storage =
+            BeaconStorage::rooted_at("mem:///argo/obs", "argo/obs", "file:///warehouse/obs");
         assert_eq!(
             storage
                 .relative_path("file:///warehouse/obs/data/00000.parquet")
@@ -346,7 +359,7 @@ mod tests {
 
     #[test]
     fn an_s3_root_is_stripped_with_its_bucket() {
-        let storage = BeaconStorage::rooted_at("obs", "s3://warehouse/argo/obs");
+        let storage = BeaconStorage::rooted_at("mem:///obs", "obs", "s3://warehouse/argo/obs");
         assert_eq!(
             storage
                 .relative_path("s3://warehouse/argo/obs/data/a.parquet")
@@ -357,7 +370,7 @@ mod tests {
 
     #[test]
     fn the_synthetic_scheme_resolves_before_the_root_is_known() {
-        let storage = BeaconStorage::bootstrap("argo/obs");
+        let storage = BeaconStorage::bootstrap("mem:///argo/obs", "argo/obs");
         assert_eq!(
             storage
                 .relative_path("beacon-iceberg:///metadata/v3.metadata.json")
@@ -372,7 +385,8 @@ mod tests {
 
     #[test]
     fn a_path_outside_the_declared_root_is_an_error() {
-        let storage = BeaconStorage::rooted_at("argo/obs", "file:///warehouse/obs");
+        let storage =
+            BeaconStorage::rooted_at("mem:///argo/obs", "argo/obs", "file:///warehouse/obs");
         let error = storage
             .relative_path("file:///warehouse/other/data/a.parquet")
             .unwrap_err();
@@ -390,7 +404,8 @@ mod tests {
 
     #[test]
     fn a_relative_path_is_kept_as_is() {
-        let storage = BeaconStorage::rooted_at("argo/obs", "file:///warehouse/obs");
+        let storage =
+            BeaconStorage::rooted_at("mem:///argo/obs", "argo/obs", "file:///warehouse/obs");
         assert_eq!(
             storage.relative_path("data/a.parquet").unwrap(),
             "data/a.parquet"
@@ -407,9 +422,10 @@ mod tests {
             )
             .await
             .unwrap();
-        register_store("argo/obs", store);
+        register_store("mem:///argo/obs", store);
 
-        let storage = BeaconStorage::rooted_at("argo/obs", "file:///warehouse/obs");
+        let storage =
+            BeaconStorage::rooted_at("mem:///argo/obs", "argo/obs", "file:///warehouse/obs");
         let path = "file:///warehouse/obs/data/a.parquet";
 
         assert!(storage.exists(path).await.unwrap());
@@ -429,7 +445,8 @@ mod tests {
 
     #[tokio::test]
     async fn every_mutating_operation_is_refused() {
-        let storage = BeaconStorage::rooted_at("argo/obs", "file:///warehouse/obs");
+        let storage =
+            BeaconStorage::rooted_at("mem:///argo/obs", "argo/obs", "file:///warehouse/obs");
         let path = "file:///warehouse/obs/data/a.parquet";
         assert!(storage.write(path, Bytes::new()).await.is_err());
         assert!(storage.writer(path).await.is_err());
