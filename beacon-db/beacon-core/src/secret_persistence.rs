@@ -113,6 +113,15 @@ async fn load_one(
     let options_json = persisted.options.decrypt(key)?;
     let options: HashMap<String, String> =
         serde_json::from_str(options_json.expose_secret()).context("parsing decrypted options")?;
+    if !persisted.secret_type.is_beacon()
+        && !crate::statement_plan::storage_scope_names_a_bucket(&persisted.scope)
+    {
+        tracing::warn!(
+            secret = %persisted.name,
+            scope = %persisted.scope,
+            "secret scope has a path and matches no store"
+        );
+    }
     Ok(Secret {
         name: persisted.name,
         secret_type: persisted.secret_type,
@@ -120,4 +129,29 @@ async fn load_one(
         options,
         persistent: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A secret persisted with a path scope before scopes named buckets still loads.
+    #[tokio::test]
+    async fn a_persisted_path_scope_secret_still_loads() {
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let key = [7u8; 32];
+        let secret = Secret {
+            name: "old".to_string(),
+            secret_type: SecretType::S3,
+            scope: "s3://bucket/obs".to_string(),
+            options: HashMap::from([("region".to_string(), "eu-west-1".to_string())]),
+            persistent: true,
+        };
+        persist_secret(&store, &secret, &key).await.unwrap();
+
+        let loaded = load_persisted_secrets(&store, &key).await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "old");
+        assert_eq!(loaded[0].scope, "s3://bucket/obs");
+    }
 }
