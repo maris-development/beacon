@@ -58,6 +58,14 @@ pub trait PlanValidator: Send + Sync {
 
     /// Whether the caller can read the file at `path`, relative to the datasets root.
     fn can_read_path(&self, path: &str) -> bool;
+
+    /// Whether the caller can give a `read_*` function a path with a URL scheme, such as `s3://`.
+    ///
+    /// The engine reads it before it plans a query. A path with no scheme, or with `datasets://`,
+    /// is always permitted. The default refuses schemes.
+    fn allows_url_schemes(&self) -> bool {
+        false
+    }
 }
 
 /// The validator that permits everything, with no limits.
@@ -98,6 +106,10 @@ impl PlanValidator for AllowAll {
     fn can_read_path(&self, _path: &str) -> bool {
         true
     }
+
+    fn allows_url_schemes(&self) -> bool {
+        true
+    }
 }
 
 /// [`AllowAll`] as the shared trait object that the query methods take.
@@ -132,6 +144,10 @@ impl PlanValidator for Unprivileged {
 
     fn can_read_path(&self, _path: &str) -> bool {
         true
+    }
+
+    fn allows_url_schemes(&self) -> bool {
+        false
     }
 }
 

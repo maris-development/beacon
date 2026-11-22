@@ -173,7 +173,7 @@ fn ensure_store_registered(
 /// and Windows drive paths (which contain no `://`).
 ///
 /// scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
-pub(crate) fn scheme_of(path: &str) -> Option<&str> {
+pub fn scheme_of(path: &str) -> Option<&str> {
     if !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
         return None;
     }
@@ -224,7 +224,7 @@ fn strip_file_scheme(path: &str) -> Option<String> {
 /// stores expect the plain path. Returns the input untouched on other platforms
 /// and for paths without the prefix.
 #[cfg(windows)]
-fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         // `\\?\UNC\server\share` → `\\server\share`; `\\?\C:\x` → `C:\x`.
@@ -237,7 +237,7 @@ fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
 }
 
 #[cfg(not(windows))]
-fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(path)
 }
 

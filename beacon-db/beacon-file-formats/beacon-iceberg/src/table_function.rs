@@ -95,6 +95,7 @@ impl TableFunctionImpl for ReadIcebergFunc {
         let Some(location) = args.first().and_then(string_literal) else {
             return plan_err!("read_iceberg requires a location string as the first argument");
         };
+        beacon_datafusion_ext::read_access::check_read_path(&location)?;
         let snapshot_id = parse_snapshot_arg(args.get(1))?;
 
         let ctx = self.session_ctx.upgrade().ok_or_else(|| {

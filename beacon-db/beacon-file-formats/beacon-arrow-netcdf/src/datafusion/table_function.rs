@@ -127,7 +127,7 @@ impl TableFunctionImpl for ReadNetCDFFunc {
         let listing_urls = glob_paths
             .iter()
             .inspect(|path| tracing::debug!("read_netcdf processing path: {}", path))
-            .map(|path| listing_factory.parse_listing_table_url(&state, path))
+            .map(|path| listing_factory.parse_read_url(&state, path))
             .collect::<datafusion::error::Result<Vec<_>>>()?;
 
         if listing_urls.is_empty() {

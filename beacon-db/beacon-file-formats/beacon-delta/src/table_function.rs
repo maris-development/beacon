@@ -81,6 +81,7 @@ impl TableFunctionImpl for ReadDeltaFunc {
         let Some(location) = args.first().and_then(string_literal) else {
             return plan_err!("read_delta requires a location string as the first argument");
         };
+        beacon_datafusion_ext::read_access::check_read_path(&location)?;
 
         // Optional second argument: a version (integer) or an RFC-3339 timestamp.
         let time_travel = match args.get(1) {

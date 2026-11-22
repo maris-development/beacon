@@ -34,7 +34,7 @@ pub async fn list_datasets(
             )
         })?;
 
-    let listing = listing_factory.listing(&state, pattern)?;
+    let listing = listing_factory.read_listing(&state, pattern)?;
     classify(file_formats.to_vec(), listing.stream())
         .try_collect()
         .await
@@ -106,6 +106,8 @@ impl TableFunctionImpl for ListDatasetsFunc {
     ) -> datafusion::error::Result<Arc<dyn TableProvider>> {
         let args = args.exprs();
         let pattern = string_arg(args, 0).unwrap_or_else(|| "**/*".to_string());
+        // The scan lists after planning, so the gate runs here.
+        beacon_datafusion_ext::read_access::check_read_path(&pattern)?;
         let offset = usize_arg(args, 1).unwrap_or(0);
         let limit = usize_arg(args, 2);
 

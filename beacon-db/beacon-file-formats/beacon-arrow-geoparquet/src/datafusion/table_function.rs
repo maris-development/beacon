@@ -81,7 +81,7 @@ impl TableFunctionImpl for ReadGeoParquetFunc {
         let mut listing_urls = vec![];
         for path in &glob_paths {
             tracing::debug!("read_geoparquet processing path: {}", path);
-            listing_urls.push(listing_factory.parse_listing_table_url(&state, path)?);
+            listing_urls.push(listing_factory.parse_read_url(&state, path)?);
         }
 
         // Reading does not use the lon/lat write options; defaults are fine.

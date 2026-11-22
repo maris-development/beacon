@@ -83,6 +83,8 @@ pub struct RuntimeBuilder {
     /// The directory `file://` reads when a datasets store exists. `None` takes the
     /// root of a local [`Self::default_store`]; with no local root, `file://` fails.
     pub local_files_root: Option<PathBuf>,
+    /// Object stores to register under their URLs, ahead of the lazy registry.
+    pub object_stores: Vec<(Url, Arc<dyn ObjectStore>)>,
 
     pub vm_memory_limit: Option<usize>,
     pub vm_cpu_limit: Option<usize>,
@@ -165,6 +167,12 @@ impl RuntimeBuilder {
     /// datasets store, and fails next to any other datasets store.
     pub fn with_local_files_root(mut self, root: PathBuf) -> Self {
         self.local_files_root = Some(root);
+        self
+    }
+
+    /// Registers `store` under `url` (its scheme and authority), ahead of the lazy registry.
+    pub fn with_object_store(mut self, url: Url, store: Arc<dyn ObjectStore>) -> Self {
+        self.object_stores.push((url, store));
         self
     }
 
@@ -538,6 +546,9 @@ async fn init_session_ctx(
         builder.tmp_dir_path.clone().unwrap_or_else(temp_dir),
     )?);
     session_ctx.register_object_store(TMP_STORE_URL_OBJECT_URL.as_ref(), tmp_store);
+    for (url, store) in &builder.object_stores {
+        session_ctx.register_object_store(url, store.clone());
+    }
 
     Ok(session_ctx)
 }
