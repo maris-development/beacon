@@ -3,22 +3,22 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use crate::crawler::{new_crawler_manager_handle, CrawlerConfig, CrawlerManager};
+use crate::crawler::{CrawlerConfig, CrawlerManager, new_crawler_manager_handle};
 use crate::plugins::{PluginRegistry, PluginStatus};
-use crate::schema_persistence::{init_tables, PersistentSchemaProvider};
+use crate::schema_persistence::{PersistentSchemaProvider, init_tables};
 use beacon_arrow_atlas::{AtlasFormatFactory, AtlasOptions};
 use beacon_arrow_csv::datafusion::CsvFormatFactory;
 use beacon_arrow_geoparquet::datafusion::GeoParquetFormatFactory;
 use beacon_arrow_hdf5::Hdf5Config;
 use beacon_arrow_ipc::datafusion::ArrowFormatFactory;
-use beacon_arrow_netcdf::datafusion::{options::NetcdfOptions, NetCDFFormatFactory, NetcdfConfig};
+use beacon_arrow_netcdf::datafusion::{NetCDFFormatFactory, NetcdfConfig, options::NetcdfOptions};
 use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_arrow_tiff::datafusion::TiffFormatFactory;
-use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
+use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_datafusion_ext::{
     consts::{DEFAULT_DB_STORE_URL_OBJECT_URL, TMP_STORE_URL_OBJECT_URL},
-    format_ext::{new_file_format_registry_handle, FileFormatFactoryExt, FileFormatRegistry},
+    format_ext::{FileFormatFactoryExt, FileFormatRegistry, new_file_format_registry_handle},
     listing_factory::{DefaultStore, ListingFactory, RootStore},
     object_store_registry::LazyObjectStoreRegistry,
     secrets::SecretStore,
@@ -31,14 +31,14 @@ use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
 use beacon_redb_store::RedbStore;
 use datafusion::{
     execution::{
+        SessionStateBuilder,
         cache::cache_manager::CacheManagerConfig,
         disk_manager::DiskManagerBuilder,
         memory_pool::FairSpillPool,
-        object_store::ObjectStoreUrl,
+        object_store::{ObjectStoreRegistry, ObjectStoreUrl},
         runtime_env::{RuntimeEnv, RuntimeEnvBuilder},
-        SessionStateBuilder,
     },
-    optimizer::{optimize_projections::OptimizeProjections, OptimizerRule},
+    optimizer::{OptimizerRule, optimize_projections::OptimizeProjections},
     prelude::{SessionConfig, SessionContext},
 };
 use object_store::ObjectStore;
@@ -50,8 +50,8 @@ use crate::{
     query_executor::QueryExecutor,
     runtime::Runtime,
     settings::{SqlSettings, SqlStreamCoalesceSettings},
-    statement_plan::{new_session_cell, BeaconQueryPlanner, CoalesceSqlStream, SessionCell},
-    system_schema::{SystemSchemaProvider, SYSTEM_SCHEMA_NAME},
+    statement_plan::{BeaconQueryPlanner, CoalesceSqlStream, SessionCell, new_session_cell},
+    system_schema::{SYSTEM_SCHEMA_NAME, SystemSchemaProvider},
 };
 
 #[derive(Default)]
@@ -80,6 +80,9 @@ pub struct RuntimeBuilder {
     /// The location of the datasets store that plugin tables get. `None` derives it
     /// from the root of [`Self::default_store`].
     pub datasets_base_url: Option<Url>,
+    /// The directory `file://` reads when a datasets store exists. `None` takes the
+    /// root of a local [`Self::default_store`]; with no local root, `file://` fails.
+    pub local_files_root: Option<PathBuf>,
 
     pub vm_memory_limit: Option<usize>,
     pub vm_cpu_limit: Option<usize>,
@@ -154,6 +157,14 @@ impl RuntimeBuilder {
     /// against.
     pub fn with_default_object_store(mut self, store: Arc<dyn ObjectStore>) -> Self {
         self.default_store_instance = Some(store);
+        self
+    }
+
+    /// Sets the directory that `file://` reads when a datasets store exists. The
+    /// directory must exist. Without it, `file://` reads the root of a local
+    /// datasets store, and fails next to any other datasets store.
+    pub fn with_local_files_root(mut self, root: PathBuf) -> Self {
+        self.local_files_root = Some(root);
         self
     }
 
@@ -511,6 +522,16 @@ async fn init_session_ctx(
             },
         };
         session_ctx.register_object_store(default.url.as_ref(), store);
+
+        let local_root = match (&builder.local_files_root, &default.root) {
+            (Some(root), _) => Some(root),
+            (None, RootStore::FileSystem(root)) => Some(root),
+            (None, RootStore::HttpsStore(_)) => None,
+        };
+        if let Some(root) = local_root {
+            let local = object_store::local::LocalFileSystem::new_with_prefix(root)?;
+            session_ctx.register_object_store(&Url::parse("file://")?, Arc::new(local));
+        }
     }
     // Register the tmp store for storing temporary query outputs. This is the store the `tmp://` scheme resolves against.
     let tmp_store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(
@@ -572,7 +593,7 @@ async fn install_startup_plugins(
     plugins_dir: &Path,
     plugins: &[(String, String)],
 ) {
-    use crate::plugins::loader::{install_with_kind, InstallError};
+    use crate::plugins::loader::{InstallError, install_with_kind};
 
     for (name, source) in plugins {
         // A failed plugin stays failed until UNINSTALL, so it is not retried on each start.
@@ -751,8 +772,9 @@ fn build_session_state(
     // inserted, so replacing the defaults with it is intentional: sub-plans rooted
     // at remote tables get pushed down. The matching `FederatedPlanner` lives in
     // `BeaconQueryPlanner`'s extension planners. Native plugin calls stay local.
-    optimizer_rules
-        .extend(beacon_remote::federation_optimizer_rules_with(plugin_functions));
+    optimizer_rules.extend(beacon_remote::federation_optimizer_rules_with(
+        plugin_functions,
+    ));
 
     let mut state_builder = SessionStateBuilder::new()
         .with_config(session_config)
@@ -760,9 +782,9 @@ fn build_session_state(
         .with_default_features()
         .with_optimizer_rules(optimizer_rules)
         // After type coercion and before filter pushdown: hooked calls become plain predicates.
-        .with_analyzer_rule(Arc::new(crate::plugins::hooks_rule::FunctionHooksRule::new(
-            session_cell.clone(),
-        )))
+        .with_analyzer_rule(Arc::new(
+            crate::plugins::hooks_rule::FunctionHooksRule::new(session_cell.clone()),
+        ))
         .with_query_planner(Arc::new(BeaconQueryPlanner::new(session_cell.clone())));
 
     // Opt-in nd-pipeline optimizers. Appended to (never replacing) the default
@@ -782,7 +804,10 @@ fn build_session_state(
 
 /// The location of the datasets store for plugin tables: `explicit`, or the root of
 /// `default` as a URL that ends with `/`. `None` without a datasets store.
-pub(crate) fn datasets_base_url(default: Option<&DefaultStore>, explicit: Option<&Url>) -> Option<Url> {
+pub(crate) fn datasets_base_url(
+    default: Option<&DefaultStore>,
+    explicit: Option<&Url>,
+) -> Option<Url> {
     if let Some(url) = explicit {
         return Some(url.clone());
     }
@@ -792,9 +817,7 @@ pub(crate) fn datasets_base_url(default: Option<&DefaultStore>, explicit: Option
             let dir = std::path::absolute(dir).ok()?;
             Url::from_directory_path(dir).ok()
         }
-        RootStore::HttpsStore(base) => {
-            Url::parse(&format!("{}/", base.trim_end_matches('/'))).ok()
-        }
+        RootStore::HttpsStore(base) => Url::parse(&format!("{}/", base.trim_end_matches('/'))).ok(),
     }
 }
 
@@ -852,7 +875,10 @@ fn build_session_config(
         // What the table types of each plugin get: the query runtime and the datasets URLs.
         .with_extension(Arc::new(beacon_plugin_tables::PluginHostInfo {
             runtime: runtime_handle.clone(),
-            datasets_url: builder.default_store.as_ref().map(|store| store.url.clone()),
+            datasets_url: builder
+                .default_store
+                .as_ref()
+                .map(|store| store.url.clone()),
             datasets_base_url: datasets_base_url(
                 builder.default_store.as_ref(),
                 builder.datasets_base_url.as_ref(),
@@ -967,7 +993,12 @@ fn runtime_env_builder(
     // An injected default store is *not* registered here: it is registered by
     // `register_object_stores` under the configured datasets URL, so queries, the
     // crawler and `init_tables` all address the same object.
-    let object_store_registry = LazyObjectStoreRegistry::new(secrets_store);
+    let mut object_store_registry = LazyObjectStoreRegistry::new(secrets_store);
+    if builder.default_store.is_some() {
+        // `file://` reaches only the scoped store that `init_session_ctx` registers.
+        object_store_registry = object_store_registry.with_file_scheme_refused();
+        object_store_registry.deregister_store(&Url::parse("file://")?)?;
+    }
 
     let runtime_env_builder = RuntimeEnvBuilder::new()
         .with_disk_manager_builder(DiskManagerBuilder::default())

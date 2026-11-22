@@ -29,6 +29,7 @@ use crate::secrets::{Secret, SecretStore};
 pub struct LazyObjectStoreRegistry {
     inner: DefaultObjectStoreRegistry,
     secrets: Arc<SecretStore>,
+    refuse_file_scheme: bool,
 }
 
 impl LazyObjectStoreRegistry {
@@ -40,13 +41,34 @@ impl LazyObjectStoreRegistry {
         Self {
             inner: DefaultObjectStoreRegistry::new(),
             secrets,
+            refuse_file_scheme: false,
         }
+    }
+
+    /// Never build a `file` store on a miss. A `file://` URL then reaches only
+    /// the `file://` store in the inner registry, or fails.
+    pub fn with_file_scheme_refused(mut self) -> Self {
+        self.refuse_file_scheme = true;
+        self
     }
 
     /// The secret store this registry consults; mutate it to add/remove
     /// credentials at runtime.
     pub fn secrets(&self) -> &Arc<SecretStore> {
         &self.secrets
+    }
+}
+
+impl LazyObjectStoreRegistry {
+    fn file_scheme_refusal(&self) -> datafusion::error::DataFusionError {
+        let scoped = Url::parse("file:///").expect("a valid file URL");
+        if self.inner.get_store(&scoped).is_ok() {
+            exec_datafusion_err!("file:// reads only the local datasets directory")
+        } else {
+            exec_datafusion_err!(
+                "local paths are not available with an S3 datasets store; use a path with no scheme"
+            )
+        }
     }
 }
 
@@ -67,11 +89,19 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
         self.inner.register_store(url, store)
     }
 
+    fn deregister_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
+        self.inner.deregister_store(url)
+    }
+
     fn get_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
         // Fast path: already registered (eager beacon stores, file://, or a
         // previously-materialized remote store).
         if let Ok(store) = self.inner.get_store(url) {
             return Ok(store);
+        }
+
+        if self.refuse_file_scheme && url.scheme() == "file" {
+            return Err(self.file_scheme_refusal());
         }
 
         // Miss: lazily build for a supported remote scheme, using the best
@@ -240,6 +270,50 @@ mod tests {
             registry
                 .get_store(&Url::parse("file:///tmp/x").unwrap())
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_refused_file_scheme_is_not_built() {
+        let registry =
+            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_file_scheme_refused();
+        registry
+            .deregister_store(&Url::parse("file://").unwrap())
+            .unwrap();
+
+        for url in [
+            "file://localhost/etc/passwd",
+            "file:///etc",
+            "file://otherhost/etc",
+        ] {
+            let err = registry.get_store(&Url::parse(url).unwrap()).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("local paths are not available with an S3 datasets store"),
+                "{url}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_file_scheme_reaches_only_the_scoped_store() {
+        let registry =
+            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_file_scheme_refused();
+        let scoped: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        registry.register_store(&Url::parse("file://").unwrap(), scoped.clone());
+
+        let hit = registry
+            .get_store(&Url::parse("file:///obs/a.csv").unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(&hit, &scoped));
+
+        let err = registry
+            .get_store(&Url::parse("file://otherhost/etc/passwd").unwrap())
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("file:// reads only the local datasets directory"),
+            "{err}"
         );
     }
 

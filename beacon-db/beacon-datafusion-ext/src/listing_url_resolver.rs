@@ -167,7 +167,11 @@ fn ensure_store_registered(
     url: &Url,
 ) -> datafusion::error::Result<()> {
     let key = store_key_url(url);
-    if registry.get_store(&key).is_err() {
+    if let Err(err) = registry.get_store(&key) {
+        // The registry decides about `file`; a whole-disk fallback would bypass its scope.
+        if key.scheme() == "file" {
+            return Err(err);
+        }
         let store = build_object_store(&key, None)?;
         registry.register_store(&key, store);
         tracing::debug!(store = %key, "lazily registered object store");
