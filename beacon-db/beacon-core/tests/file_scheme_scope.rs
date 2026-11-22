@@ -205,3 +205,50 @@ async fn file_scheme_fails_with_an_s3_datasets_store_and_no_local_root() {
         "{err}"
     );
 }
+
+/// Every file under `dir`, at any depth.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// A local `COPY TO` path resolves inside the local datasets directory, also an absolute one.
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_to_an_absolute_path_writes_inside_the_datasets_directory() {
+    let dirs = dirs();
+    let runtime = local_runtime(&dirs.datasets).await;
+    let folder = format!(
+        "beacon_copy_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let real_disk = PathBuf::from(format!("/{folder}"));
+    assert!(!real_disk.exists());
+
+    try_sql(
+        &runtime,
+        &format!("COPY (SELECT 1 AS a) TO '/{folder}/out.parquet' STORED AS PARQUET"),
+    )
+    .await
+    .expect("COPY should succeed");
+
+    assert!(!real_disk.exists());
+    let written = files_under(&dirs.datasets)
+        .into_iter()
+        .find(|path| path.ends_with(Path::new(&folder).join("out.parquet")))
+        .expect("the COPY output is inside the datasets directory");
+    // On Windows the drive of the absolute path becomes one more folder level.
+    #[cfg(not(windows))]
+    assert_eq!(written, dirs.datasets.join(&folder).join("out.parquet"));
+}
