@@ -75,6 +75,14 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
   `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets store.
 - **A storage secret scope names a bucket, not a path.** `SCOPE 's3://bucket/obs'` fails.
+- **A local path in `COPY TO` writes in the local datasets directory.** With a local datasets
+  store, `COPY ... TO '/x/out.parquet'` and `COPY ... TO 'out/obs.ex'` write in that directory, not
+  elsewhere on the disk. A plugin that parses an absolute folder with `ListingTableUrl::parse` also
+  reads in that directory. A plugin uses `Host::listing_url` to resolve a folder.
+- **An embedded `s3://` URL of the datasets bucket uses its own store.** With an `s3://bucket`
+  datasets URL, `s3://bucket/obs/a.parquet` no longer reads through the datasets store. It uses the
+  `s3://` store, with the environment credentials or a storage secret. Use `obs/a.parquet` to read
+  through the datasets store.
 
 - **The server owns users and roles.** The engine has no users, no roles and no identity. The server
   checks each request, and it gives the engine the access rules of the caller. The server keeps

@@ -196,6 +196,9 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
   no scheme or an absolute path is a path in the datasets store. A scheme gives its own store, with
   the [storage secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets) of Beacon.
 - On a server, `file:///` is the local datasets directory. A `file://` path does not leave it.
+- With a local datasets store, a local path resolves in the local datasets directory. This applies
+  to a path in `COPY ... TO` and to an absolute folder that the plugin gives to
+  `ListingTableUrl::parse`. Use `host.listing_url` to resolve a folder.
 - Never use a filter value as a URL or as a location. A caller with the table grant controls the
   filters. Only a super-user controls `LOCATION` and `OPTIONS`.
 - A glob in `listing_url` follows the DataFusion rule: `*` stays in one folder.

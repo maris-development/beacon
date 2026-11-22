@@ -239,7 +239,8 @@ Set `BEACON_S3_DATASETS=true` to put the **datasets** store on an S3-compatible
 bucket. A path with no scheme then names the bucket, not the local `datasets/` directory. Beacon
 finds and queries every file in the bucket. This works like a local datasets directory. A
 `file://` path still names the local `datasets/` directory. See
-[Local paths](/docs/2.1.0-rc3/data-sources/object-storage#local-paths).
+[Local paths](/docs/2.1.0-rc3/data-sources/object-storage#local-paths). Beacon creates the local
+`datasets/` directory at startup, also with an S3 datasets store.
 `tables/beacon.db` and `tmp/` stay on local disk. `BEACON_DATA_DIR` therefore
 still applies.
 
