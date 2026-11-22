@@ -9,6 +9,7 @@ use ::axum::{
 };
 use crate::api::DatasetInfo;
 use beacon_auth::AuthIdentity;
+use beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED;
 use crate::server::{catalog, Server};
 use utoipa::{IntoParams, ToSchema};
 
@@ -35,6 +36,7 @@ pub struct ListDatasetsQuery {
     params(ListDatasetsQuery),
     responses(
         (status = 200, description = "List of dataset file paths", body = Vec<String>),
+        (status = 403, description = "The pattern has a URL scheme and the caller is not a super-user"),
         (status = 500, description = "Failed to list datasets"),
     ),
     security(
@@ -52,16 +54,9 @@ pub(crate) async fn datasets(
     let result =
         catalog::list_datasets(&state, query.pattern, query.offset, query.limit, identity).await;
 
-    match result {
-        Ok(datasets) => Ok(Json(datasets.into_iter().map(|d| d.file_path).collect())),
-        Err(err) => {
-            tracing::error!("Error listing datasets: {:?}", err);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Error listing datasets".to_string(),
-            ))
-        }
-    }
+    result
+        .map(|datasets| Json(datasets.into_iter().map(|d| d.file_path).collect()))
+        .map_err(listing_error)
 }
 
 /// Lists dataset metadata (path plus detected file format) matching the optional glob pattern.
@@ -73,6 +68,7 @@ pub(crate) async fn datasets(
     params(ListDatasetsQuery),
     responses(
         (status = 200, description = "List of datasets including interpreted file format", body = Vec<DatasetInfo>),
+        (status = 403, description = "The pattern has a URL scheme and the caller is not a super-user"),
         (status = 500, description = "Failed to list datasets"),
     ),
     security(
@@ -89,16 +85,19 @@ pub(crate) async fn list_datasets(
     let result =
         catalog::list_datasets(&state, query.pattern, query.offset, query.limit, identity).await;
 
-    match result {
-        Ok(datasets) => Ok(Json(datasets)),
-        Err(err) => {
-            tracing::error!("Error listing datasets: {:?}", err);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Error listing datasets".to_string(),
-            ))
-        }
+    result.map(Json).map_err(listing_error)
+}
+
+/// The response for a failed listing: 403 with the gate text for a refused URL scheme, else 500.
+fn listing_error(err: anyhow::Error) -> (StatusCode, String) {
+    if format!("{err:#}").contains(URL_SCHEME_REFUSED) {
+        return (StatusCode::FORBIDDEN, URL_SCHEME_REFUSED.to_string());
     }
+    tracing::error!("Error listing datasets: {:?}", err);
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Error listing datasets".to_string(),
+    )
 }
 
 /// Query parameters for [`list_dataset_schema`].

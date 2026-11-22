@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::api::DatasetInfo;
 use beacon_auth::AuthIdentity;
+use beacon_datafusion_ext::read_access::{check_read_path, scope_url_schemes};
 use serde_json::Value;
 
 use super::sql::{query_rows, quote_literal, rows_from_batches, str_field};
@@ -164,6 +165,11 @@ pub(crate) async fn table_arrow_schema(
 /// A caller sees only the files it may read. `list_datasets` refuses a pattern that reaches
 /// one file the caller may not read, so the engine lists, and the rows are filtered before the
 /// page is cut.
+///
+/// A caller who is not a super-user cannot list by URL scheme. A pattern with a scheme other
+/// than `datasets` fails with
+/// [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED) before any
+/// store is contacted. The check does not depend on enforcement.
 pub(crate) async fn list_datasets(
     server: &Arc<Server>,
     pattern: Option<String>,
@@ -171,6 +177,10 @@ pub(crate) async fn list_datasets(
     limit: Option<usize>,
     identity: AuthIdentity,
 ) -> anyhow::Result<Vec<DatasetInfo>> {
+    if let Some(pattern) = pattern.as_deref() {
+        // The engine lists as the system identity below, so apply the caller's gate here.
+        scope_url_schemes(identity.is_super_user, async { check_read_path(pattern) }).await?;
+    }
     let filtered = server.checks_reads_of(&identity);
     let (listing_offset, listing_limit) = if filtered { (None, None) } else { (offset, limit) };
     let sql = format!(

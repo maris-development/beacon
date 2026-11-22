@@ -13,7 +13,7 @@ use ::axum::{
     http::{Request, header},
 };
 use beacon_server::axum::setup_router;
-use common::{TestServer, basic, test_server};
+use common::{TestServer, basic, config, server_with, test_server, unique};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -44,7 +44,10 @@ async fn counting_listener() -> (u16, Arc<AtomicUsize>) {
 }
 
 async fn router() -> (TestServer, Router, String) {
-    let ts = test_server().await;
+    router_for(test_server().await)
+}
+
+fn router_for(ts: TestServer) -> (TestServer, Router, String) {
     let config = ts.server.config().clone();
     let router = setup_router(ts.server.clone(), config.clone()).unwrap();
     let admin = basic(&config.admin.username, &config.admin.password);
@@ -140,4 +143,99 @@ async fn a_super_user_read_by_scheme_passes_the_gate() {
     let sql = format!("SELECT * FROM read_csv('http://127.0.0.1:{port}/a.csv')");
     let body = query(&router, &sql, Some(&admin)).await;
     assert!(!body.contains(GATE), "{body}");
+}
+
+/// Sends a GET to `uri` and returns the response body as text.
+async fn get(router: &Router, uri: &str, auth: Option<&str>) -> String {
+    let mut request = Request::builder().method("GET").uri(uri);
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A server with enforcement on and a user whose role has a path grant on `obs/**`.
+async fn enforced_with_path_grant() -> (TestServer, Router, String, String) {
+    let (ts, router, admin) = router_for(server_with(config(true)).await);
+    let role = unique("obsreader");
+    let user = unique("obsuser");
+    for sql in [
+        format!("CREATE ROLE {role}"),
+        format!("CREATE USER {user} WITH PASSWORD 'pw'"),
+        format!("GRANT ROLE {role} TO USER {user}"),
+        format!("GRANT SELECT ON PATH 'obs/**' TO ROLE {role}"),
+    ] {
+        let body = query(&router, &sql, Some(&admin)).await;
+        assert!(!body.contains("error"), "{sql}: {body}");
+    }
+    (ts, router, admin, basic(&user, "pw"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_endpoints_refuse_a_scheme_for_a_path_grant() {
+    let (_ts, router, admin, user) = enforced_with_path_grant().await;
+    let (port, accepted) = counting_listener().await;
+    probe_secret(&router, &admin, port).await;
+
+    for uri in [
+        "/api/list-datasets?pattern=s3://probe/**",
+        "/api/datasets?pattern=s3://probe/**",
+        "/api/dataset-schema?file=s3://probe/obs/x.parquet",
+    ] {
+        let body = get(&router, uri, Some(&user)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 0, "{uri}: {body}");
+        assert!(body.contains(GATE), "{uri}: {body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_grant_does_not_reach_another_bucket() {
+    let (_ts, router, admin, user) = enforced_with_path_grant().await;
+    let (port, accepted) = counting_listener().await;
+    probe_secret(&router, &admin, port).await;
+
+    let body = query(
+        &router,
+        "SELECT * FROM read_parquet('s3://probe/obs/x.parquet')",
+        Some(&user),
+    )
+    .await;
+
+    assert!(body.contains(GATE), "{body}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anonymous_listing_by_scheme_opens_no_connection() {
+    let (_ts, router, admin) = router().await;
+    let (port, accepted) = counting_listener().await;
+    probe_secret(&router, &admin, port).await;
+
+    let body = get(&router, "/api/list-datasets?pattern=s3://probe/**", None).await;
+
+    assert_eq!(accepted.load(Ordering::SeqCst), 0, "{body}");
+    assert!(body.contains(GATE), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_super_user_listing_by_scheme_passes_the_gate() {
+    let (_ts, router, admin) = router().await;
+    let (port, accepted) = counting_listener().await;
+    probe_secret(&router, &admin, port).await;
+
+    let body = get(
+        &router,
+        "/api/list-datasets?pattern=s3://probe/**",
+        Some(&admin),
+    )
+    .await;
+
+    assert!(!body.contains(GATE), "{body}");
+    assert!(accepted.load(Ordering::SeqCst) >= 1, "{body}");
 }
