@@ -56,16 +56,29 @@ pub fn resolve_location(datasets_url: Option<&ObjectStoreUrl>, location: &str) -
     let path = match scheme {
         // The registry keys a store by scheme and authority, so the first segment is path.
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("datasets") => {
-            rest.trim_start_matches('/')
+            rest.trim_start_matches('/').to_string()
         }
         Some((scheme, rest)) => return in_own_store(scheme, rest),
-        None if is_absolute_path(location) => strip_root(location),
-        None => location,
+        None => strip_root(location).unwrap_or_else(|| location.to_string()),
     };
     Ok(Location {
         store_url: Some(datasets_url.clone()),
-        path: path.to_string(),
+        path,
     })
+}
+
+/// Gives an absolute path as a path in the datasets store: no drive, no leading separator, `/` only.
+/// A path that is not absolute gives `None`.
+pub fn strip_root(location: &str) -> Option<String> {
+    if !is_absolute_path(location) {
+        return None;
+    }
+    let bytes = location.as_bytes();
+    let rest = match bytes.get(1) {
+        Some(b':') if bytes[0].is_ascii_alphabetic() => &location[2..],
+        _ => location,
+    };
+    Some(rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
 }
 
 /// Gives the store `scheme://authority` and the path after the authority.
@@ -75,16 +88,6 @@ fn in_own_store(scheme: &str, rest: &str) -> Result<Location> {
         store_url: Some(ObjectStoreUrl::parse(format!("{scheme}://{authority}"))?),
         path: path.to_string(),
     })
-}
-
-/// Removes the drive and the leading separators of an absolute path.
-fn strip_root(location: &str) -> &str {
-    let bytes = location.as_bytes();
-    let rest = match bytes.get(1) {
-        Some(b':') if bytes[0].is_ascii_alphabetic() => &location[2..],
-        _ => location,
-    };
-    rest.trim_start_matches(['/', '\\'])
 }
 
 #[cfg(test)]
@@ -132,7 +135,7 @@ mod tests {
                 datasets.clone(),
                 "beacon/data/x.lance",
             ),
-            (r"C:\data\x.lance", datasets.clone(), r"data\x.lance"),
+            (r"C:\data\x.lance", datasets.clone(), "data/x.lance"),
             ("C:/data/x.lance", datasets.clone(), "data/x.lance"),
             ("C://data/x", datasets.clone(), "data/x"),
             (
@@ -168,6 +171,13 @@ mod tests {
             resolved(Some("datasets://"), "/obs/a"),
             (Some("datasets:///".to_string()), "obs/a".to_string())
         );
+        for location in [r"\obs\a", "C:/obs/a", r"C:\obs\a"] {
+            assert_eq!(
+                resolved(Some("datasets://"), location),
+                (Some("datasets:///".to_string()), "obs/a".to_string()),
+                "{location}"
+            );
+        }
         assert_eq!(resolved(None, "/obs/a"), (None, "/obs/a".to_string()));
     }
 

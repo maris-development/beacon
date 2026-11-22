@@ -13,8 +13,9 @@ use crate::object_store_registry::{build_object_store, store_key_url};
 /// registering the backing object store on demand when the path carries its own scheme.
 ///
 /// Resolution rules:
-/// - `Some(default)` + a relative path or a `datasets://` path → prepend the
-///   default store URL. The default store must already be registered.
+/// - `Some(default)` + a relative, absolute or `datasets://` path → prepend the
+///   default store URL to the path without its root. The default store must
+///   already be registered.
 /// - A schemed path (`s3://…`, also `file://` next to a default store) → use
 ///   the scheme verbatim; if its store is not yet registered, build the store
 ///   from the environment and register it on `registry`.
@@ -55,13 +56,17 @@ pub fn parse_listing_table_url(
         None => normalized,
     };
     let glob_path = normalized.as_ref();
-    // `datasets://` names the default store, so its path is relative.
-    let glob_path = match scheme_of(glob_path) {
-        Some(scheme) if default_store_url.is_some() && scheme.eq_ignore_ascii_case("datasets") => {
-            glob_path[scheme.len() + "://".len()..].trim_start_matches('/')
-        }
-        _ => glob_path,
+    // `datasets://` and an absolute path name a relative path in the default store.
+    let in_default = match (default_store_url.is_some(), scheme_of(glob_path)) {
+        (true, Some(scheme)) if scheme.eq_ignore_ascii_case("datasets") => Some(
+            glob_path[scheme.len() + "://".len()..]
+                .trim_start_matches('/')
+                .to_string(),
+        ),
+        (true, None) => beacon_object_store::strip_root(glob_path),
+        _ => None,
     };
+    let glob_path = in_default.as_deref().unwrap_or(glob_path);
 
     // Split the path into (base, optional glob) and detect a leading scheme
     // (e.g. `s3://`) on the raw input.
@@ -419,6 +424,25 @@ mod tests {
             url.get_glob().as_ref().map(glob::Pattern::as_str),
             Some("*.parquet")
         );
+    }
+
+    #[test]
+    fn an_absolute_path_resolves_in_the_default_store() {
+        let registry = registry_with_datasets();
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        let url =
+            parse_listing_table_url(Some(store_url.clone()), "/obs/*.parquet", &registry).unwrap();
+        assert_eq!(url.object_store().as_str(), "datasets:///");
+        assert_eq!(url.prefix().as_ref(), "obs");
+        assert_eq!(
+            url.get_glob().as_ref().map(glob::Pattern::as_str),
+            Some("*.parquet")
+        );
+        for location in ["/obs/a", r"\obs\a", "C:/obs/a", r"C:\obs\a"] {
+            let url =
+                parse_listing_table_url(Some(store_url.clone()), location, &registry).unwrap();
+            assert_eq!(url.as_str(), "datasets:///obs/a", "{location}");
+        }
     }
 
     #[test]
