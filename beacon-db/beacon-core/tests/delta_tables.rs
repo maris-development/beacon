@@ -144,16 +144,23 @@ async fn two_store_runtime(tag: &str) -> TestRuntime {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delta_location_with_a_scheme_reads_its_own_bucket() {
+    common::logs::capture();
     let rt = two_store_runtime("delta-scheme").await;
-    rt.sql("CREATE EXTERNAL TABLE d STORED AS DELTA LOCATION 's3://other/tbl'")
+    rt.sql("CREATE EXTERNAL TABLE d_scheme STORED AS DELTA LOCATION 's3://other/tbl'")
         .await;
 
-    let count = scalar_i64(&rt.sql("SELECT count(*) FROM d").await);
+    let count = scalar_i64(&rt.sql("SELECT count(*) FROM d_scheme").await);
     assert_eq!(count, 3, "the table reads the s3://other copy");
+    assert!(
+        common::logs::warned_own_store("d_scheme"),
+        "no warning for d_scheme:\n{}",
+        common::logs::captured()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_datasets_delta_location_is_unchanged() {
+    common::logs::capture();
     let rt = two_store_runtime("delta-datasets").await;
     rt.sql("CREATE EXTERNAL TABLE d1 STORED AS DELTA LOCATION 'datasets://argo/tbl'")
         .await;
@@ -163,5 +170,10 @@ async fn a_datasets_delta_location_is_unchanged() {
     for table in ["d1", "d2"] {
         let count = scalar_i64(&rt.sql(&format!("SELECT count(*) FROM {table}")).await);
         assert_eq!(count, 4, "{table} reads the datasets copy");
+        assert!(
+            !common::logs::warned_own_store(table),
+            "{}",
+            common::logs::captured()
+        );
     }
 }

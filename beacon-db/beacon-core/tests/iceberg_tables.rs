@@ -421,18 +421,25 @@ async fn two_store_runtime(tag: &str) -> (TestRuntime, tempfile::TempDir, String
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_iceberg_location_with_a_scheme_reads_its_own_bucket() {
+    common::logs::capture();
     let (rt, _staging, rel) = two_store_runtime("scheme").await;
     rt.sql(&format!(
-        "CREATE EXTERNAL TABLE i STORED AS ICEBERG LOCATION 's3://other/{rel}'"
+        "CREATE EXTERNAL TABLE i_scheme STORED AS ICEBERG LOCATION 's3://other/{rel}'"
     ))
     .await;
 
-    let count = scalar_i64(&rt.sql("SELECT count(*) FROM i").await);
+    let count = scalar_i64(&rt.sql("SELECT count(*) FROM i_scheme").await);
     assert_eq!(count, 5, "the table reads the s3://other copy");
+    assert!(
+        common::logs::warned_own_store("i_scheme"),
+        "no warning for i_scheme:\n{}",
+        common::logs::captured()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_datasets_iceberg_location_is_unchanged() {
+    common::logs::capture();
     let (rt, _staging, rel) = two_store_runtime("datasets").await;
     rt.sql(&format!(
         "CREATE EXTERNAL TABLE i1 STORED AS ICEBERG LOCATION 'datasets://{rel}'"
@@ -446,5 +453,10 @@ async fn a_datasets_iceberg_location_is_unchanged() {
     for table in ["i1", "i2"] {
         let count = scalar_i64(&rt.sql(&format!("SELECT count(*) FROM {table}")).await);
         assert_eq!(count, 4, "{table} reads the datasets copy");
+        assert!(
+            !common::logs::warned_own_store(table),
+            "{}",
+            common::logs::captured()
+        );
     }
 }
