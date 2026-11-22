@@ -1,5 +1,6 @@
 //! The listing URL resolver together with the lazy object store registry.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use datafusion::execution::object_store::ObjectStoreRegistry;
@@ -9,7 +10,7 @@ use url::Url;
 
 use crate::listing_url_resolver::parse_listing_table_url;
 use crate::object_store_registry::LazyObjectStoreRegistry;
-use crate::secrets::SecretStore;
+use crate::secrets::{Secret, SecretStore, SecretType};
 
 // The resolver and the lazy registry compose: resolving a schemed path
 // through `parse_listing_table_url` materializes the store in the registry.
@@ -30,6 +31,54 @@ fn resolver_materializes_store_via_lazy_registry() {
             .get_store(&Url::parse("s3://bucket").unwrap())
             .is_ok()
     );
+}
+
+// A failed lazy build must fail the resolve, not pin a store with no secret.
+#[test]
+fn resolver_never_pins_a_store_the_lazy_registry_cannot_build() {
+    let secrets = Arc::new(SecretStore::new());
+    secrets.add(Secret {
+        name: "broken".into(),
+        secret_type: SecretType::S3,
+        scope: "s3://bucket".into(),
+        options: HashMap::from([("allow_http".to_string(), "notabool".to_string())]),
+        persistent: false,
+    });
+    let registry = LazyObjectStoreRegistry::new(secrets.clone());
+
+    let res = parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry);
+    assert!(res.is_err(), "resolve used a store with no secret");
+    assert!(
+        registry
+            .deregister_store(&Url::parse("s3://bucket").unwrap())
+            .is_err(),
+        "a store was registered"
+    );
+
+    // The fixed secret takes effect on the next resolve.
+    secrets.remove("broken");
+    assert!(parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).is_ok());
+}
+
+// A store the resolver builds stays lazy, so a new secret rebuilds it.
+#[test]
+fn resolver_leaves_a_lazy_store_rebuildable() {
+    let secrets = Arc::new(SecretStore::new());
+    let registry = LazyObjectStoreRegistry::new(secrets.clone());
+    let key = Url::parse("s3://bucket").unwrap();
+
+    parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).unwrap();
+    let first = registry.get_store(&key).unwrap();
+    secrets.add(Secret {
+        name: "b".into(),
+        secret_type: SecretType::S3,
+        scope: "s3://bucket".into(),
+        options: HashMap::new(),
+        persistent: false,
+    });
+    parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).unwrap();
+    let second = registry.get_store(&key).unwrap();
+    assert!(!Arc::ptr_eq(&first, &second), "store was not rebuilt");
 }
 
 // End-to-end over a real local store: resolve a local glob, then use the

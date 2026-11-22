@@ -6,9 +6,11 @@
 //! and the built-in `file://`). On a lookup **miss** for a
 //! supported remote scheme (`s3`/`gs`/`az`/`http`…), it builds the backing
 //! store from the environment, layering in credentials from a matching
-//! [`Secret`] (see [`crate::secrets`]), caches it in the inner registry, and
-//! returns it. Subsequent lookups hit the cache.
+//! [`Secret`] (see [`crate::secrets`]), caches it in its own map, and returns
+//! it. Subsequent lookups hit the cache until a secret is added or removed;
+//! the next lookup then builds the store again. Eager stores are never rebuilt.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
 use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
 use object_store::http::HttpBuilder;
 use object_store::local::LocalFileSystem;
+use parking_lot::RwLock;
 use url::Url;
 
 use crate::secrets::{Secret, SecretStore};
@@ -28,6 +31,8 @@ use crate::secrets::{Secret, SecretStore};
 /// credentials from an in-memory [`SecretStore`].
 pub struct LazyObjectStoreRegistry {
     inner: DefaultObjectStoreRegistry,
+    /// Lazily built stores by `scheme://authority`, with the secret generation they saw.
+    lazy: RwLock<HashMap<String, (u64, Arc<dyn ObjectStore>)>>,
     secrets: Arc<SecretStore>,
     refuse_file_scheme: bool,
 }
@@ -40,6 +45,7 @@ impl LazyObjectStoreRegistry {
     pub fn new(secrets: Arc<SecretStore>) -> Self {
         Self {
             inner: DefaultObjectStoreRegistry::new(),
+            lazy: RwLock::new(HashMap::new()),
             secrets,
             refuse_file_scheme: false,
         }
@@ -90,12 +96,16 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
     }
 
     fn deregister_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
-        self.inner.deregister_store(url)
+        self.inner.deregister_store(url).or_else(|err| {
+            match self.lazy.write().remove(store_key_url(url).as_str()) {
+                Some((_, store)) => Ok(store),
+                None => Err(err),
+            }
+        })
     }
 
     fn get_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
-        // Fast path: already registered (eager beacon stores, file://, or a
-        // previously-materialized remote store).
+        // Eager stores win and are never rebuilt.
         if let Ok(store) = self.inner.get_store(url) {
             return Ok(store);
         }
@@ -104,12 +114,21 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
             return Err(self.file_scheme_refusal());
         }
 
-        // Miss: lazily build for a supported remote scheme, using the best
-        // matching secret (or the environment chain if none applies).
         let key = store_key_url(url);
+        // Read the generation before the secret, so a later change forces a rebuild.
+        let generation = self.secrets.generation();
+        if let Some((built_at, store)) = self.lazy.read().get(key.as_str())
+            && *built_at == generation
+        {
+            return Ok(store.clone());
+        }
+
+        // Miss or stale: build with the best matching secret, or the environment chain.
         let secret = self.secrets.resolve(url);
         let store = build_object_store(&key, secret.as_ref())?;
-        self.inner.register_store(&key, store.clone());
+        self.lazy
+            .write()
+            .insert(key.to_string(), (generation, store.clone()));
         tracing::debug!(
             store = %key,
             secret = ?secret.as_ref().map(|s| &s.name),
@@ -323,6 +342,73 @@ mod tests {
         let url = Url::parse("datasets://").unwrap();
         registry.register_store(&url, Arc::new(InMemory::new()));
         assert!(registry.get_store(&url).is_ok());
+    }
+
+    fn secret(name: &str, ty: SecretType, scope: &str) -> Secret {
+        Secret {
+            name: name.to_string(),
+            secret_type: ty,
+            scope: scope.to_string(),
+            options: HashMap::new(),
+            persistent: false,
+        }
+    }
+
+    #[test]
+    fn a_new_secret_rebuilds_the_store() {
+        let secrets = Arc::new(SecretStore::new());
+        let registry = LazyObjectStoreRegistry::new(secrets.clone());
+        let url = Url::parse("s3://bucket/x").unwrap();
+
+        let first = registry.get_store(&url).unwrap();
+        secrets.add(secret("b", SecretType::S3, "s3://bucket"));
+        let second = registry.get_store(&url).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "store was not rebuilt");
+
+        secrets.remove("b");
+        let third = registry.get_store(&url).unwrap();
+        assert!(!Arc::ptr_eq(&second, &third), "store was not rebuilt");
+    }
+
+    #[test]
+    fn no_secret_change_keeps_the_store() {
+        let secrets = Arc::new(SecretStore::new());
+        secrets.add(secret("b", SecretType::S3, "s3://bucket"));
+        let registry = LazyObjectStoreRegistry::new(secrets);
+        let url = Url::parse("s3://bucket/x").unwrap();
+
+        let first = registry.get_store(&url).unwrap();
+        let second = registry.get_store(&url).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn an_eager_store_is_never_rebuilt() {
+        let secrets = Arc::new(SecretStore::new());
+        let registry = LazyObjectStoreRegistry::new(secrets.clone());
+        let url = Url::parse("datasets://").unwrap();
+        let eager: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        registry.register_store(&url, eager.clone());
+
+        secrets.add(secret("b", SecretType::S3, "s3://"));
+        let hit = registry
+            .get_store(&Url::parse("datasets:///obs/a.csv").unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(&hit, &eager));
+    }
+
+    #[test]
+    fn deregister_removes_a_lazy_store() {
+        let registry = LazyObjectStoreRegistry::new(Arc::new(SecretStore::new()));
+        let url = Url::parse("s3://bucket/x").unwrap();
+
+        let first = registry.get_store(&url).unwrap();
+        let removed = registry
+            .deregister_store(&Url::parse("s3://bucket").unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &removed));
+        let second = registry.get_store(&url).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "store was not removed");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use datafusion::{
 };
 use url::Url;
 
-use crate::object_store_registry::{build_object_store, store_key_url};
+use crate::object_store_registry::store_key_url;
 
 /// Resolve a user-supplied glob/path into a DataFusion [`ListingTableUrl`],
 /// registering the backing object store on demand when the path carries its own scheme.
@@ -17,8 +17,8 @@ use crate::object_store_registry::{build_object_store, store_key_url};
 ///   default store URL to the path without its root. The default store must
 ///   already be registered.
 /// - A schemed path (`s3://…`, also `file://` next to a default store) → use
-///   the scheme verbatim; if its store is not yet registered, build the store
-///   from the environment and register it on `registry`.
+///   the scheme verbatim. `registry` must supply its store; a lazy registry
+///   builds it on demand.
 /// - `None` + a relative/absolute path → treat it as a **local** filesystem
 ///   path (`file://` + the absolute path), ensuring the local store is
 ///   registered.
@@ -99,8 +99,7 @@ pub fn parse_listing_table_url(
             }
             prefix
         }
-        // A schemed path carries its own store. Lazily build + register the
-        // backing store, then use the path verbatim.
+        // A schemed path carries its own store. The registry must supply it.
         (_, Some(_)) => {
             let base_str = base_path.as_os_str().to_string_lossy().replace('\\', "/");
             let base_url = Url::parse(&base_str)
@@ -158,25 +157,15 @@ pub fn parse_listing_table_url(
     Ok(table_url)
 }
 
-/// Ensure a store for `url`'s scheme+authority is registered, lazily building
-/// it (via the shared [`build_object_store`]) on a miss. If `registry` is itself
-/// a [`crate::object_store_registry::LazyObjectStoreRegistry`], the `get_store`
-/// call already materializes the store, so this is a cheap no-op.
+/// Ensure `registry` has a store for `url`'s scheme+authority. A
+/// [`crate::object_store_registry::LazyObjectStoreRegistry`] builds and keeps
+/// the store itself; a registry without the store fails.
 fn ensure_store_registered(
     registry: &dyn ObjectStoreRegistry,
     url: &Url,
 ) -> datafusion::error::Result<()> {
-    let key = store_key_url(url);
-    if let Err(err) = registry.get_store(&key) {
-        // The registry decides about `file`; a whole-disk fallback would bypass its scope.
-        if key.scheme() == "file" {
-            return Err(err);
-        }
-        let store = build_object_store(&key, None)?;
-        registry.register_store(&key, store);
-        tracing::debug!(store = %key, "lazily registered object store");
-    }
-    Ok(())
+    // The registry owns the build, so a secret change can rebuild the store.
+    registry.get_store(&store_key_url(url)).map(|_| ())
 }
 
 /// Detect a leading URL scheme (`scheme://…`) on a raw path, returning the
@@ -479,14 +468,21 @@ mod tests {
     }
 
     #[test]
-    fn test_schemed_s3_path_registers_store() {
+    fn test_schemed_s3_path_needs_a_store_in_a_plain_registry() {
         let registry = DefaultObjectStoreRegistry::new();
-        // Store not present beforehand.
+        assert!(parse_listing_table_url(None, "s3://bucket/a/*.parquet", &registry).is_err());
         assert!(
             registry
                 .get_store(&Url::parse("s3://bucket").unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_schemed_s3_path_builds_store_in_lazy_registry() {
+        let registry = crate::object_store_registry::LazyObjectStoreRegistry::new(Arc::new(
+            crate::secrets::SecretStore::new(),
+        ));
 
         let url = parse_listing_table_url(None, "s3://bucket/a/*.parquet", &registry).unwrap();
         assert!(
@@ -499,7 +495,7 @@ mod tests {
             Some("*.parquet")
         );
 
-        // The s3://bucket store was lazily registered as a side effect.
+        // The lazy registry now holds the s3://bucket store.
         assert!(
             registry
                 .get_store(&Url::parse("s3://bucket/a/x.parquet").unwrap())

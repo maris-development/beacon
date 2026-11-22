@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use object_store::ObjectStore;
 use parking_lot::RwLock;
@@ -135,6 +136,8 @@ impl fmt::Debug for Secret {
 #[derive(Default)]
 pub struct SecretStore {
     secrets: RwLock<HashMap<String, Secret>>,
+    /// Counts changes to `secrets`, so caches can see stale entries.
+    generation: AtomicU64,
     master_key: Option<[u8; 32]>,
     /// The object store persistent secrets are written to and reloaded from. `None` for an
     /// in-memory database (`:memory:`), where persistence has nowhere durable to go.
@@ -175,7 +178,9 @@ impl SecretStore {
 
     /// Insert (or replace) a secret, returning the previous one with that name.
     pub fn add(&self, secret: Secret) -> Option<Secret> {
-        self.secrets.write().insert(secret.name.clone(), secret)
+        let previous = self.secrets.write().insert(secret.name.clone(), secret);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        previous
     }
 
     /// Look up a secret by name (a clone).
@@ -185,7 +190,15 @@ impl SecretStore {
 
     /// Remove a secret by name, returning it if present.
     pub fn remove(&self, name: &str) -> Option<Secret> {
-        self.secrets.write().remove(name)
+        let removed = self.secrets.write().remove(name);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        removed
+    }
+
+    /// A counter that [`Self::add`] and [`Self::remove`] increase. A cache built at an
+    /// older generation can hold stale credentials.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Snapshot of all secrets (clones).
