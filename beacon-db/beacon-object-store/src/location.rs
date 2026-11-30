@@ -76,7 +76,7 @@ pub fn resolve_location(datasets_url: Option<&ObjectStoreUrl>, location: &str) -
 
 /// Gives an absolute path as a path in the datasets store: no drive, no leading separator, `/` only.
 /// A path that is not absolute gives `None`.
-pub fn strip_root(location: &str) -> Option<String> {
+fn strip_root(location: &str) -> Option<String> {
     if !is_absolute_path(location) {
         return None;
     }
