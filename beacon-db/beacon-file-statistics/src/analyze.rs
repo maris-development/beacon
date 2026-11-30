@@ -8,7 +8,7 @@ use anyhow::Context;
 use arrow::datatypes::DataType;
 use beacon_datafusion_ext::format_ext::try_file_format_factory_ext;
 use beacon_datafusion_ext::listing_factory::try_listing_factory_from_session;
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use beacon_external_table::statistics_cache::StatisticsRegistration;
 use datafusion::common::ColumnStatistics;
 use datafusion::datasource::file_format::FileFormat;
@@ -208,7 +208,7 @@ fn null_count(column: &ColumnStatistics) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::{Field, Schema, TimeUnit};
-    use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::DefaultArrowTypeWidening;
     use datafusion::common::Statistics;
     use datafusion::common::stats::Precision;
 

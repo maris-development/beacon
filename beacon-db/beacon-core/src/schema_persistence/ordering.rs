@@ -314,7 +314,7 @@ mod tests {
             schema_source: beacon_external_table::SchemaSource::Inferred,
             refresh_policy: beacon_external_table::RefreshPolicy::default(),
             type_widening: Arc::new(
-                beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening::new(),
+                beacon_type_widening::DefaultArrowTypeWidening::new(),
             ),
             parallel_schema_inference: false,
             skip_invalid_files_on_inference: false,

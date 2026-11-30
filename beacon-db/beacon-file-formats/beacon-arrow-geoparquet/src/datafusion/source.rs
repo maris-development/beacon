@@ -18,8 +18,8 @@ use datafusion::{
 use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
 use object_store::ObjectStore;
 
-use beacon_datafusion_ext::expr_adapter::scan_adapter_factory;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::scan_adapter_factory;
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 
 use crate::datafusion::{
     bbox::{self, QueryBox},

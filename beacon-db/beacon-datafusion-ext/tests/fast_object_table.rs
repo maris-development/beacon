@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use beacon_datafusion_ext::fast_object::FastObjectTable;
-use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+use beacon_type_widening::ArrowTypeWidening;
 use datafusion::arrow::array::{Float64Array, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::TableProvider;
@@ -366,7 +366,7 @@ async fn a_projection_that_names_nothing_leaves_the_schema_alone() {
 /// files that disagree behaves the same however the URLs are spelled.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_caller_can_name_the_merge_rule() {
-    use beacon_datafusion_ext::type_widening::{
+    use beacon_type_widening::{
         ArrowTypeWideningStrategy, DefaultArrowTypeWidening, LabeledSchema,
     };
     use datafusion::arrow::array::{Int32Array, Int64Array};

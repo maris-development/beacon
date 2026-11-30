@@ -3,10 +3,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::ExternalTableDefinition;
-use beacon_datafusion_ext::{
-    format_ext::{SchemaUnit, try_file_format_factory_ext},
-    type_widening::{ArrowTypeWidening, ArrowTypeWideningStrategy, LabeledSchema},
-};
+use beacon_datafusion_ext::format_ext::{SchemaUnit, try_file_format_factory_ext};
+use beacon_type_widening::{ArrowTypeWidening, ArrowTypeWideningStrategy, LabeledSchema};
 use datafusion::{
     arrow::datatypes::{DataType, Schema, SchemaRef},
     catalog::Session,
@@ -456,7 +454,7 @@ mod tests {
             .await
     }
 
-    use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::DefaultArrowTypeWidening;
 
     #[tokio::test]
     async fn inference_widens_a_column_over_the_files() {

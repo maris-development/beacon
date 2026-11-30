@@ -210,15 +210,15 @@ mod tests {
     use beacon_datafusion_ext::nd::{
         decode_nd_record_batch, encode_nd_record_batch, encoded_schema,
     };
-    use beacon_datafusion_ext::expr_adapter::BatchAdapter;
+    use beacon_type_widening::expr_adapter::BatchAdapter;
     use beacon_nd_execution::NdRecordBatchExt;
-    use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
+    use beacon_type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
     use std::path::Path;
 
     use super::*;
     use crate::{schema, test_support};
     use beacon_datafusion_ext::nd::NdRecordBatch;
-    use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+    use beacon_type_widening::ArrowTypeWideningStrategy;
     use tokio_util::sync::CancellationToken;
 
     /// The strict default merge rule.

@@ -236,7 +236,7 @@ pub(crate) fn session(target_partitions: usize, batch_size: usize) -> SessionCon
         .with_batch_size(batch_size)
         // `FastObjectTable` merges its schemas through this.
         .with_extension(
-            beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+            beacon_type_widening::ArrowTypeWidening::default_extension(),
         );
     let state = SessionStateBuilder::new()
         .with_config(config)

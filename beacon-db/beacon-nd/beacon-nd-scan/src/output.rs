@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use beacon_datafusion_ext::expr_adapter::BatchAdapter;
+use beacon_type_widening::expr_adapter::BatchAdapter;
 use beacon_nd_dataset::{
     Dimensions as DatasetDimensions, NdArrowArray as DatasetArray, NdRecordBatch as DatasetBatch,
 };
@@ -106,7 +106,7 @@ mod tests {
 
     use arrow::array::{Array, AsArray, Float32Array, StringArray};
     use arrow::datatypes::{DataType, Float64Type, Schema, SchemaRef};
-    use beacon_datafusion_ext::type_widening::{
+    use beacon_type_widening::{
         ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
     };
     use beacon_nd_dataset::{

@@ -12,7 +12,7 @@ use beacon_datafusion_ext::format_ext::{
     DatasetMetadata, FileFormatFactoryExt, SchemaOptions, SchemaUnit, units_over_stores,
 };
 use beacon_datafusion_ext::format_options::format_option;
-use beacon_datafusion_ext::type_widening::{LabeledSchema, session_widening};
+use beacon_type_widening::{LabeledSchema, session_widening};
 use beacon_nd_scan::encoded_table_schema;
 use datafusion::{
     catalog::Session,

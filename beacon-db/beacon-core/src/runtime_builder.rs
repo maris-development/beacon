@@ -22,9 +22,9 @@ use beacon_datafusion_ext::{
     listing_factory::{DefaultStore, ListingFactory, RootStore},
     object_store_registry::LazyObjectStoreRegistry,
     secrets::SecretStore,
-    type_widening::{
-        ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
-    },
+};
+use beacon_type_widening::{
+    ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
 };
 use beacon_functions::register_functions;
 use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
@@ -263,9 +263,9 @@ impl RuntimeBuilder {
     /// URLs behind one table. Both use this rule.
     ///
     /// The default is
-    /// [`DefaultArrowTypeWidening`](beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening).
+    /// [`DefaultArrowTypeWidening`](beacon_type_widening::DefaultArrowTypeWidening).
     /// It unions the fields that agree and refuses the rest.
-    /// [`NumpyArrowTypeWidening`](beacon_datafusion_ext::type_widening::NumpyArrowTypeWidening)
+    /// [`NumpyArrowTypeWidening`](beacon_type_widening::NumpyArrowTypeWidening)
     /// promotes as `numpy.result_type` does.
     pub fn with_type_widening(mut self, strategy: Arc<dyn ArrowTypeWideningStrategy>) -> Self {
         self.type_widening = Some(strategy);

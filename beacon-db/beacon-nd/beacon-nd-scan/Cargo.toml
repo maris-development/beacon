@@ -18,6 +18,7 @@ tracing = { workspace = true }
 beacon-nd-dataset = { path = "../beacon-nd-dataset" }
 beacon-nd-encoding = { path = "../../beacon-nd-encoding" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 
 [dev-dependencies]
 tokio = { workspace = true }

@@ -15,7 +15,7 @@ use beacon_datafusion_ext::format_ext::{
 };
 use beacon_datafusion_ext::format_options::{format_option, parse_bool_option};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, LabeledSchema, session_widening};
+use beacon_type_widening::{ArrowTypeWidening, LabeledSchema, session_widening};
 use datafusion::{
     catalog::Session,
     common::{GetExt, Statistics, exec_datafusion_err},

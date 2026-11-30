@@ -102,7 +102,7 @@ pub trait FileFormatFactoryExt: FileFormatFactory + Send + Sync {
     /// override claims two things:
     ///
     /// 1. `infer_schema` over `n` objects equals the
-    ///    [`ArrowTypeWidening`](crate::type_widening::ArrowTypeWidening) merge of
+    ///    [`ArrowTypeWidening`](beacon_type_widening::ArrowTypeWidening) merge of
     ///    the session over the `n` single-object results, in listing order.
     /// 2. The fingerprint covers every part that changes the schema of a file. An
     ///    omission returns a wrong schema, not a slow one, so each implementation

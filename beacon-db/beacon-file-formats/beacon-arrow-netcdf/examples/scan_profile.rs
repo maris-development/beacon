@@ -48,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
 
     let config = SessionConfig::new()
         .with_target_partitions(partitions)
-        .with_extension(beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension());
+        .with_extension(beacon_type_widening::ArrowTypeWidening::default_extension());
 
     // The two rules `RuntimeBuilder` adds for the nd pipeline. Without them the
     // filter runs above the broadcast and the profile is dominated by
