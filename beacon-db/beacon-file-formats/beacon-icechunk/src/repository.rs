@@ -331,19 +331,24 @@ pub fn resolve_location(session: &dyn Session, location: &str) -> anyhow::Result
     // against a *configured* datasets store carries Beacon's own scheme
     // (`datasets://`) instead, so the physical root that store maps to is what
     // decides the backend.
+    let datasets_url = listing_factory.default_store_url();
     let backend = match url.scheme() {
         // The scoped `file://` store has no native root for Icechunk.
-        "file" if listing_factory.default_store_url().is_some() => anyhow::bail!(
+        "file" if datasets_url.is_some() => anyhow::bail!(
             "an Icechunk location cannot use file:// with a datasets store; \
              use a path with no scheme"
         ),
         "file" | "s3" | "s3a" | "gs" | "gcs" | "az" | "abfs" | "abfss" | "azure" => {
             RepositoryBackend::from_listing_url(&url)?
         }
-        _ => RepositoryBackend::from_root_store(
-            &listing_factory.native_read_root(&url)?,
-            url.prefix(),
-        ),
+        // Only the datasets store maps to its native root.
+        _ if datasets_url.is_none_or(|datasets| *datasets == url.object_store()) => {
+            RepositoryBackend::from_root_store(
+                &listing_factory.native_read_root(&url)?,
+                url.prefix(),
+            )
+        }
+        _ => RepositoryBackend::from_listing_url(&url)?,
     };
 
     Ok(ResolvedLocation {

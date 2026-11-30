@@ -213,6 +213,22 @@ async fn icechunk_refuses_file_scheme_with_a_datasets_store() {
     );
 }
 
+/// An `https://` Icechunk location next to a datasets store fails instead of
+/// opening its path under the datasets root.
+#[tokio::test(flavor = "multi_thread")]
+async fn icechunk_refuses_https_scheme_with_a_datasets_store() {
+    let rt: TestRuntime = common::runtime("icechunk-https-scheme").await;
+
+    let err = rt
+        .try_sql("CREATE EXTERNAL TABLE i STORED AS ICECHUNK LOCATION 'https://example.com/repo'")
+        .await
+        .expect_err("an https:// Icechunk location must fail with a datasets store");
+    assert!(
+        format!("{err:#}").contains("cannot open an Icechunk repository over `https://`"),
+        "{err:#}"
+    );
+}
+
 /// Recursively copy a directory tree.
 fn copy_dir(source: &Path, target: &Path) {
     std::fs::create_dir_all(target).unwrap();
