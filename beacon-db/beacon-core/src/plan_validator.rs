@@ -61,8 +61,10 @@ pub trait PlanValidator: Send + Sync {
 
     /// Whether the caller can give a `read_*` function a path with a URL scheme, such as `s3://`.
     ///
-    /// The engine reads it before it plans a query. A path with no scheme, or with `datasets://`,
-    /// is always permitted. The default refuses schemes.
+    /// The engine reads it before it plans a query. With a datasets store, a path with no scheme,
+    /// or with `datasets://`, is always permitted. With no datasets store, a path with no scheme
+    /// is a local path and is permitted, but `datasets://` is a scheme like others and is refused.
+    /// The default refuses schemes.
     fn allows_url_schemes(&self) -> bool {
         false
     }

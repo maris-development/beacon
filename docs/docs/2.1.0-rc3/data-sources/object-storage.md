@@ -74,7 +74,8 @@ a new target. For other callers, a `read_*` path with a scheme fails with this e
 permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store
 ```
 
-The HTTP API sends this error with status `403 Forbidden`.
+The HTTP API sends status `403 Forbidden` with this text as the body. Flight SQL sends the gRPC
+status `PERMISSION_DENIED` with this text as the message.
 
 This rule applies to each source that reads files by path:
 

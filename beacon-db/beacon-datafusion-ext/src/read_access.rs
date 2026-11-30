@@ -67,9 +67,10 @@ pub fn url_schemes_allowed() -> bool {
 /// Refuses a `read_*` location outside the datasets store when the current scope does not
 /// permit URL schemes.
 ///
-/// The rule is [`beacon_object_store::resolve_location`] against `datasets_url`. A location in
-/// the datasets store always passes, also with `datasets://`. A local path passes when no
-/// datasets store exists.
+/// The rule is [`beacon_object_store::resolve_location`] against `datasets_url`. With a datasets
+/// store, a location in it always passes, also with `datasets://`. With no datasets store, a path
+/// with no scheme is a local path and passes, but `datasets://x` resolves to its own store and
+/// is refused.
 ///
 /// # Errors
 ///
