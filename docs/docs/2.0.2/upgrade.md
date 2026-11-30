@@ -43,6 +43,23 @@ table. Use it if you did not save a statement.
    [`CREATE TABLE AS SELECT`](/docs/2.0.2/sql/managed-tables#create-table-as-select) over the
    Parquet files.
 
+### Iceberg managed tables
+
+Lance is the only engine for managed tables in 2.0. A 1.8.0 server could also keep a managed table in
+Apache Iceberg format, with `SET beacon.table_engine = 'iceberg'` or
+`BEACON_DEFAULT_TABLE_ENGINE=iceberg`.
+
+Move each Iceberg managed table with the steps above. Download its rows as Parquet before you stop
+the 1.8.0 server. Then fill a new table with `CREATE TABLE AS SELECT` on the 2.0 server. The new
+table is a Lance table.
+
+::: warning A managed table on S3 is not possible
+A 1.8.0 Iceberg managed table could live on S3, next to the datasets. A 2.0 managed table lives in
+`tables/beacon.db` on the local disk of the server. Make sure that this disk has space for the rows of
+all managed tables. To keep the data on S3, write Parquet files to the datasets store and use an
+[external table](/docs/2.0.2/data-sources/external-tables).
+:::
+
 ## Settings
 
 ### A new name
@@ -69,7 +86,7 @@ Beacon ignores these settings. It does not stop with an error. Delete them from 
 
 | Setting | What to do |
 | --- | --- |
-| `BEACON_DEFAULT_TABLE_ENGINE` | Nothing. Lance is the only engine for managed tables. |
+| `BEACON_DEFAULT_TABLE_ENGINE` | Nothing. Lance is the only engine for managed tables. See [Iceberg managed tables](#iceberg-managed-tables). |
 | `BEACON_ENABLE_FS_EVENTS` | Use a [crawler](/docs/2.0.2/server/crawlers) to find new files. |
 | `BEACON_ENABLE_S3_EVENTS` | Use a [crawler](/docs/2.0.2/server/crawlers) to find new files. |
 | `BEACON_SANITIZE_SCHEMA` | Nothing. |

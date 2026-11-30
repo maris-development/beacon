@@ -12,7 +12,8 @@
 //!   table scan, changing the plan's shape.
 //! - `COPY` — only its output path is rewritten into the datasets object store.
 //! - `CREATE TABLE` / `CREATE EXTERNAL TABLE` — the node gets the full statement
-//!   text, which Beacon stores with the table.
+//!   text, which Beacon stores with the table. An `ENGINE` option on
+//!   `CREATE TABLE`, and `SET beacon.table_engine`, fail: Lance is the only engine.
 //! - `SHOW CREATE TABLE` / `SHOW CREATE VIEW` — reads only the named table.
 //! - `CREATE FUNCTION` / `DROP FUNCTION` / `SHOW CREATE FUNCTION` — SQL macro
 //!   functions, see [`super::functions`].
@@ -32,8 +33,8 @@ use datafusion::{
         parser::Statement as DFStatement,
         planner::{object_name_to_table_reference, IdentNormalizer},
         sqlparser::ast::{
-            AlterTableOperation, CommentObject, ObjectName, ShowCreateObject,
-            Statement as SqlAstStatement,
+            AlterTableOperation, CommentObject, CreateTableOptions, ObjectName, Set,
+            ShowCreateObject, SqlOption, Statement as SqlAstStatement,
         },
     },
 };
@@ -132,6 +133,16 @@ pub(crate) async fn lower_df_statement(
                 let name = function_name(session_ctx, obj_name)?;
                 return Ok(extension(Arc::new(ShowCreateFunctionNode { name })));
             }
+            SqlAstStatement::CreateTable(create) => refuse_engine_option(&create.table_options)?,
+            SqlAstStatement::Set(Set::SingleAssignment { variable, .. })
+                if variable
+                    .to_string()
+                    .eq_ignore_ascii_case("beacon.table_engine") =>
+            {
+                anyhow::bail!(
+                    "SET beacon.table_engine is not supported: {ONLY_ENGINE}. Remove the statement."
+                );
+            }
             // DataFusion parses `COMMENT ON` but cannot plan it.
             SqlAstStatement::Comment {
                 object_type,
@@ -154,6 +165,30 @@ pub(crate) async fn lower_df_statement(
     let state = session_ctx.state();
     let plan = state.statement_to_plan(statement).await?;
     rewrite_logical_plan(attach_definition(plan, definition))
+}
+
+const ONLY_ENGINE: &str = "Lance is the only engine for managed tables";
+
+/// Refuse an `ENGINE` option on `CREATE TABLE`, in any of the option clauses.
+fn refuse_engine_option(options: &CreateTableOptions) -> anyhow::Result<()> {
+    let list = match options {
+        CreateTableOptions::None => return Ok(()),
+        CreateTableOptions::With(list)
+        | CreateTableOptions::Options(list)
+        | CreateTableOptions::Plain(list)
+        | CreateTableOptions::TableProperties(list) => list,
+    };
+    let has_engine = list.iter().any(|option| match option {
+        SqlOption::KeyValue { key, .. } => key.value.eq_ignore_ascii_case("engine"),
+        SqlOption::NamedParenthesizedList(named) => named.key.value.eq_ignore_ascii_case("engine"),
+        _ => false,
+    });
+    anyhow::ensure!(
+        !has_engine,
+        "CREATE TABLE has no engine option: {ONLY_ENGINE}. Remove the option. \
+         To read an Iceberg table, use CREATE EXTERNAL TABLE ... STORED AS ICEBERG."
+    );
+    Ok(())
 }
 
 /// The name of a function, normalized as the planner normalizes function calls.
