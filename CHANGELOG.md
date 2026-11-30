@@ -46,13 +46,16 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc3/sql/create-external-table.md).
 - **Tables over other buckets.** A `LOCATION` with a scheme, such as `s3://other-bucket/obs/`,
   `gs://`, `az://` or `https://`, reads that store, for each table type except Delta and Iceberg,
-  and for plugins. A path with no scheme and an absolute path name the datasets store. On a server,
+  and for plugins. An Icechunk table takes its credentials from the environment, not from a storage
+  secret. Icechunk refuses `https://` when Beacon has a datasets store. A path with no scheme and
+  an absolute path name the datasets store. On a server,
   `file://` names the local datasets directory, also when the datasets store is S3. See
   [Object Storage](docs/docs/2.1.0-rc3/data-sources/object-storage.md).
 - **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
   one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
   `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret applies to the stores that
-  Beacon builds after it. A restart applies it to all stores. Beacon forgets a plain secret when
+  Beacon builds after it. A store that exists keeps its old credentials after `DROP SECRET` or a
+  new secret with the same name. A restart applies the change to all stores. Beacon forgets a plain secret when
   the server stops. A table over another bucket therefore needs `CREATE PERSISTENT SECRET` or the
   environment. Only a super-user can run `CREATE SECRET`. See
   [Secrets](docs/docs/2.1.0-rc3/sql/secrets.md).
@@ -70,14 +73,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 - **An absolute path names the datasets store.** With a datasets store, `/obs/a.parquet` is
   `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
   `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets store.
-- **A local path in `COPY TO` writes in the local datasets directory.** With a local datasets
-  store, `COPY ... TO '/x/out.parquet'` and `COPY ... TO 'out/obs.ex'` write in that directory, not
-  elsewhere on the disk. A plugin that parses an absolute folder with `ListingTableUrl::parse` also
+- **An absolute path in `COPY TO` writes in the local datasets directory.** With a local datasets
+  store, `COPY ... TO '/x/out.parquet'` writes in that directory, not elsewhere on the disk. A plugin that parses an absolute folder with `ListingTableUrl::parse` also
   reads in that directory. A plugin uses `Host::listing_url` to resolve a folder.
-- **An embedded `s3://` URL of the datasets bucket uses its own store.** With an `s3://bucket`
-  datasets URL, `s3://bucket/obs/a.parquet` no longer reads through the datasets store. It uses the
-  `s3://` store, with the environment credentials or a storage secret. Use `obs/a.parquet` to read
-  through the datasets store.
 
 - **The server owns users and roles.** The engine has no users, no roles and no identity. The server
   checks each request, and it gives the engine the access rules of the caller. The server keeps

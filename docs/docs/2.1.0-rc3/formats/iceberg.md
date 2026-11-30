@@ -85,6 +85,9 @@ Beacon resolves the location against the datasets root. The default Docker conta
 `/beacon/data/datasets`. An object store uses the configured bucket and prefix. Beacon reads the
 columns from the table metadata. Declare no columns.
 
+With a datasets store, Beacon removes a scheme from `LOCATION` and reads the rest of the path in the
+datasets store. `s3://other/tbl` reads `other/tbl` in the datasets store.
+
 Beacon finds the current metadata file. Beacon reads `metadata/version-hint.text` first. Beacon
 takes the metadata file with the highest number if that file is absent.
 

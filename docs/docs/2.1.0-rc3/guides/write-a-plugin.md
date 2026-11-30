@@ -191,14 +191,14 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
 - The session of `create`, `scan` and `insert_into` holds the same stores. The task context of
   `execute` holds them too. `runtime_env().object_store(url)` thus works in DataFusion code.
 - Do not parse `datasets://obs/a` as a URL. A URL parser reads `obs` as the host.
-- This is the rule of the built-in table types, except Delta and Iceberg. See
+- This is the rule of the built-in table types, except Delta, Iceberg and Icechunk. See
   [Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). A path with
   no scheme or an absolute path is a path in the datasets store. A scheme gives its own store, with
   the [storage secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets) of Beacon.
 - On a server, `file:///` is the local datasets directory. A `file://` path does not leave it.
-- With a local datasets store, a local path resolves in the local datasets directory. This applies
-  to a path in `COPY ... TO` and to an absolute folder that the plugin gives to
-  `ListingTableUrl::parse`. Use `host.listing_url` to resolve a folder.
+- With a local datasets store, an absolute local path resolves in the local datasets directory.
+  This applies to an absolute path in `COPY ... TO` and to an absolute folder that the plugin gives
+  to `ListingTableUrl::parse`. Use `host.listing_url` to resolve a folder.
 - Never use a filter value as a URL or as a location. A caller with the table grant controls the
   filters. Only a super-user controls `LOCATION` and `OPTIONS`.
 - A glob in `listing_url` follows the DataFusion rule: `*` stays in one folder.

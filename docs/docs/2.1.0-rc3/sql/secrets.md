@@ -7,12 +7,12 @@ description: CREATE SECRET stores credentials under a name. A storage secret giv
 `CREATE SECRET` stores a credential under a name. The credential never appears in the statement
 that uses it, and never appears in a log. Beacon has two kinds of secrets:
 
-Only a super-user can run `CREATE SECRET` and `CREATE PERSISTENT SECRET`.
-
 - A **storage secret** (`TYPE S3`, `GCS` or `AZURE`) gives the credentials of one bucket or of one
   backend. Beacon uses it when a path or a `LOCATION` names that bucket with a scheme.
 - A **Beacon secret** (`TYPE BEACON`) gives the credentials for
   [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach) to a remote Beacon server.
+
+Only a super-user can run `CREATE SECRET` and `CREATE PERSISTENT SECRET`.
 
 ::: info The datasets store takes no secret
 A path with no scheme names the datasets store. The configuration selects that store at startup,
@@ -101,7 +101,11 @@ Give a scope with no path.
 Two secrets can cover one bucket. Then the secret with the longest scope applies. A bucket that no
 secret covers uses the environment of the server (`AWS_*` for S3).
 
-A secret applies to the stores that Beacon builds after it. A restart applies it to all stores.
+A secret applies to the stores that Beacon builds after it. A store that exists keeps its old
+credentials after `DROP SECRET` or a new secret with the same name. A restart applies the change to
+all stores.
+
+An Icechunk table does not use storage secrets. It takes its credentials from the environment.
 
 ### Tables over another bucket
 
@@ -147,8 +151,8 @@ DROP SECRET IF EXISTS wod;
 
 ## Session or persistent
 
-A plain `CREATE SECRET` lives in the **session only**. Beacon holds it in memory and forgets it when
-the session ends. Beacon forgets a plain secret when the server stops.
+A plain `CREATE SECRET` lives **in memory only**. Beacon forgets it when the server or the embedded
+database stops.
 
 `CREATE PERSISTENT SECRET` writes it **into `beacon.db`, encrypted** with XChaCha20-Poly1305. Beacon
 reloads it when it opens the file:

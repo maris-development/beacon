@@ -59,6 +59,10 @@ Beacon does not read plain `http://` URLs. Use `https://`.
 A Delta or Iceberg table is an exception. With a datasets store, Beacon removes the scheme of its
 `LOCATION` and reads the rest in the datasets store.
 
+An Icechunk table is also an exception. It opens `s3://`, `gs://` and `az://` with the credentials
+of the environment, not with a storage secret. With a datasets store, it refuses `https://` and
+`file://`. See [Icechunk](/docs/2.1.0-rc3/formats/icechunk#storage).
+
 Who can use a scheme:
 
 | | Table (`CREATE EXTERNAL TABLE … LOCATION`) | `read_*` functions |
@@ -144,7 +148,10 @@ A caller with a grant on `other_obs` reads the table. The caller needs no grant 
   region.
 - Beacon forgets a plain secret when the server stops. A table over another bucket then fails
   after a restart. Use `CREATE PERSISTENT SECRET`, or give the credentials in the environment.
-- A secret applies to the stores that Beacon builds after it. A restart applies it to all stores.
+- A secret applies to the stores that Beacon builds after it. A store that exists keeps its old
+  credentials after `DROP SECRET` or a new secret with the same name. A restart applies the change
+  to all stores.
+- An Icechunk table uses the environment, not a storage secret.
 
 ## Local paths
 

@@ -53,8 +53,8 @@ A `LOCATION` with no scheme or with a leading `/` names the datasets store.
 
 ### Another bucket
 
-A `LOCATION` with a scheme names its own store. Delta and Iceberg tables are an exception. See
-[Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). Give the
+A `LOCATION` with a scheme names its own store. Delta, Iceberg and Icechunk tables are exceptions.
+See [Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). Give the
 credentials of that bucket with a scoped [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets):
 
 ```sql
