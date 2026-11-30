@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
+use beacon_core::plan_validator::PlanValidator;
 use beacon_core::query::Query;
 use beacon_auth::AuthIdentity;
 use futures::TryStreamExt;
@@ -22,6 +23,22 @@ pub(crate) async fn query_rows(
     identity: AuthIdentity,
 ) -> anyhow::Result<Vec<Value>> {
     rows_from_batches(&collect(server, sql, identity).await?)
+}
+
+/// Run the query `sql` under `validator` and return its rows as JSON objects, keyed by column.
+///
+/// Unlike [`query_rows`], it skips the auth statements of the server: use it for a query only.
+pub(crate) async fn query_rows_with(
+    server: &Arc<Server>,
+    sql: impl Into<String>,
+    validator: Arc<dyn PlanValidator>,
+) -> anyhow::Result<Vec<Value>> {
+    let result = server
+        .runtime()
+        .run_query(Query::sql(sql.into()), validator)
+        .await?;
+    let batches: Vec<RecordBatch> = result.into_record_stream()?.try_collect().await?;
+    rows_from_batches(&batches)
 }
 
 /// Record batches as JSON objects, keyed by column.

@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use crate::api::DatasetInfo;
 use beacon_auth::AuthIdentity;
-use beacon_datafusion_ext::read_access::{check_read_path, scope_url_schemes};
+use beacon_core::plan_validator::WithUrlSchemes;
 use serde_json::Value;
 
-use super::sql::{query_rows, quote_literal, rows_from_batches, str_field};
+use super::sql::{query_rows_with, quote_literal, rows_from_batches, str_field};
 use super::Server;
 
 /// The tables `identity` may see in beacon's own schema, sorted.
@@ -166,10 +166,9 @@ pub(crate) async fn table_arrow_schema(
 /// one file the caller may not read, so the engine lists, and the rows are filtered before the
 /// page is cut.
 ///
-/// A caller who is not a super-user cannot list by URL scheme. A pattern with a scheme other
-/// than `datasets` fails with
-/// [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED) before any
-/// store is contacted. The check does not depend on enforcement.
+/// A caller who is not a super-user cannot list by URL scheme. A pattern outside the datasets
+/// store fails with [`UrlSchemeRefused`](beacon_datafusion_ext::read_access::UrlSchemeRefused)
+/// before any store is contacted. The check does not depend on enforcement.
 pub(crate) async fn list_datasets(
     server: &Arc<Server>,
     pattern: Option<String>,
@@ -177,10 +176,6 @@ pub(crate) async fn list_datasets(
     limit: Option<usize>,
     identity: AuthIdentity,
 ) -> anyhow::Result<Vec<DatasetInfo>> {
-    if let Some(pattern) = pattern.as_deref() {
-        // The engine lists as the system identity below, so apply the caller's gate here.
-        scope_url_schemes(identity.is_super_user, async { check_read_path(pattern) }).await?;
-    }
     let filtered = server.checks_reads_of(&identity);
     let (listing_offset, listing_limit) = if filtered { (None, None) } else { (offset, limit) };
     let sql = format!(
@@ -192,7 +187,12 @@ pub(crate) async fn list_datasets(
         listing_limit.map(|l| l.to_string()).unwrap_or_else(|| "NULL".to_string()),
     );
     let lister = if filtered { AuthIdentity::system() } else { identity.clone() };
-    let rows = query_rows(server, sql, lister).await?;
+    // The URL scheme permission stays the caller's, also when the system lists.
+    let validator = Arc::new(WithUrlSchemes {
+        inner: server.validator(lister),
+        allowed: identity.is_super_user,
+    });
+    let rows = query_rows_with(server, sql, validator).await?;
 
     let datasets = rows
         .iter()
