@@ -5,19 +5,19 @@
 mod common;
 
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use beacon_core::plan_validator::{PlanValidator, allow_all};
+use beacon_core::plan_validator::{allow_all, PlanValidator};
 use beacon_core::query::Query;
 use bytes::Bytes;
-use common::{TestRuntime, runtime_with, total_rows, unprivileged};
+use common::{runtime_with, total_rows, unprivileged, TestRuntime};
 use datafusion::parquet::arrow::ArrowWriter;
-use futures::TryStreamExt;
 use futures::stream::BoxStream;
+use futures::TryStreamExt;
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
 use object_store::{

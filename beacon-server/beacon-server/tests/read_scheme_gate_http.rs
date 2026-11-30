@@ -4,16 +4,16 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use ::axum::{
+    body::{to_bytes, Body},
+    http::{header, Request, StatusCode},
     Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
 };
 use beacon_server::axum::setup_router;
-use common::{TestServer, basic, config, server_with, test_server, unique};
+use common::{basic, config, server_with, test_server, unique, TestServer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
