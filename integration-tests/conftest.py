@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from beacon_client import BeaconHTTPClient
+from output_checks import output_reference_table
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_IMAGE_TAG = "beacon-integration:local"
@@ -105,6 +106,11 @@ def sample_data():
     }
 
 
+@pytest.fixture(scope="session")
+def output_reference():
+    return output_reference_table()
+
+
 def _write_parquet(rows: list[dict], path: Path) -> None:
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -152,6 +158,11 @@ def datasets_dir(tmp_path_factory, sample_data) -> Path:
     _write_parquet(rows[:ROWS_FILE_A], mixed / "part-0.parquet")
     _write_parquet(rows[ROWS_FILE_A:], mixed / "part-1.parquet")
     (mixed / "lookup.csv").write_text("platform,note\nSHIP,x\n", encoding="utf-8")
+
+    import pyarrow.parquet as pq
+
+    (root / "outputs").mkdir()
+    pq.write_table(output_reference_table(), root / "outputs" / "reference.parquet")
 
     # NetCDF + Zarr example fixtures, staged at container start for the same
     # reason as ``mixed`` above. Docker bind-mounts do not propagate host-side
