@@ -90,7 +90,8 @@ pub(crate) async fn list_datasets(
 
 /// The response for a failed listing: 403 with the gate text for a refused URL scheme, else 500.
 fn listing_error(err: anyhow::Error) -> (StatusCode, String) {
-    if format!("{err:#}").contains(URL_SCHEME_REFUSED) {
+    let status = super::query_error_status(&err, StatusCode::INTERNAL_SERVER_ERROR);
+    if status == StatusCode::FORBIDDEN {
         return (StatusCode::FORBIDDEN, URL_SCHEME_REFUSED.to_string());
     }
     tracing::error!("Error listing datasets: {:?}", err);
@@ -117,6 +118,7 @@ pub struct ListDatasetSchemaQuery {
     responses(
         (status = 200, description = "The Arrow schema produced when reading the dataset", body = Object),
         (status = 400, description = "No reader for the file, or the reader failed on it; the body gives the reason"),
+        (status = 403, description = "The file has a URL scheme and the caller is not a super-user"),
         (status = 404, description = "No dataset matches the path"),
     ),
     security(
@@ -136,10 +138,11 @@ pub(crate) async fn list_dataset_schema(
         Ok(schema) => Ok(Json(schema)),
         Err(err) => {
             tracing::warn!("Error listing dataset schema: {err}");
-            let status = match err {
+            let status = match &err {
                 catalog::DatasetSchemaError::NotFound(_) => StatusCode::NOT_FOUND,
-                catalog::DatasetSchemaError::NoReader(_) | catalog::DatasetSchemaError::Read(_) => {
-                    StatusCode::BAD_REQUEST
+                catalog::DatasetSchemaError::NoReader(_) => StatusCode::BAD_REQUEST,
+                catalog::DatasetSchemaError::Read(read) => {
+                    super::query_error_status(read, StatusCode::BAD_REQUEST)
                 }
             };
             Err((status, err.to_string()))

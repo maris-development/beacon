@@ -41,6 +41,7 @@ use beacon_auth::AuthIdentity;
             content_type = "application/vnd.apache.arrow.stream"
         ),
         (status = 400, description = "Invalid, unsupported, or disabled query"),
+        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
         (status = 401, description = "Basic credentials were supplied but are invalid"),
     ),
     security(
@@ -78,7 +79,8 @@ pub(crate) async fn query(
         .await
         .map_err(|err| {
             tracing::error!("Error running beacon query: {}", err);
-            (StatusCode::BAD_REQUEST, Json(err.to_string()))
+            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
+            (status, Json(err.to_string()))
         })?;
 
     match query_result.query_output {
@@ -337,6 +339,7 @@ fn caller_name(identity: &AuthIdentity) -> &str {
             content_type = "application/json"
         ),
         (status = 400, description = "Invalid or unsupported query"),
+        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
     ),
     security(
         (),
@@ -368,7 +371,8 @@ pub(crate) async fn explain_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explaining beacon query: {}", err);
-            Err((StatusCode::BAD_REQUEST, Json(err.to_string())))
+            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
+            Err((status, Json(err.to_string())))
         }
     }
 }
@@ -390,6 +394,7 @@ pub(crate) async fn explain_query(
             content_type = "application/json"
         ),
         (status = 400, description = "Invalid or unsupported query"),
+        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
         (status = 401, description = "Basic credentials were supplied but are invalid"),
     ),
     security(
@@ -430,7 +435,8 @@ pub(crate) async fn explain_analyze_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explain-analyzing beacon query: {}", err);
-            Err((StatusCode::BAD_REQUEST, Json(err.to_string())))
+            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
+            Err((status, Json(err.to_string())))
         }
     }
 }

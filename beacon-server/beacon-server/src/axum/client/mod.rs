@@ -59,6 +59,22 @@ pub(crate) fn setup_client_router() -> (Router<Arc<Server>>, utoipa::openapi::Op
         .split_for_parts()
 }
 
+/// The status of a failed query: 403 when the error chain holds a URL scheme refusal, else
+/// `otherwise`.
+pub(crate) fn query_error_status(
+    err: &anyhow::Error,
+    otherwise: ::axum::http::StatusCode,
+) -> ::axum::http::StatusCode {
+    let refused = err
+        .chain()
+        .any(|e| beacon_datafusion_ext::read_access::is_url_scheme_refused(e));
+    if refused {
+        ::axum::http::StatusCode::FORBIDDEN
+    } else {
+        otherwise
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

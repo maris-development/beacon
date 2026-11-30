@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ::axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, header},
+    http::{Request, StatusCode, header},
 };
 use beacon_server::axum::setup_router;
 use common::{TestServer, basic, config, server_with, test_server, unique};
@@ -56,6 +56,11 @@ fn router_for(ts: TestServer) -> (TestServer, Router, String) {
 
 /// Posts `sql` to `/api/query` and returns the response body as text.
 async fn query(router: &Router, sql: &str, auth: Option<&str>) -> String {
+    query_with_status(router, sql, auth).await.1
+}
+
+/// Posts `sql` to `/api/query` and returns the status and the response body as text.
+async fn query_with_status(router: &Router, sql: &str, auth: Option<&str>) -> (StatusCode, String) {
     let mut request = Request::builder()
         .method("POST")
         .uri("/api/query")
@@ -69,8 +74,9 @@ async fn query(router: &Router, sql: &str, auth: Option<&str>) -> String {
         .oneshot(request.body(Body::from(body)).unwrap())
         .await
         .unwrap();
+    let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8_lossy(&bytes).into_owned()
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -79,9 +85,10 @@ async fn an_anonymous_read_by_http_opens_no_connection() {
     let (port, accepted) = counting_listener().await;
 
     let sql = format!("SELECT * FROM read_csv('http://127.0.0.1:{port}/a.csv')");
-    let body = query(&router, &sql, None).await;
+    let (status, body) = query_with_status(&router, &sql, None).await;
 
     assert!(body.contains(GATE), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
 
@@ -89,7 +96,7 @@ async fn an_anonymous_read_by_http_opens_no_connection() {
 async fn an_anonymous_read_by_s3_is_refused() {
     let (_ts, router, _admin) = router().await;
 
-    let body = query(
+    let (status, body) = query_with_status(
         &router,
         "SELECT * FROM read_parquet('s3://any-bucket/a.parquet')",
         None,
@@ -97,6 +104,30 @@ async fn an_anonymous_read_by_s3_is_refused() {
     .await;
 
     assert!(body.contains(GATE), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explain_endpoints_refuse_a_read_by_scheme_with_403() {
+    let (_ts, router, _admin) = router().await;
+    for uri in ["/api/explain-query", "/api/explain-analyze-query"] {
+        let body = serde_json::json!({
+            "sql": "SELECT * FROM read_parquet('s3://any-bucket/a.parquet')"
+        })
+        .to_string();
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains(GATE), "{uri}: {body}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+    }
 }
 
 /// Points `s3://probe` at the counting listener, with no signature and plain HTTP.
@@ -145,8 +176,8 @@ async fn a_super_user_read_by_scheme_passes_the_gate() {
     assert!(!body.contains(GATE), "{body}");
 }
 
-/// Sends a GET to `uri` and returns the response body as text.
-async fn get(router: &Router, uri: &str, auth: Option<&str>) -> String {
+/// Sends a GET to `uri` and returns the status and the response body as text.
+async fn get(router: &Router, uri: &str, auth: Option<&str>) -> (StatusCode, String) {
     let mut request = Request::builder().method("GET").uri(uri);
     if let Some(auth) = auth {
         request = request.header(header::AUTHORIZATION, auth);
@@ -156,8 +187,9 @@ async fn get(router: &Router, uri: &str, auth: Option<&str>) -> String {
         .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap();
+    let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8_lossy(&bytes).into_owned()
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A server with enforcement on and a user whose role has a path grant on `obs/**`.
@@ -188,9 +220,10 @@ async fn catalog_endpoints_refuse_a_scheme_for_a_path_grant() {
         "/api/datasets?pattern=s3://probe/**",
         "/api/dataset-schema?file=s3://probe/obs/x.parquet",
     ] {
-        let body = get(&router, uri, Some(&user)).await;
+        let (status, body) = get(&router, uri, Some(&user)).await;
         assert_eq!(accepted.load(Ordering::SeqCst), 0, "{uri}: {body}");
         assert!(body.contains(GATE), "{uri}: {body}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
     }
 }
 
@@ -200,7 +233,7 @@ async fn a_path_grant_does_not_reach_another_bucket() {
     let (port, accepted) = counting_listener().await;
     probe_secret(&router, &admin, port).await;
 
-    let body = query(
+    let (status, body) = query_with_status(
         &router,
         "SELECT * FROM read_parquet('s3://probe/obs/x.parquet')",
         Some(&user),
@@ -208,6 +241,7 @@ async fn a_path_grant_does_not_reach_another_bucket() {
     .await;
 
     assert!(body.contains(GATE), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
 
@@ -217,10 +251,11 @@ async fn an_anonymous_listing_by_scheme_opens_no_connection() {
     let (port, accepted) = counting_listener().await;
     probe_secret(&router, &admin, port).await;
 
-    let body = get(&router, "/api/list-datasets?pattern=s3://probe/**", None).await;
+    let (status, body) = get(&router, "/api/list-datasets?pattern=s3://probe/**", None).await;
 
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "{body}");
     assert!(body.contains(GATE), "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -229,7 +264,7 @@ async fn a_super_user_listing_by_scheme_passes_the_gate() {
     let (port, accepted) = counting_listener().await;
     probe_secret(&router, &admin, port).await;
 
-    let body = get(
+    let (_, body) = get(
         &router,
         "/api/list-datasets?pattern=s3://probe/**",
         Some(&admin),
