@@ -16,30 +16,9 @@ use crate::listing_url_resolver::strip_windows_verbatim_prefix;
 /// The error text for a `read_*` path with a URL scheme that the caller cannot use.
 pub const URL_SCHEME_REFUSED: &str = "permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store";
 
-/// The refusal of a `read_*` path outside the datasets store. Its text is [`URL_SCHEME_REFUSED`].
-///
-/// The gate returns it as [`DataFusionError::External`], so a caller finds it in the error chain
-/// with [`is_url_scheme_refused`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UrlSchemeRefused;
-
-impl std::fmt::Display for UrlSchemeRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(URL_SCHEME_REFUSED)
-    }
-}
-
-impl std::error::Error for UrlSchemeRefused {}
-
-impl From<UrlSchemeRefused> for DataFusionError {
-    fn from(refused: UrlSchemeRefused) -> Self {
-        DataFusionError::External(Box::new(refused))
-    }
-}
-
-/// Whether `error` or one of its sources is [`UrlSchemeRefused`].
-pub fn is_url_scheme_refused(error: &(dyn std::error::Error + 'static)) -> bool {
-    std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<UrlSchemeRefused>())
+/// The refusal of a `read_*` path outside the datasets store.
+fn url_scheme_refused() -> DataFusionError {
+    DataFusionError::Plan(URL_SCHEME_REFUSED.to_string())
 }
 
 tokio::task_local! {
@@ -74,7 +53,7 @@ pub fn url_schemes_allowed() -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`UrlSchemeRefused`] when the location resolves to another store, or has a scheme
+/// Returns an error with the text [`URL_SCHEME_REFUSED`] when the location resolves to another store, or has a scheme
 /// that does not resolve, and [`url_schemes_allowed`] is `false`.
 pub fn check_read_location(
     datasets_url: Option<&ObjectStoreUrl>,
@@ -87,11 +66,11 @@ pub fn check_read_location(
     let location = strip_windows_verbatim_prefix(location);
     match beacon_object_store::resolve_location(datasets_url, &location) {
         Ok(resolved) => match resolved.store_url {
-            Some(store) if Some(&store) != datasets_url => Err(UrlSchemeRefused.into()),
+            Some(store) if Some(&store) != datasets_url => Err(url_scheme_refused()),
             _ => Ok(()),
         },
         // Only a scheme gives a store URL that can fail to parse.
-        Err(_) => Err(UrlSchemeRefused.into()),
+        Err(_) => Err(url_scheme_refused()),
     }
 }
 
@@ -123,7 +102,6 @@ mod tests {
         match check_read_location(datasets_url, path) {
             Err(e) => {
                 assert!(e.to_string().contains(URL_SCHEME_REFUSED), "{path}: {e}");
-                assert!(is_url_scheme_refused(&e), "{path}: {e}");
                 true
             }
             Ok(()) => false,
@@ -188,19 +166,6 @@ mod tests {
             assert!(refused("s3://b c/x"));
         })
         .await;
-    }
-
-    #[test]
-    fn the_refusal_is_found_through_wrapping_errors() {
-        let refused: DataFusionError = UrlSchemeRefused.into();
-        let wrapped = DataFusionError::Context("planning".to_string(), Box::new(refused));
-        let shared = DataFusionError::Shared(std::sync::Arc::new(wrapped));
-        assert!(is_url_scheme_refused(&shared));
-        let error = anyhow::Error::new(shared).context("query");
-        assert!(error.chain().any(|e| is_url_scheme_refused(e)));
-        assert!(!is_url_scheme_refused(&DataFusionError::Plan(
-            URL_SCHEME_REFUSED.to_string()
-        )));
     }
 
     #[cfg(windows)]

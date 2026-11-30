@@ -167,7 +167,7 @@ pub(crate) async fn table_arrow_schema(
 /// page is cut.
 ///
 /// A caller who is not a super-user cannot list by URL scheme. A pattern outside the datasets
-/// store fails with [`UrlSchemeRefused`](beacon_datafusion_ext::read_access::UrlSchemeRefused)
+/// store fails with [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED)
 /// before any store is contacted. The check does not depend on enforcement.
 pub(crate) async fn list_datasets(
     server: &Arc<Server>,
