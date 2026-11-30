@@ -3,21 +3,20 @@
 The first tests compare CSV, Arrow IPC and Parquet with each other and check the HTTP
 envelope (content type, download filename, ``x-beacon-query-id`` header).
 
-The value tests read ``outputs/reference.parquet`` (see ``output_reference_table`` in
-``conftest.py``) and request it in every output format. A library that is not Beacon
-reads each file, and the test compares every cell with the reference table. The
-reference has a null number, a null string, a timestamp and non-ASCII text, because a
-writer usually goes wrong on these.
+The value tests read ``outputs/reference.parquet`` (``output_checks.output_reference_table``)
+and request it in every output format. The checks in ``output_checks.py`` read each file
+with a library that is not Beacon and compare every cell with the reference table.
+``formats/test_copy_to.py`` gives the files that ``COPY ... TO`` writes to the same checks.
 """
 
 from __future__ import annotations
 
-import csv
 import io
-import json
 import zipfile
 
 import pytest
+
+import output_checks as checks
 
 # A deterministic, ordered projection so every format sees the exact same rows.
 QUERY = (
@@ -84,129 +83,41 @@ def test_default_output_is_arrow_stream(client):
 # --- Values: every output format against the reference table -----------------
 
 
-def _columns(reference) -> dict[str, list]:
-    return {name: reference.column(name).to_pylist() for name in reference.column_names}
-
-
-def _epoch_ms(values) -> list[int]:
-    import datetime as dt
-
-    epoch = dt.datetime(1970, 1, 1)
-    return [(v - epoch) // dt.timedelta(milliseconds=1) for v in values]
-
-
-def _masked_list(variable) -> list:
-    """The values of a netCDF4 or numpy masked array, with None for a masked cell."""
-    import numpy as np
-
-    data = np.ma.masked_invalid(variable) if variable.dtype.kind == "f" else variable
-    return [None if v is np.ma.masked else v.item() for v in np.ma.asarray(data).ravel()]
-
-
 def test_csv_output_values(client, output_reference):
     resp = client.raw({"sql": REFERENCE_QUERY, "output": {"format": "csv"}})
     assert resp.status_code == 200, resp.text
-    # The response names no charset, so decode the bytes as UTF-8 explicitly.
-    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
-
-    assert rows[0] == output_reference.column_names
-    expected = _columns(output_reference)
-    body = rows[1:]
-    assert len(body) == output_reference.num_rows
-    got = {name: [row[i] for row in body] for i, name in enumerate(rows[0])}
-
-    assert got["id"] == [str(v) for v in expected["id"]]
-    assert got["station"] == expected["station"]
-    assert got["time"] == [v.isoformat() for v in expected["time"]]
-    for name in ("longitude", "latitude", "depth", "temperature", "salinity"):
-        # A null is an empty field.
-        assert [float(v) if v else None for v in got[name]] == expected[name], name
-    assert got["platform"] == [v if v is not None else "" for v in expected["platform"]]
+    # The response names no charset, so the check decodes the bytes as UTF-8.
+    checks.check_csv(resp.content, output_reference)
 
 
 @pytest.mark.parametrize("fmt", ["arrow", "parquet"])
 def test_arrow_and_parquet_output_values(client, output_reference, fmt):
-    """Both binary formats keep the types, the nulls and every value."""
     table = client.arrow_table(REFERENCE_QUERY) if fmt == "arrow" else (
         client.parquet_table(REFERENCE_QUERY)
     )
-    assert table.schema.remove_metadata() == output_reference.schema.remove_metadata()
-    assert table.equals(output_reference)
+    checks.check_arrow_table(table, output_reference)
 
 
 def test_geoparquet_output_values(client, output_reference):
-    """The point geometry holds the coordinates and the metadata follows GeoParquet 1.1."""
-    gpd = pytest.importorskip("geopandas")
-    import pyarrow.parquet as pq
-
+    pytest.importorskip("geopandas")
     fmt = {"geoparquet": {"longitude_column": "longitude", "latitude_column": "latitude"}}
     data = client.query_bytes(REFERENCE_QUERY, fmt)
-
-    geo = json.loads(pq.ParquetFile(io.BytesIO(data)).metadata.metadata[b"geo"])
-    assert geo["version"] == "1.1.0"
-    assert geo["primary_column"] == "geometry"
-    column = geo["columns"]["geometry"]
-    assert column["encoding"] == "point"
-    assert column["geometry_types"] == ["Point"]
-    assert column["bbox"] == [4.0, 52.0, 5.0, 52.5]
-    # No "crs" key means OGC:CRS84 (longitude, latitude) in the specification.
-    assert "crs" not in column
-
-    frame = gpd.read_parquet(io.BytesIO(data))
-    assert frame.crs.to_string() == "OGC:CRS84"
-    expected = _columns(output_reference)
-    assert list(frame.geometry.x) == expected["longitude"]
-    assert list(frame.geometry.y) == expected["latitude"]
-
-    # The source columns stay as they were, next to the geometry.
-    table = pq.read_table(io.BytesIO(data))
-    assert table.column_names == output_reference.column_names + ["geometry"]
-    assert table.drop(["geometry"]).equals(output_reference)
+    checks.check_geoparquet(io.BytesIO(data), output_reference)
 
 
 def test_netcdf_output_values(client, output_reference, tmp_path):
-    """Flat NetCDF: one ``obs`` dimension, CF time, and a null number is a masked cell."""
-    netCDF4 = pytest.importorskip("netCDF4")
-
+    pytest.importorskip("netCDF4")
     path = tmp_path / "flat.nc"
     path.write_bytes(client.query_bytes(REFERENCE_QUERY, "netcdf"))
-    expected = _columns(output_reference)
-
-    with netCDF4.Dataset(path) as ds:
-        assert dict((k, len(v)) for k, v in ds.dimensions.items()) == {"obs": 12}
-        assert list(ds.variables) == output_reference.column_names
-        assert all(v.dimensions == ("obs",) for v in ds.variables.values())
-
-        assert ds["id"].dtype.str.endswith("i4")
-        assert ds["salinity"].dtype.str.endswith("f4")
-        for name in ("id", "longitude", "latitude", "depth", "temperature", "salinity"):
-            assert _masked_list(ds[name][:]) == expected[name], name
-
-        time = ds["time"]
-        assert time.units == "milliseconds since 1970-01-01T00:00:00Z"
-        assert time.calendar == "gregorian"
-        assert _masked_list(time[:]) == _epoch_ms(expected["time"])
-        decoded = netCDF4.num2date(time[:], time.units, time.calendar,
-                                   only_use_cftime_datetimes=False)
-        assert [d.isoformat() for d in decoded] == [v.isoformat() for v in expected["time"]]
-
-        assert list(ds["station"][:]) == expected["station"]
-        assert list(ds["platform"][:]) == [v if v is not None else "" for v in expected["platform"]]
+    checks.check_netcdf(path, output_reference)
 
 
-def test_netcdf_output_writes_a_null_string_as_empty(client, tmp_path):
-    """A variable-length string has no fill value, so a null string becomes ``""``.
-
-    A reader cannot tell a null from an empty string. Rewrite this test when the writer
-    marks a null string.
-    """
-    netCDF4 = pytest.importorskip("netCDF4")
-
-    path = tmp_path / "null-string.nc"
-    path.write_bytes(client.query_bytes(f"SELECT platform FROM {REFERENCE} WHERE id = 7", "netcdf"))
-    with netCDF4.Dataset(path) as ds:
-        assert list(ds["platform"][:]) == [""]
-        assert "_FillValue" not in ds["platform"].ncattrs()
+def test_zarr_output_values(client, output_reference, tmp_path):
+    """The HTTP response is the Zarr store in a zip archive."""
+    zarr = pytest.importorskip("zarr")
+    path = tmp_path / "output.zarr.zip"
+    path.write_bytes(client.query_bytes(REFERENCE_QUERY, "zarr"))
+    checks.check_zarr(zarr.storage.ZipStore(path, mode="r"), output_reference)
 
 
 # The grid drops the row with id 6 (time 1, depth 20); the row with id 5 has a null temperature.
@@ -219,7 +130,7 @@ ND_FORMAT = {"nd_netcdf": {"dimension_columns": ["time", "depth"]}}
 def _nd_expected(output_reference) -> tuple[list[list], list[list]]:
     """The temperature and salinity grids, with None where no value is written."""
     rows = output_reference.to_pylist()
-    width = 4
+    width = len(checks.OUTPUT_DEPTHS)
     temperature = [[r["temperature"] for r in rows[t * width:(t + 1) * width]] for t in range(3)]
     salinity = [[r["salinity"] for r in rows[t * width:(t + 1) * width]] for t in range(3)]
     temperature[1][2] = None
@@ -233,16 +144,16 @@ def test_nd_netcdf_output_grid(client, output_reference, tmp_path):
 
     path = tmp_path / "nd.nc"
     path.write_bytes(client.query_bytes(ND_QUERY, ND_FORMAT))
-    expected = _columns(output_reference)
+    expected = checks.columns(output_reference)
     temperature, salinity = _nd_expected(output_reference)
 
     with netCDF4.Dataset(path) as ds:
-        assert dict((k, len(v)) for k, v in ds.dimensions.items()) == {"time": 3, "depth": 4}
+        assert {k: len(v) for k, v in ds.dimensions.items()} == {"time": 3, "depth": 4}
         assert ds["temperature"].dimensions == ("time", "depth")
         assert ds["salinity"].dimensions == ("time", "depth")
 
         assert ds["time"].units == "milliseconds since 1970-01-01T00:00:00Z"
-        assert list(ds["time"][:]) == sorted(set(_epoch_ms(expected["time"])))
+        assert list(ds["time"][:]) == sorted(set(checks.epoch_ms(expected["time"])))
         assert list(ds["depth"][:]) == sorted(set(expected["depth"]))
 
         # Compare only the cells that hold a value; the empty cells have their own test.
@@ -270,40 +181,8 @@ def test_nd_netcdf_output_masks_empty_cells(client, output_reference, tmp_path):
     temperature, salinity = _nd_expected(output_reference)
 
     with netCDF4.Dataset(path) as ds:
-        assert _masked_list(ds["temperature"][:]) == [v for row in temperature for v in row]
-        assert _masked_list(ds["salinity"][:]) == [v for row in salinity for v in row]
-
-
-def test_zarr_output_values(client, output_reference, tmp_path):
-    """Flat Zarr v3: one 1-D array per column, and a null number holds the fill value."""
-    zarr = pytest.importorskip("zarr")
-    import numpy as np
-
-    path = tmp_path / "output.zarr.zip"
-    path.write_bytes(client.query_bytes(REFERENCE_QUERY, "zarr"))
-    expected = _columns(output_reference)
-
-    group = zarr.open_group(zarr.storage.ZipStore(path, mode="r"), mode="r")
-    arrays = dict(group.arrays())
-    assert sorted(arrays) == sorted(output_reference.column_names)
-    assert all(a.shape == (12,) for a in arrays.values())
-    assert arrays["id"].dtype == np.int32
-    assert arrays["salinity"].dtype == np.float32
-
-    for name in ("id", "longitude", "latitude", "depth", "temperature", "salinity"):
-        array = arrays[name]
-        values = np.ma.masked_equal(array[:], array.fill_value)
-        assert _masked_list(values) == expected[name], name
-
-    time = arrays["time"]
-    assert time.attrs["units"] == "milliseconds since 1970-01-01T00:00:00Z"
-    assert time.attrs["calendar"] == "gregorian"
-    assert time[:].tolist() == _epoch_ms(expected["time"])
-
-    assert list(arrays["station"][:]) == expected["station"]
-    # A string array has fill value "", so a null string reads back as "".
-    assert arrays["platform"].fill_value == ""
-    assert list(arrays["platform"][:]) == [v if v is not None else "" for v in expected["platform"]]
+        assert checks.masked_list(ds["temperature"][:]) == [v for row in temperature for v in row]
+        assert checks.masked_list(ds["salinity"][:]) == [v for row in salinity for v in row]
 
 
 ODV_FORMAT = {
@@ -356,7 +235,7 @@ def test_odv_output_values(client, output_reference):
         "depth [m]", "temperature [degC]", "salinity", "platform",
     ]
     got = {name: [row[i] for row in rows] for i, name in enumerate(header)}
-    expected = _columns(output_reference)
+    expected = checks.columns(output_reference)
     assert len(rows) == output_reference.num_rows
 
     assert got["Cruise"] == expected["station"]
@@ -373,4 +252,4 @@ def test_odv_output_values(client, output_reference):
     for label, name in pairs.items():
         # A null is an empty field.
         assert [float(v) if v else None for v in got[label]] == expected[name], label
-    assert got["platform"] == [v if v is not None else "" for v in expected["platform"]]
+    assert got["platform"] == checks.empty_for_null(expected["platform"])

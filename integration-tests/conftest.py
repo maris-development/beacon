@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from beacon_client import BeaconHTTPClient
+from output_checks import output_reference_table
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_IMAGE_TAG = "beacon-integration:local"
@@ -103,54 +104,6 @@ def sample_data():
         "warm_count": len(warm),
         "platforms": PLATFORMS,
     }
-
-
-#: The output-format tests read this grid: 3 stations (one per time) x 4 depths.
-OUTPUT_TIMES = 3
-OUTPUT_DEPTHS = [0.0, 10.0, 20.0, 50.0]
-
-
-def output_reference_table():
-    """A small table with known values, nulls, a timestamp and non-ASCII text.
-
-    The output-format tests compare every writer's file against this table.
-    """
-    import datetime as dt
-
-    import pyarrow as pa
-
-    rows = []
-    for t in range(OUTPUT_TIMES):
-        for d, depth in enumerate(OUTPUT_DEPTHS):
-            i = t * len(OUTPUT_DEPTHS) + d
-            rows.append(
-                {
-                    "id": i,
-                    "station": f"ST-{t}",
-                    "time": dt.datetime(2024, 1, 1 + t, 6, 30),
-                    "longitude": 4.0 + t * 0.5,
-                    "latitude": 52.0 + t * 0.25,
-                    "depth": depth,
-                    # One null temperature and one null platform test the fill handling.
-                    "temperature": None if i == 5 else 10.0 + t + d * 0.125,
-                    "salinity": 35.0 + d * 0.25,
-                    "platform": None if i == 7 else ("Pélagia" if t % 2 == 0 else "Zirfaea"),
-                }
-            )
-    schema = pa.schema(
-        [
-            ("id", pa.int32()),
-            ("station", pa.string()),
-            ("time", pa.timestamp("ms")),
-            ("longitude", pa.float64()),
-            ("latitude", pa.float64()),
-            ("depth", pa.float64()),
-            ("temperature", pa.float64()),
-            ("salinity", pa.float32()),
-            ("platform", pa.string()),
-        ]
-    )
-    return pa.Table.from_pylist(rows, schema=schema)
 
 
 @pytest.fixture(scope="session")
