@@ -88,10 +88,12 @@ impl<B: ::axum::response::IntoResponse> From<(::axum::http::StatusCode, B)> for 
     }
 }
 
-/// The answer for a failed query: the URL scheme refusal, else 400 with the error text as JSON.
+/// The answer for a failed query: 403 for a URL scheme refusal, else 400. The body is the error
+/// text as a JSON string in both cases.
 pub(crate) fn query_error(err: &(dyn std::error::Error + 'static)) -> ClientError {
     match url_scheme_refusal(err) {
-        Some(refusal) => refusal.into(),
+        // Query endpoints answer every error as a JSON string.
+        Some((status, text)) => (status, ::axum::Json(text)).into(),
         None => (
             ::axum::http::StatusCode::BAD_REQUEST,
             ::axum::Json(err.to_string()),
@@ -116,7 +118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_url_scheme_answers_403_with_the_bare_refusal() {
+    async fn a_refused_url_scheme_answers_403_with_the_refusal_as_json() {
         let stream_error = DataFusionError::from(UrlSchemeRefused);
         let wrapped =
             anyhow::Error::new(DataFusionError::from(UrlSchemeRefused)).context("planning");
@@ -125,7 +127,7 @@ mod tests {
             answer(query_error(&*wrapped)).await,
         ] {
             assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(body, URL_SCHEME_REFUSED);
+            assert_eq!(body, serde_json::to_string(URL_SCHEME_REFUSED).unwrap());
         }
     }
 

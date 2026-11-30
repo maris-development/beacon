@@ -19,6 +19,11 @@ use tower::ServiceExt;
 
 const GATE: &str = "permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store";
 
+/// The gate text as the JSON string that the query endpoints answer.
+fn gate_json() -> String {
+    serde_json::to_string(GATE).unwrap()
+}
+
 /// An HTTP listener on `127.0.0.1` that counts connections and answers each request with 404.
 async fn counting_listener() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,7 +92,7 @@ async fn an_anonymous_read_by_http_opens_no_connection() {
     let sql = format!("SELECT * FROM read_csv('http://127.0.0.1:{port}/a.csv')");
     let (status, body) = query_with_status(&router, &sql, None).await;
 
-    assert_eq!(body, GATE);
+    assert_eq!(body, gate_json());
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
@@ -103,7 +108,7 @@ async fn an_anonymous_read_by_s3_is_refused() {
     )
     .await;
 
-    assert_eq!(body, GATE);
+    assert_eq!(body, gate_json());
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
@@ -125,7 +130,7 @@ async fn explain_endpoints_refuse_a_read_by_scheme_with_403() {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8_lossy(&bytes);
-        assert_eq!(body, GATE, "{uri}");
+        assert_eq!(body, gate_json(), "{uri}");
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
     }
 }
@@ -152,7 +157,7 @@ async fn an_anonymous_read_of_a_reachable_bucket_opens_no_connection() {
     )
     .await;
 
-    assert_eq!(body, GATE);
+    assert_eq!(body, gate_json());
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
 
@@ -240,7 +245,7 @@ async fn a_path_grant_does_not_reach_another_bucket() {
     )
     .await;
 
-    assert_eq!(body, GATE);
+    assert_eq!(body, gate_json());
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
