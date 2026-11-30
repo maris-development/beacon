@@ -35,7 +35,6 @@ pub struct ListDatasetsQuery {
     params(ListDatasetsQuery),
     responses(
         (status = 200, description = "List of dataset file paths", body = Vec<String>),
-        (status = 403, description = "The pattern has a URL scheme and the caller is not a super-user"),
         (status = 500, description = "Failed to list datasets"),
     ),
     security(
@@ -53,9 +52,16 @@ pub(crate) async fn datasets(
     let result =
         catalog::list_datasets(&state, query.pattern, query.offset, query.limit, identity).await;
 
-    result
-        .map(|datasets| Json(datasets.into_iter().map(|d| d.file_path).collect()))
-        .map_err(listing_error)
+    match result {
+        Ok(datasets) => Ok(Json(datasets.into_iter().map(|d| d.file_path).collect())),
+        Err(err) => {
+            tracing::error!("Error listing datasets: {:?}", err);
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Error listing datasets".to_string(),
+            ))
+        }
+    }
 }
 
 /// Lists dataset metadata (path plus detected file format) matching the optional glob pattern.
@@ -67,7 +73,6 @@ pub(crate) async fn datasets(
     params(ListDatasetsQuery),
     responses(
         (status = 200, description = "List of datasets including interpreted file format", body = Vec<DatasetInfo>),
-        (status = 403, description = "The pattern has a URL scheme and the caller is not a super-user"),
         (status = 500, description = "Failed to list datasets"),
     ),
     security(
@@ -84,19 +89,16 @@ pub(crate) async fn list_datasets(
     let result =
         catalog::list_datasets(&state, query.pattern, query.offset, query.limit, identity).await;
 
-    result.map(Json).map_err(listing_error)
-}
-
-/// The response for a failed listing: 403 with the gate text for a refused URL scheme, else 500.
-fn listing_error(err: anyhow::Error) -> (StatusCode, String) {
-    if let Some(refusal) = super::url_scheme_refusal(&*err) {
-        return refusal;
+    match result {
+        Ok(datasets) => Ok(Json(datasets)),
+        Err(err) => {
+            tracing::error!("Error listing datasets: {:?}", err);
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Error listing datasets".to_string(),
+            ))
+        }
     }
-    tracing::error!("Error listing datasets: {:?}", err);
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Error listing datasets".to_string(),
-    )
 }
 
 /// Query parameters for [`list_dataset_schema`].
@@ -116,7 +118,6 @@ pub struct ListDatasetSchemaQuery {
     responses(
         (status = 200, description = "The Arrow schema produced when reading the dataset", body = Object),
         (status = 400, description = "No reader for the file, or the reader failed on it; the body gives the reason"),
-        (status = 403, description = "The file has a URL scheme and the caller is not a super-user"),
         (status = 404, description = "No dataset matches the path"),
     ),
     security(
@@ -136,14 +137,11 @@ pub(crate) async fn list_dataset_schema(
         Ok(schema) => Ok(Json(schema)),
         Err(err) => {
             tracing::warn!("Error listing dataset schema: {err}");
-            let status = match &err {
+            let status = match err {
                 catalog::DatasetSchemaError::NotFound(_) => StatusCode::NOT_FOUND,
-                catalog::DatasetSchemaError::NoReader(_) => StatusCode::BAD_REQUEST,
-                catalog::DatasetSchemaError::Read(read) => match super::url_scheme_refusal(&**read)
-                {
-                    Some(refusal) => return Err(refusal),
-                    None => StatusCode::BAD_REQUEST,
-                },
+                catalog::DatasetSchemaError::NoReader(_) | catalog::DatasetSchemaError::Read(_) => {
+                    StatusCode::BAD_REQUEST
+                }
             };
             Err((status, err.to_string()))
         }

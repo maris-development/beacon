@@ -94,9 +94,9 @@ impl BeaconFlightSqlService {
                 auth.identity.clone(),
             )
             .await
-            .map_err(|error| self.error_status(error))?
+            .map_err(|error| self.internal_status(error))?
             .into_record_stream()
-            .map_err(|error| self.error_status(error))?;
+            .map_err(|error| self.internal_status(error))?;
         let schema = stream.schema();
         // Statement tickets are one-shot: the SQL is stored once and consumed by `do_get_statement`.
         let handle = self.statements.insert(sql).await;
@@ -124,9 +124,9 @@ impl BeaconFlightSqlService {
                 auth.identity.clone(),
             )
             .await
-            .map_err(|error| self.error_status(error))?
+            .map_err(|error| self.internal_status(error))?
             .into_record_stream()
-            .map_err(|error| self.error_status(error))?;
+            .map_err(|error| self.internal_status(error))?;
 
         build_flight_info(stream.schema().as_ref(), &descriptor, &query.as_any())
     }
@@ -144,9 +144,9 @@ impl BeaconFlightSqlService {
                 auth.identity.clone(),
             )
             .await
-            .map_err(|error| self.error_status(error))?
+            .map_err(|error| self.internal_status(error))?
             .into_record_stream()
-            .map_err(|error| self.error_status(error))?;
+            .map_err(|error| self.internal_status(error))?;
         Ok(self.encode_flight_stream(stream))
     }
 
@@ -161,14 +161,14 @@ impl BeaconFlightSqlService {
         let flight_stream = FlightDataEncoderBuilder::new()
             .with_schema(schema)
             .build(stream.map_err(|error| FlightError::ExternalError(error.into())))
-            .map_err(move |error| query_status(&redactor, &error));
+            .map_err(move |error| Status::internal(redactor.redact(&error.to_string())));
 
         Box::pin(flight_stream)
     }
 
-    /// The gRPC status for a query error. See [`query_status`].
-    fn error_status(&self, error: impl Into<anyhow::Error>) -> Status {
-        query_status(&self.redactor, &*error.into())
+    /// A gRPC internal status for a query error, without the server data paths.
+    fn internal_status(&self, error: impl std::fmt::Display) -> Status {
+        Status::internal(self.redactor.redact(&error.to_string()))
     }
 
     /// Resolves a prepared statement handle to the stored SQL text.
@@ -317,7 +317,7 @@ impl FlightSqlService for BeaconFlightSqlService {
         let stream = if is_user_statement(&sql) {
             let empty = beacon_core::query_result::QueryResult::empty()
                 .into_record_stream()
-                .map_err(|error| self.error_status(error))?;
+                .map_err(|error| self.internal_status(error))?;
             self.encode_flight_stream(empty)
         } else {
             self.execute_sql_as_flight_stream(sql, auth).await?
@@ -423,13 +423,13 @@ impl FlightSqlService for BeaconFlightSqlService {
                 auth.identity.clone(),
             )
             .await
-            .map_err(|error| self.error_status(error))?
+            .map_err(|error| self.internal_status(error))?
             .into_record_stream()
-            .map_err(|error| self.error_status(error))?;
+            .map_err(|error| self.internal_status(error))?;
 
         // We consume the stream to ensure the update is fully executed, but ignore any output batches.
         let row_count = stream
-            .map_err(|error| self.error_status(error))
+            .map_err(|error| self.internal_status(error))
             .try_collect::<Vec<_>>()
             .await?
             .into_iter()
@@ -460,9 +460,9 @@ impl FlightSqlService for BeaconFlightSqlService {
                 auth.identity.clone(),
             )
             .await
-            .map_err(|error| self.error_status(error))?
+            .map_err(|error| self.internal_status(error))?
             .into_record_stream()
-            .map_err(|error| self.error_status(error))?;
+            .map_err(|error| self.internal_status(error))?;
             encode_schema(stream.schema().as_ref())?
         };
 
@@ -517,16 +517,6 @@ pub fn flight_service(
     Ok(FlightServiceServer::new(service))
 }
 
-/// The gRPC status for a query error: `permission_denied` with the body
-/// [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED) when the error
-/// chain holds a URL scheme refusal, else `internal` without the server data paths.
-fn query_status(redactor: &PathRedactor, error: &(dyn std::error::Error + 'static)) -> Status {
-    if beacon_datafusion_ext::read_access::is_url_scheme_refused(error) {
-        return Status::permission_denied(beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED);
-    }
-    Status::internal(redactor.redact(&error.to_string()))
-}
-
 /// Starts the Flight SQL gRPC server on the configured host and port.
 pub async fn serve(server: Arc<crate::server::Server>) -> anyhow::Result<()> {
     let flight_sql = server.config().flight_sql.clone();
@@ -549,40 +539,4 @@ pub async fn serve(server: Arc<crate::server::Server>) -> anyhow::Result<()> {
         .context("Flight SQL server failed")?;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use beacon_datafusion_ext::read_access::{UrlSchemeRefused, URL_SCHEME_REFUSED};
-    use datafusion::error::DataFusionError;
-
-    fn redactor() -> PathRedactor {
-        PathRedactor::new(
-            std::path::Path::new("/srv/datasets"),
-            std::path::Path::new("/srv/data"),
-        )
-    }
-
-    #[test]
-    fn a_refused_url_scheme_is_permission_denied() {
-        let planning = anyhow::Error::new(DataFusionError::from(UrlSchemeRefused)).context("plan");
-        let streaming = FlightError::ExternalError(DataFusionError::from(UrlSchemeRefused).into());
-        for status in [
-            query_status(&redactor(), &*planning),
-            query_status(&redactor(), &streaming),
-        ] {
-            assert_eq!(status.code(), tonic::Code::PermissionDenied);
-            assert_eq!(status.message(), URL_SCHEME_REFUSED);
-        }
-    }
-
-    #[test]
-    fn another_query_error_is_internal() {
-        let error = anyhow::anyhow!("no table");
-        let status = query_status(&redactor(), &*error);
-        assert_eq!(status.code(), tonic::Code::Internal);
-        assert_eq!(status.message(), "no table");
-    }
 }

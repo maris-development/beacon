@@ -7,7 +7,6 @@ use ::axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-use super::ClientError;
 use crate::api::{QueryMetricsView, QueryRequest};
 use crate::server::sql::rows_from_batches;
 use crate::server::Server;
@@ -42,7 +41,6 @@ use beacon_auth::AuthIdentity;
             content_type = "application/vnd.apache.arrow.stream"
         ),
         (status = 400, description = "Invalid, unsupported, or disabled query"),
-        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
         (status = 401, description = "Basic credentials were supplied but are invalid"),
     ),
     security(
@@ -55,7 +53,7 @@ pub(crate) async fn query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, ClientError> {
+) -> Result<Response<Body>, (StatusCode, Json<String>)> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -69,8 +67,7 @@ pub(crate) async fn query(
         return Err((
             StatusCode::BAD_REQUEST,
             Json("SQL queries are not enabled".to_string()),
-        )
-            .into());
+        ));
     }
 
     // The caller's identity is resolved by the `resolve_identity` middleware and stored in the
@@ -81,12 +78,12 @@ pub(crate) async fn query(
         .await
         .map_err(|err| {
             tracing::error!("Error running beacon query: {}", err);
-            super::query_error(&*err)
+            (StatusCode::BAD_REQUEST, Json(err.to_string()))
         })?;
 
     match query_result.query_output {
         beacon_core::query_result::QueryOutput::File(query_output_file) => {
-            Ok(handle_query_output_file(query_output_file, query_result.query_id).await?)
+            handle_query_output_file(query_output_file, query_result.query_id).await
         }
         beacon_core::query_result::QueryOutput::Stream(arrow_output_stream) => {
             let ipc_options = arrow::ipc::writer::IpcWriteOptions::default()
@@ -131,7 +128,7 @@ pub(crate) async fn query(
             let first = match arrow_output_stream.next().await {
                 Some(Err(err)) => {
                     tracing::error!("Error running beacon query: {}", err);
-                    return Err(super::query_error(&err));
+                    return Err((StatusCode::BAD_REQUEST, Json(err.to_string())));
                 }
                 first => first,
             };
@@ -340,7 +337,6 @@ fn caller_name(identity: &AuthIdentity) -> &str {
             content_type = "application/json"
         ),
         (status = 400, description = "Invalid or unsupported query"),
-        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
     ),
     security(
         (),
@@ -352,7 +348,7 @@ pub(crate) async fn explain_query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, ClientError> {
+) -> Result<Response<Body>, (StatusCode, Json<String>)> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -372,7 +368,7 @@ pub(crate) async fn explain_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explaining beacon query: {}", err);
-            Err(super::query_error(&*err))
+            Err((StatusCode::BAD_REQUEST, Json(err.to_string())))
         }
     }
 }
@@ -394,7 +390,6 @@ pub(crate) async fn explain_query(
             content_type = "application/json"
         ),
         (status = 400, description = "Invalid or unsupported query"),
-        (status = 403, description = "A `read_*` path has a URL scheme and the caller is not a super-user"),
         (status = 401, description = "Basic credentials were supplied but are invalid"),
     ),
     security(
@@ -407,7 +402,7 @@ pub(crate) async fn explain_analyze_query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, ClientError> {
+) -> Result<Response<Body>, (StatusCode, Json<String>)> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -420,8 +415,7 @@ pub(crate) async fn explain_analyze_query(
         return Err((
             StatusCode::BAD_REQUEST,
             Json("SQL queries are not enabled".to_string()),
-        )
-            .into());
+        ));
     }
 
     match state
@@ -436,7 +430,7 @@ pub(crate) async fn explain_analyze_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explain-analyzing beacon query: {}", err);
-            Err(super::query_error(&*err))
+            Err((StatusCode::BAD_REQUEST, Json(err.to_string())))
         }
     }
 }
