@@ -191,7 +191,9 @@ impl SecretStore {
     /// Remove a secret by name, returning it if present.
     pub fn remove(&self, name: &str) -> Option<Secret> {
         let removed = self.secrets.write().remove(name);
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        if removed.is_some() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
         removed
     }
 
@@ -269,6 +271,17 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert!(store.remove("a").is_some());
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn remove_changes_the_generation_only_when_it_removes_a_secret() {
+        let store = SecretStore::new();
+        store.add(secret("a", SecretType::S3, "s3://"));
+        let added = store.generation();
+        assert!(store.remove("missing").is_none());
+        assert_eq!(store.generation(), added);
+        assert!(store.remove("a").is_some());
+        assert_eq!(store.generation(), added + 1);
     }
 
     #[test]
