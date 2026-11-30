@@ -177,24 +177,31 @@ pub fn store_key_url(url: &Url) -> Url {
     key
 }
 
-/// The S3 settings of `secret` as `object_store` config keys. An unknown key is logged and skipped.
+/// The S3 settings of a storage secret, as [`s3_config`] gives them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct S3SecretConfig {
+    /// The options with a known `object_store` config key.
+    pub options: Vec<(AmazonS3ConfigKey, String)>,
+    /// The option names that are not an `object_store` S3 config key.
+    pub unknown_keys: Vec<String>,
+}
+
+/// The S3 settings of `secret` as `object_store` config keys, plus the names of unknown keys.
 ///
-/// Every S3 client of Beacon reads a storage secret through this function.
-pub fn s3_config(secret: Option<&Secret>) -> Vec<(AmazonS3ConfigKey, String)> {
+/// Every S3 client of Beacon reads a storage secret through this function. It logs nothing: the
+/// caller decides how to report an unknown key.
+pub fn s3_config(secret: Option<&Secret>) -> S3SecretConfig {
+    let mut config = S3SecretConfig::default();
     let Some(secret) = secret else {
-        return Vec::new();
+        return config;
     };
-    secret
-        .options
-        .iter()
-        .filter_map(|(k, v)| match k.parse::<AmazonS3ConfigKey>() {
-            Ok(key) => Some((key, v.clone())),
-            Err(e) => {
-                tracing::warn!(key = %k, error = %e, "ignoring unknown S3 secret option");
-                None
-            }
-        })
-        .collect()
+    for (k, v) in &secret.options {
+        match k.parse::<AmazonS3ConfigKey>() {
+            Ok(key) => config.options.push((key, v.clone())),
+            Err(_) => config.unknown_keys.push(k.clone()),
+        }
+    }
+    config
 }
 
 /// Parses a boolean config value with the rule of `object_store`.
@@ -221,7 +228,11 @@ pub fn build_object_store(
     let store: Arc<dyn ObjectStore> = match url.scheme() {
         "s3" | "s3a" => {
             let mut builder = AmazonS3Builder::from_env().with_url(url.as_str());
-            for (key, value) in s3_config(secret) {
+            let config = s3_config(secret);
+            for key in &config.unknown_keys {
+                tracing::warn!(%key, "ignoring unknown S3 secret option");
+            }
+            for (key, value) in config.options {
                 builder = builder.with_config(key, value);
             }
             // Sized pages, walked in parallel shards. See `big_page_list`.
@@ -486,17 +497,19 @@ mod tests {
     }
 
     #[test]
-    fn s3_config_skips_unknown_keys() {
+    fn s3_config_reports_unknown_keys() {
         let mut secret = secret("b", SecretType::S3, "s3://bucket");
         secret.options = HashMap::from([
             ("region".to_string(), "eu-west-1".to_string()),
             ("not_a_real_key".to_string(), "x".to_string()),
         ]);
+        let config = s3_config(Some(&secret));
         assert_eq!(
-            s3_config(Some(&secret)),
+            config.options,
             [(AmazonS3ConfigKey::Region, "eu-west-1".to_string())]
         );
-        assert!(s3_config(None).is_empty());
+        assert_eq!(config.unknown_keys, ["not_a_real_key"]);
+        assert_eq!(s3_config(None), S3SecretConfig::default());
     }
 
     #[test]

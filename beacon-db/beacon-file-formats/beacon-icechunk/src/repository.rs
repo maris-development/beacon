@@ -208,7 +208,8 @@ impl S3Access {
                 format!("invalid boolean {value:?} for the S3 secret option {key:?}")
             })
         };
-        for (key, value) in s3_config(secret) {
+        // No log for unknown keys: this runs on each location resolve.
+        for (key, value) in s3_config(secret).options {
             match &key {
                 AmazonS3ConfigKey::AccessKeyId => access.access_key_id = Some(value),
                 AmazonS3ConfigKey::SecretAccessKey => access.secret_access_key = Some(value),
