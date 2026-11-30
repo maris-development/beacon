@@ -52,7 +52,9 @@ pub fn parse_listing_table_url(
         .then(|| strip_file_scheme(normalized.as_ref()))
         .flatten()
     {
-        Some(local) => std::borrow::Cow::Owned(strip_windows_verbatim_prefix(&local).into_owned()),
+        Some(local) => std::borrow::Cow::Owned(
+            strip_windows_verbatim_prefix(&local).into_owned(),
+        ),
         None => normalized,
     };
     let glob_path = normalized.as_ref();
@@ -118,7 +120,8 @@ pub fn parse_listing_table_url(
             // listed instead. `Url::from_file_path` drops the trailing separator,
             // so restore it when the input asked for a directory (trailing
             // separator) or the path is in fact a directory.
-            let is_dir = glob_path.ends_with('/') || glob_path.ends_with('\\') || abs.is_dir();
+            let is_dir =
+                glob_path.ends_with('/') || glob_path.ends_with('\\') || abs.is_dir();
             if is_dir && !url.ends_with('/') {
                 url.push('/');
             }
@@ -163,7 +166,7 @@ fn ensure_store_registered(
     registry.get_store(&store_key_url(url)).map(|_| ())
 }
 
-pub use beacon_object_store::scheme_of;
+pub(crate) use beacon_object_store::scheme_of;
 
 /// Reduce a `file://` URL to the local path it names, or `None` when `path` is
 /// not a `file://` URL.
@@ -535,10 +538,7 @@ mod tests {
             r"\\server\share\x.nc"
         );
         // Plain paths are untouched.
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"C:\data\x.nc"),
-            r"C:\data\x.nc"
-        );
+        assert_eq!(strip_windows_verbatim_prefix(r"C:\data\x.nc"), r"C:\data\x.nc");
         assert_eq!(strip_windows_verbatim_prefix("rel/x.nc"), "rel/x.nc");
     }
 
@@ -565,35 +565,18 @@ mod tests {
             "a file:// URL must resolve identically to the bare path"
         );
         // Not degenerate: the location survived rather than collapsing to the root.
-        assert!(
-            from_url.as_str().len() > "file:///".len(),
-            "url={}",
-            from_url.as_str()
-        );
+        assert!(from_url.as_str().len() > "file:///".len(), "url={}", from_url.as_str());
         // Trailing slash preserved, so the directory is listed, not opened.
-        assert!(
-            from_url.as_str().ends_with('/'),
-            "url={}",
-            from_url.as_str()
-        );
+        assert!(from_url.as_str().ends_with('/'), "url={}", from_url.as_str());
     }
 
     #[test]
     fn strip_file_scheme_handles_each_authority_form() {
         // Rooted POSIX path.
-        assert_eq!(
-            strip_file_scheme("file:///data/x.nc").as_deref(),
-            Some("/data/x.nc")
-        );
+        assert_eq!(strip_file_scheme("file:///data/x.nc").as_deref(), Some("/data/x.nc"));
         // Drive letter, with and without the extra slash.
-        assert_eq!(
-            strip_file_scheme("file:///C:/data/x.nc").as_deref(),
-            Some("C:/data/x.nc")
-        );
-        assert_eq!(
-            strip_file_scheme("file://C:/data/x.nc").as_deref(),
-            Some("C:/data/x.nc")
-        );
+        assert_eq!(strip_file_scheme("file:///C:/data/x.nc").as_deref(), Some("C:/data/x.nc"));
+        assert_eq!(strip_file_scheme("file://C:/data/x.nc").as_deref(), Some("C:/data/x.nc"));
         // Schemes are case-insensitive.
         assert_eq!(strip_file_scheme("FILE:///data").as_deref(), Some("/data"));
         // A non-drive authority stays a UNC path.
@@ -630,36 +613,16 @@ mod tests {
         // Backslash drive path with a space in a directory name.
         let url =
             parse_listing_table_url(None, r"D:\rws-inlaad\RWS DataV2\test.nc", &registry).unwrap();
-        assert!(
-            url.as_str().starts_with("file:///D:/"),
-            "url={}",
-            url.as_str()
-        );
+        assert!(url.as_str().starts_with("file:///D:/"), "url={}", url.as_str());
         // The space is percent-encoded in the URL.
-        assert!(
-            url.as_str().contains("RWS%20DataV2"),
-            "url={}",
-            url.as_str()
-        );
-        assert!(
-            url.get_glob().is_none(),
-            "unexpected glob: {:?}",
-            url.get_glob()
-        );
+        assert!(url.as_str().contains("RWS%20DataV2"), "url={}", url.as_str());
+        assert!(url.get_glob().is_none(), "unexpected glob: {:?}", url.get_glob());
 
         // Forward-slash drive path with a doubled separator (`C://…`) must be
         // treated as a local file, not a `c://` object store.
         let url = parse_listing_table_url(None, "C://some_user/file.nc", &registry).unwrap();
-        assert!(
-            url.as_str().starts_with("file:///C:/"),
-            "url={}",
-            url.as_str()
-        );
-        assert!(
-            url.as_str().contains("some_user/file.nc"),
-            "url={}",
-            url.as_str()
-        );
+        assert!(url.as_str().starts_with("file:///C:/"), "url={}", url.as_str());
+        assert!(url.as_str().contains("some_user/file.nc"), "url={}", url.as_str());
     }
 
     #[cfg(windows)]
@@ -668,7 +631,8 @@ mod tests {
         // A `\\?\C:\...\*.nc` path must resolve to a `file://` URL whose glob is
         // exactly `*.nc` — the `?` in the verbatim prefix must not leak in.
         let registry = DefaultObjectStoreRegistry::new();
-        let url = parse_listing_table_url(None, r"\\?\C:\data\dir\*.nc", &registry).unwrap();
+        let url =
+            parse_listing_table_url(None, r"\\?\C:\data\dir\*.nc", &registry).unwrap();
         assert!(url.as_str().starts_with("file:///"), "url={}", url.as_str());
         assert!(url.as_str().contains("C:/data/dir"), "url={}", url.as_str());
         assert_eq!(
