@@ -203,7 +203,7 @@ impl FileFormat for TiffFormat {
 
     async fn create_physical_plan(
         &self,
-        _state: &dyn Session,
+        state: &dyn Session,
         conf: FileScanConfig,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let partition_columns: Vec<&str> = conf
@@ -221,7 +221,8 @@ impl FileFormat for TiffFormat {
         let projection = conf.file_source().projection().cloned();
         let source = self
             .source(encoded_table_schema(conf.file_schema()))
-            .with_projection(projection);
+            .with_projection(projection)
+            .with_type_widening(Arc::clone(&session_widening(state).strategy));
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
             .build();

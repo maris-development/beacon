@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use arrow::datatypes::Schema;
+use beacon_datafusion_ext::expr_adapter::scan_adapter_factory;
+use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use beacon_nd_encoding::encoding::encoded_schema;
 use datafusion::common::not_impl_err;
 use datafusion::config::ConfigOptions;
@@ -13,6 +15,7 @@ use datafusion::error::Result;
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr::projection::ProjectionExprs;
 use datafusion::physical_expr::{LexOrdering, PhysicalExpr, conjunction};
+use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use datafusion::physical_plan::filter_pushdown::{FilterPushdownPropagation, PushedDown};
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion_datasource::morsel::Morselizer;
@@ -54,6 +57,9 @@ pub struct NdSource {
     predicate: Option<Arc<dyn PhysicalExpr>>,
     /// The projection the scan pushed down, on top of the table schema.
     projection: Option<ProjectionExprs>,
+    /// The merge rule that decides each cast when the scan config holds no adapter.
+    /// The format sets it from the session when it plans.
+    type_widening: Arc<dyn ArrowTypeWideningStrategy>,
 }
 
 impl NdSource {
@@ -74,6 +80,7 @@ impl NdSource {
             batch_size: usize::MAX,
             predicate: None,
             projection: None,
+            type_widening: Arc::new(DefaultArrowTypeWidening::new()),
         }
     }
 
@@ -81,6 +88,20 @@ impl NdSource {
     pub fn with_projection(mut self, projection: Option<ProjectionExprs>) -> Self {
         self.projection = projection;
         self
+    }
+
+    /// The same source, with the merge rule of the session.
+    pub fn with_type_widening(mut self, strategy: Arc<dyn ArrowTypeWideningStrategy>) -> Self {
+        self.type_widening = strategy;
+        self
+    }
+
+    /// The expression adapter of a scan with `config`.
+    ///
+    /// The external table puts the factory of the table rule in the config. A config
+    /// without a factory takes the factory of the session rule.
+    fn adapter_factory(&self, config: &FileScanConfig) -> Arc<dyn PhysicalExprAdapterFactory> {
+        scan_adapter_factory(config, self.type_widening.as_ref())
     }
 }
 
@@ -121,6 +142,7 @@ impl FileSource for NdSource {
             store: object_store,
             filter_schema: logical_projection(&output_schema)?,
             read: ReadPlan::new(&output_schema, table_columns),
+            adapter_factory: self.adapter_factory(base_config),
             output_schema,
             batch_size: self.batch_size,
             predicate: self.predicate.clone(),
@@ -253,6 +275,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, FieldRef, Schema};
+    use beacon_datafusion_ext::type_widening::NumpyArrowTypeWidening;
     use beacon_nd_encoding::encoding::{encoded_schema, is_nd_encoded, nd_value_type};
     use datafusion::config::ConfigOptions;
     use datafusion::datasource::listing::PartitionedFile;
@@ -264,6 +287,7 @@ mod tests {
     use datafusion::physical_expr::expressions::{binary, col, lit};
     use datafusion::physical_expr::projection::{ProjectionExpr, ProjectionExprs};
     use datafusion::physical_expr::{LexOrdering, PhysicalSortExpr};
+    use datafusion::physical_expr_adapter::DefaultPhysicalExprAdapterFactory;
     use datafusion::physical_plan::filter_pushdown::PushedDown;
     use object_store::memory::InMemory;
 
@@ -328,6 +352,25 @@ mod tests {
             .collect();
         FileScanConfigBuilder::new(ObjectStoreUrl::local_filesystem(), Arc::new(source.clone()))
             .with_file_groups(groups)
+    }
+
+    /// The factory of the config wins. A config without one takes the session rule.
+    #[test]
+    fn the_config_factory_wins_over_the_session_rule() {
+        let source = source("V0").with_type_widening(Arc::new(NumpyArrowTypeWidening::default()));
+
+        let plain = config_of(&source, 1).build();
+        let chosen = format!("{:?}", source.adapter_factory(&plain));
+        assert!(chosen.contains("NumpyArrowTypeWidening"), "{chosen}");
+
+        let set = config_of(&source, 1)
+            .with_expr_adapter(Some(Arc::new(DefaultPhysicalExprAdapterFactory)))
+            .build();
+        let chosen = format!("{:?}", source.adapter_factory(&set));
+        assert!(
+            chosen.contains("DefaultPhysicalExprAdapterFactory"),
+            "{chosen}"
+        );
     }
 
     /// A scan gets one group per partition. A lone file is cut into slices, and
