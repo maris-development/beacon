@@ -33,6 +33,22 @@ impl DefaultStore {
     }
 }
 
+/// Gives a local path as a path in the `file://` store.
+///
+/// A relative path is absolute against the current directory. The result has `/` only and no
+/// leading `/`; on Windows it keeps the drive (`C:/data`), as in `file:///C:/data`.
+fn local_store_path(location: &str) -> datafusion::error::Result<String> {
+    let location = crate::listing_url_resolver::strip_windows_verbatim_prefix(location);
+    let absolute = std::path::absolute(location.as_ref()).map_err(|e| {
+        DataFusionError::Execution(format!("failed to absolutize path {location}: {e}"))
+    })?;
+    Ok(absolute
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_string())
+}
+
 pub fn try_listing_factory_from_session(session: &dyn Session) -> Option<Arc<ListingFactory>> {
     session.config().get_extension::<ListingFactory>().clone()
 }
@@ -156,12 +172,14 @@ impl ListingFactory {
     ) -> datafusion::error::Result<(ObjectStoreUrl, String, Arc<dyn object_store::ObjectStore>)>
     {
         let resolved = beacon_object_store::resolve_location(self.default_store_url(), location)?;
-        let store_url = match resolved.store_url {
-            Some(url) => url,
-            None => ObjectStoreUrl::parse("file://")?,
+        let (store_url, path) = match resolved.store_url {
+            Some(url) => (url, resolved.path.trim_start_matches('/').to_string()),
+            None => (
+                ObjectStoreUrl::parse("file://")?,
+                local_store_path(&resolved.path)?,
+            ),
         };
         let store = session.runtime_env().object_store(&store_url)?;
-        let path = resolved.path.trim_start_matches('/').to_string();
         Ok((store_url, path, store))
     }
 
@@ -472,11 +490,20 @@ mod tests {
             resolved(&factory, &state, "s3://bucket/prefix/a.parquet"),
             store_path("s3://bucket", "prefix/a.parquet")
         );
-        // A path with no scheme is in the local filesystem store.
-        assert_eq!(
-            resolved(&factory, &state, "/abs/argo/a.nc"),
-            store_path("file://", "abs/argo/a.nc")
-        );
+        // A path with no scheme is an absolute path in the local filesystem store.
+        for location in ["/abs/argo/a.nc", "argo/tbl"] {
+            let absolute = std::path::absolute(location).unwrap();
+            let file_url = Url::from_file_path(&absolute).unwrap();
+            let expected = file_url.path().trim_start_matches('/').to_string();
+            assert_eq!(
+                resolved(&factory, &state, location),
+                store_path("file://", &expected),
+                "location={location}"
+            );
+        }
+        let (_, relative) = resolved(&factory, &state, "argo/tbl");
+        assert_ne!(relative, "argo/tbl");
+        assert!(relative.ends_with("argo/tbl"), "{relative}");
     }
 
     #[test]
