@@ -15,6 +15,6 @@ pub mod location;
 pub mod registry;
 pub mod secrets;
 
-pub use location::{Location, resolve_location};
+pub use location::{Location, resolve_location, scheme_of};
 pub use registry::LazyObjectStoreRegistry;
 pub use secrets::{Secret, SecretStore, SecretType};

@@ -1,21 +1,22 @@
 ---
-description: A Beacon server reads its datasets from one store, a local directory or one S3-compatible bucket. Queries use the same relative paths either way.
+description: A Beacon server reads its datasets from one store, a local directory or one S3-compatible bucket. A path with no scheme names that store. A super-user can name other buckets with a URL scheme.
 ---
 
 # Object Storage (S3)
 
-A Beacon server reads its datasets from **exactly one store**. That store is either:
+A Beacon server reads its datasets from **one datasets store**. That store is either:
 
 - a **local directory**, or
 - a **single S3-compatible bucket**.
 
-You choose which at startup. A server does not mix the two, does not switch per query, and does not
-reach a second bucket.
+You choose which at startup. A path with no scheme always names the datasets store. A super-user can
+also name another bucket with a URL scheme, such as `s3://other-bucket/obs/`. See
+[Paths and schemes](#paths-and-schemes).
 
 ## Queries do not name the store
 
-This is the part that matters when you write SQL. **Every path in a query is relative to the
-datasets root.** The same query text works on a local server and on a bucket-backed one:
+This is the part that matters when you write SQL. **A path with no scheme is relative to the
+datasets store.** The same query text works on a local server and on a bucket-backed one:
 
 ```sql
 SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
@@ -23,14 +24,6 @@ SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
 
 On a local server, `obs/` is a directory. On a bucket, `obs/` is a key prefix. The query text does
 not change. The client does not know which one it reads.
-
-::: warning Do not put a scheme in the path
-`read_parquet('s3://my-bucket/obs/*.parquet')` does **not** reach `my-bucket`. On a server the
-scheme is ignored and the whole string is joined onto the datasets root, which gives a path that
-matches nothing.
-
-Write relative paths. Always.
-:::
 
 The same holds for [external tables](/docs/2.1.0-rc3/data-sources/external-tables):
 
@@ -44,6 +37,57 @@ This design is deliberate. An operator decides where the bytes live. That decisi
 the configuration. Every client then gets the same names and the same paths. A query on a test
 server runs without change on the production server. You can move an archive from disk to a bucket.
 No saved query breaks.
+
+## Paths and schemes
+
+Beacon uses one rule for each table `LOCATION` and for each path in a `read_*` function:
+
+| Path | Store |
+| --- | --- |
+| `obs/a.parquet` | The datasets store |
+| `/obs/a.parquet` | The datasets store. Beacon removes the leading `/`. |
+| `s3://other-bucket/obs/` | The bucket `other-bucket` |
+| `gs://bucket/obs/`, `az://container/obs/` | That Google Cloud Storage bucket or Azure container |
+| `https://host/obs/a.parquet` | That web server |
+| `file:///obs/a.parquet` | The local datasets directory. See [Local paths](#local-paths). |
+
+An absolute path is a path in the datasets store. `/beacon/data/datasets/obs/a` names
+`beacon/data/datasets/obs/a` in the datasets store, not `obs/a`. Write `obs/a`.
+
+Beacon does not read plain `http://` URLs. Use `https://`.
+
+A Delta or Iceberg table is an exception. With a datasets store, Beacon removes the scheme of its
+`LOCATION` and reads the rest in the datasets store.
+
+An Icechunk table is also an exception. It opens `s3://`, `gs://` and `az://` with the credentials
+of the environment, not with a storage secret. With a datasets store, it refuses `https://` and
+`file://`. See [Icechunk](/docs/2.1.0-rc3/formats/icechunk#storage).
+
+Who can use a scheme:
+
+| | Table (`CREATE EXTERNAL TABLE … LOCATION`) | `read_*` functions |
+| --- | --- | --- |
+| Path with no scheme | The datasets store | The datasets store. Path grants apply when enforcement is on. |
+| Path with another scheme | Allowed | Super-user only, also when enforcement is off |
+| Who creates it | A super-user | |
+| Who reads it | A caller with the table grant, or each caller when enforcement is off | |
+
+A table is a decision that a super-user makes one time. A `read_*` call lets the caller choose the
+target at query time. Only a super-user can point the credentials and the network of the server at
+a new target. For other callers, a `read_*` path with a scheme fails with this error:
+
+```text
+permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store
+```
+
+This rule applies to each source that reads files by path:
+
+- the `read_*` and `read_*_schema` functions, and `list_datasets()`
+- `read_delta`, `read_iceberg` and `read_icechunk`
+- the `read_<format>` function of a plugin
+- the `from` of a [JSON query](/docs/2.1.0-rc3/api/querying/json)
+
+The embedded database has no users, so it allows each scheme.
 
 ## Point a server at a bucket
 
@@ -77,16 +121,61 @@ query to fail.
 See [Configuration](/docs/2.1.0-rc3/server/configuration#s3-object-storage) for every option. It
 also covers virtual-hosted addressing and plain HTTP endpoints for a local MinIO.
 
-::: info There is no SQL statement for storage credentials
-Credentials belong to the store. You choose the store at startup. The credentials therefore come
-from the environment. [`CREATE SECRET`](/docs/2.1.0-rc3/sql/secrets) covers one case only. It holds
-the credentials for **another Beacon server**, which you reach with
-[`ATTACH`](/docs/2.1.0-rc3/data-sources/attach).
-:::
+## Read another bucket
+
+A super-user can create a table over a bucket that is not the datasets store. Give the credentials
+of that bucket with a [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets). Only a
+super-user can run `CREATE SECRET` and `CREATE PERSISTENT SECRET`.
+
+```sql
+CREATE PERSISTENT SECRET other (
+    TYPE S3,
+    KEY_ID 'your-access-key',
+    SECRET 'your-secret-key',
+    REGION 'eu-central-1',
+    SCOPE 's3://other-bucket'
+);
+
+CREATE EXTERNAL TABLE other_obs
+STORED AS PARQUET
+LOCATION 's3://other-bucket/obs/';
+```
+
+A caller with a grant on `other_obs` reads the table. The caller needs no grant on the bucket.
+
+- A bucket without a secret uses the `AWS_*` environment of the server.
+- Beacon does not find the region of a bucket. Give `REGION` in the secret of a bucket in another
+  region.
+- Beacon forgets a plain secret when the server stops. A table over another bucket then fails
+  after a restart. Use `CREATE PERSISTENT SECRET`, or give the credentials in the environment.
+- A secret applies to the stores that Beacon builds after it. A store that exists keeps its old
+  credentials after `DROP SECRET` or a new secret with the same name. A restart applies the change
+  to all stores.
+- An Icechunk table uses the environment, not a storage secret.
+
+## Local paths
+
+On a server, `file://` names the **local datasets directory**, `BEACON_DATA_DIR/datasets`. A
+`file://` path never leaves that directory.
+
+- With a local datasets store, `file:///obs/a.nc` and `obs/a.nc` name the same file.
+- With an S3 datasets store, they name **different places**. `obs/a.nc` is in the bucket.
+  `file:///obs/a.nc` is in the local datasets directory. Use this for a volume that you mount into
+  the container next to the bucket.
+- A `file://` URL with a host, such as `file://localhost/obs`, fails.
+- [Icechunk](/docs/2.1.0-rc3/formats/icechunk#storage) refuses `file://` when Beacon has a datasets
+  store.
+
+The embedded database with an S3 datasets store has no local datasets directory. There, a
+`file://` path fails with this error:
+
+```text
+local paths are not available: this runtime has no local datasets directory; use a path with no scheme
+```
 
 ## Data that a server does not own
 
-A server has one store. To read data elsewhere, query the **server** that owns it:
+To read data that another Beacon server owns, query that **server**:
 
 ```sql
 ATTACH 'beacon://wod.example.org:50051' AS wod;

@@ -7,20 +7,18 @@ use datafusion::{
 };
 use url::Url;
 
-use crate::object_store_registry::{build_object_store, store_key_url};
+use crate::object_store_registry::store_key_url;
 
 /// Resolve a user-supplied glob/path into a DataFusion [`ListingTableUrl`],
 /// registering the backing object store on demand when the path carries its own scheme.
 ///
-/// Resolution rules (the `default_store_url` and an in-path scheme are mutually
-/// exclusive):
-/// - `Some(default)` + a schemed path (`s3://…`) → **error**: the default is
-///   prepended, so a schemed path would be nonsensical.
-/// - `Some(default)` + a relative path → prepend the default store URL (the
-///   historical behavior). The default store must already be registered.
-/// - `None` + a schemed path → use the scheme verbatim; if it is a remote
-///   backend (`s3`/`gs`/`az`/`http`…) and not yet registered, build the store
-///   from the environment and register it on `registry`.
+/// Resolution rules:
+/// - `Some(default)` + a relative, absolute or `datasets://` path → prepend the
+///   default store URL to the path without its root. The default store must
+///   already be registered.
+/// - A schemed path (`s3://…`, also `file://` next to a default store) → use
+///   the scheme verbatim. `registry` must supply its store; a lazy registry
+///   builds it on demand.
 /// - `None` + a relative/absolute path → treat it as a **local** filesystem
 ///   path (`file://` + the absolute path), ensuring the local store is
 ///   registered.
@@ -47,9 +45,8 @@ pub fn parse_listing_table_url(
     // - The local branch preserves directory semantics (trailing slash), which
     //   the verbatim-scheme path did not.
     //
-    // With a default store the rewrite is skipped, so the mutual-exclusion check
-    // below still rejects a schemed path instead of silently treating it as
-    // relative to the default store.
+    // With a default store the rewrite is skipped, so `file://` keeps its scheme
+    // and goes to the registry instead of the default store.
     let normalized = match default_store_url
         .is_none()
         .then(|| strip_file_scheme(normalized.as_ref()))
@@ -61,24 +58,23 @@ pub fn parse_listing_table_url(
         None => normalized,
     };
     let glob_path = normalized.as_ref();
+    // The location rule decides the store once: the rest of a default-store path is never a scheme.
+    let location = beacon_object_store::resolve_location(default_store_url.as_ref(), glob_path)?;
+    let (in_default, own_store) = match (location.store_url, default_store_url.as_ref()) {
+        (Some(store), Some(default)) if &store == default => (Some(location.path), false),
+        (store, _) => (None, store.is_some()),
+    };
+    let glob_path = in_default.as_deref().unwrap_or(glob_path);
 
-    // Split the path into (base, optional glob) and detect a leading scheme
-    // (e.g. `s3://`) on the raw input.
+    // Split the path into (base, optional glob).
     let (base_path, glob_pattern) = split_path_and_glob(glob_path);
-    let scheme = scheme_of(glob_path);
 
     // Build the complete base URL string (no glob yet), per the branch.
-    let mut full_path: String = match (default_store_url.as_ref(), scheme) {
-        // Mutually exclusive: a default store URL AND a schemed path.
-        (Some(_), Some(scheme)) => {
-            return Err(exec_datafusion_err!(
-                "a default object store URL was provided but the path already \
-                 contains a `{scheme}://` scheme; these are mutually exclusive"
-            ));
-        }
+    let mut full_path: String = match (default_store_url.as_ref(), in_default.is_some(), own_store)
+    {
         // Default store URL + relative path → prepend the default (historical
         // behavior). Verify the default store is registered first.
-        (Some(default), None) => {
+        (Some(default), true, _) => {
             let default_url = Url::parse(default.as_str()).map_err(|e| {
                 exec_datafusion_err!("invalid default store URL {}: {e}", default.as_str())
             })?;
@@ -100,9 +96,8 @@ pub fn parse_listing_table_url(
             }
             prefix
         }
-        // No default + schemed path → the path carries its own store. Lazily
-        // build + register the backing store, then use the path verbatim.
-        (None, Some(_)) => {
+        // A schemed path carries its own store. The registry must supply it.
+        (_, _, true) => {
             let base_str = base_path.as_os_str().to_string_lossy().replace('\\', "/");
             let base_url = Url::parse(&base_str)
                 .map_err(|e| exec_datafusion_err!("failed to parse URL {base_str}: {e}"))?;
@@ -110,7 +105,7 @@ pub fn parse_listing_table_url(
             base_str
         }
         // No default + no scheme → a local filesystem path.
-        (None, None) => {
+        (_, _, false) => {
             let abs = std::path::absolute(base_path.as_path()).map_err(|e| {
                 exec_datafusion_err!("failed to absolutize path {}: {e}", base_path.display())
             })?;
@@ -160,46 +155,18 @@ pub fn parse_listing_table_url(
     Ok(table_url)
 }
 
-/// Ensure a store for `url`'s scheme+authority is registered, lazily building
-/// it (via the shared [`build_object_store`]) on a miss. If `registry` is itself
-/// a [`crate::object_store_registry::LazyObjectStoreRegistry`], the `get_store`
-/// call already materializes the store, so this is a cheap no-op.
+/// Ensure `registry` has a store for `url`'s scheme+authority. A
+/// [`crate::object_store_registry::LazyObjectStoreRegistry`] builds and keeps
+/// the store itself; a registry without the store fails.
 fn ensure_store_registered(
     registry: &dyn ObjectStoreRegistry,
     url: &Url,
 ) -> datafusion::error::Result<()> {
-    let key = store_key_url(url);
-    if registry.get_store(&key).is_err() {
-        let store = build_object_store(&key, None)?;
-        registry.register_store(&key, store);
-        tracing::debug!(store = %key, "lazily registered object store");
-    }
-    Ok(())
+    // The registry owns the build, so a failed build registers no store.
+    registry.get_store(&store_key_url(url)).map(|_| ())
 }
 
-/// Detect a leading URL scheme (`scheme://…`) on a raw path, returning the
-/// scheme without the `://`. Returns `None` for relative paths, bare filenames,
-/// and Windows drive paths (which contain no `://`).
-///
-/// scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
-pub(crate) fn scheme_of(path: &str) -> Option<&str> {
-    if !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    let idx = path.find("://")?;
-    let scheme = &path[..idx];
-    // A single ASCII letter before `://` is a Windows drive letter (`C:`), not a
-    // URL scheme — real schemes are at least two characters. This keeps
-    // `C://users/x.nc` (a local path with a doubled separator) local rather than
-    // misreading it as a `c://` object store.
-    if scheme.len() < 2 {
-        return None;
-    }
-    scheme
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
-        .then_some(scheme)
-}
+pub(crate) use beacon_object_store::scheme_of;
 
 /// Reduce a `file://` URL to the local path it names, or `None` when `path` is
 /// not a `file://` URL.
@@ -233,7 +200,7 @@ fn strip_file_scheme(path: &str) -> Option<String> {
 /// stores expect the plain path. Returns the input untouched on other platforms
 /// and for paths without the prefix.
 #[cfg(windows)]
-fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         // `\\?\UNC\server\share` → `\\server\share`; `\\?\C:\x` → `C:\x`.
@@ -246,7 +213,7 @@ fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
 }
 
 #[cfg(not(windows))]
-fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_windows_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Borrowed(path)
 }
 
@@ -411,12 +378,74 @@ mod tests {
     }
 
     #[test]
-    fn test_default_store_with_scheme_in_path_errors() {
+    fn a_scheme_next_to_a_default_store_uses_its_own_store() {
+        let registry = registry_with_datasets();
+        registry.register_store(
+            &Url::parse("s3://other").unwrap(),
+            Arc::new(InMemory::new()),
+        );
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        let url = parse_listing_table_url(Some(store_url), "s3://other/obs/*.parquet", &registry)
+            .unwrap();
+        assert_eq!(url.object_store().as_str(), "s3://other/");
+        assert_eq!(url.prefix().as_ref(), "obs");
+        assert_eq!(
+            url.get_glob().as_ref().map(glob::Pattern::as_str),
+            Some("*.parquet")
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_resolves_in_the_default_store() {
         let registry = registry_with_datasets();
         let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
-        // A schemed path combined with a default store URL is rejected.
-        let res = parse_listing_table_url(Some(store_url), "s3://bucket/x.parquet", &registry);
-        assert!(res.is_err(), "expected error for default + schemed path");
+        let url =
+            parse_listing_table_url(Some(store_url.clone()), "/obs/*.parquet", &registry).unwrap();
+        assert_eq!(url.object_store().as_str(), "datasets:///");
+        assert_eq!(url.prefix().as_ref(), "obs");
+        assert_eq!(
+            url.get_glob().as_ref().map(glob::Pattern::as_str),
+            Some("*.parquet")
+        );
+        for location in ["/obs/a", r"\obs\a", "C:/obs/a", r"C:\obs\a"] {
+            let url =
+                parse_listing_table_url(Some(store_url.clone()), location, &registry).unwrap();
+            assert_eq!(url.as_str(), "datasets:///obs/a", "{location}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_after_a_root_or_datasets_prefix_stays_in_the_default_store() {
+        let registry = registry_with_datasets();
+        registry.register_store(
+            &Url::parse("s3://probe").unwrap(),
+            Arc::new(InMemory::new()),
+        );
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        for location in [
+            "/s3://probe/a.parquet",
+            "C:/s3://probe/a.parquet",
+            "datasets://s3://probe/a.parquet",
+            "datasets:///s3://probe/a.parquet",
+        ] {
+            // `s3:` is a path segment; the `//` after it is an empty segment that the store refuses.
+            match parse_listing_table_url(Some(store_url.clone()), location, &registry) {
+                Ok(url) => assert_eq!(url.object_store().as_str(), "datasets:///", "{location}"),
+                Err(e) => assert!(
+                    e.to_string().contains("empty path segment"),
+                    "{location}: {e}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn datasets_scheme_resolves_in_the_default_store() {
+        let registry = registry_with_datasets();
+        let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+        let url = parse_listing_table_url(Some(store_url), "datasets://obs/", &registry).unwrap();
+        assert_eq!(url.object_store().as_str(), "datasets:///");
+        assert_eq!(url.prefix().as_ref(), "obs");
     }
 
     #[test]
@@ -440,14 +469,21 @@ mod tests {
     }
 
     #[test]
-    fn test_schemed_s3_path_registers_store() {
+    fn test_schemed_s3_path_needs_a_store_in_a_plain_registry() {
         let registry = DefaultObjectStoreRegistry::new();
-        // Store not present beforehand.
+        assert!(parse_listing_table_url(None, "s3://bucket/a/*.parquet", &registry).is_err());
         assert!(
             registry
                 .get_store(&Url::parse("s3://bucket").unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_schemed_s3_path_builds_store_in_lazy_registry() {
+        let registry = crate::object_store_registry::LazyObjectStoreRegistry::new(Arc::new(
+            crate::secrets::SecretStore::new(),
+        ));
 
         let url = parse_listing_table_url(None, "s3://bucket/a/*.parquet", &registry).unwrap();
         assert!(
@@ -460,7 +496,7 @@ mod tests {
             Some("*.parquet")
         );
 
-        // The s3://bucket store was lazily registered as a side effect.
+        // The lazy registry now holds the s3://bucket store.
         assert!(
             registry
                 .get_store(&Url::parse("s3://bucket/a/x.parquet").unwrap())
@@ -554,19 +590,19 @@ mod tests {
         assert_eq!(strip_file_scheme("file"), None);
     }
 
-    /// With a default store configured, a `file://` path stays schemed so the
-    /// mutual-exclusion check rejects it — rather than being silently rewritten
-    /// into a path relative to the default store.
+    /// With a default store, `file://` is not made relative to the default store.
     #[test]
-    fn file_url_with_a_default_store_is_still_rejected() {
+    fn file_url_with_a_default_store_uses_the_registry() {
         let registry = registry_with_datasets();
-        let err = parse_listing_table_url(
+        registry.register_store(&Url::parse("file://").unwrap(), Arc::new(InMemory::new()));
+        let url = parse_listing_table_url(
             Some(ObjectStoreUrl::parse("datasets://").unwrap()),
             "file:///data/x.nc",
             &registry,
         )
-        .expect_err("a schemed path plus a default store must not resolve");
-        assert!(err.to_string().contains("mutually exclusive"), "got: {err}");
+        .unwrap();
+        assert_eq!(url.object_store().as_str(), "file:///");
+        assert_eq!(url.prefix().as_ref(), "data/x.nc");
     }
 
     #[cfg(windows)]

@@ -168,6 +168,8 @@ COPY (SELECT * FROM obs) TO 'out/obs.ex' STORED AS example
 - Beacon applies each filter again after the plugin reads a file.
 - `COPY ... TO` works only when the format has a writer. Beacon refuses it for a format without
   a writer.
+- With a local datasets store, an absolute path in `COPY ... TO`, such as `/out/obs.ex`, writes in
+  the local datasets directory.
 - After `UNINSTALL`, a table on the format fails with the error `file format ... is not installed`.
   Install the plugin again to read the table.
 
@@ -190,7 +192,7 @@ INSERT INTO readings VALUES (1.5);
 - Beacon stores `LOCATION` and `OPTIONS` as plain text in the table definition. Do not put a secret
   there.
 - A plugin can read the datasets store. Such a plugin accepts a relative `LOCATION`, such as
-  `'obs/part_*.lance'`, and `'datasets://obs/part_*.lance'`. The documentation of the plugin tells
+  `'obs/part_*.lance'`. The documentation of the plugin tells
   you which locations it accepts.
 
 ## Rules and limits

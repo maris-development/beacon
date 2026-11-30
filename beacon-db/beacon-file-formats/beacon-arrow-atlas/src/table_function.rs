@@ -102,7 +102,7 @@ impl TableFunctionImpl for ReadAtlasFunc {
             })?;
         let mut listing_urls = Vec::with_capacity(glob_paths.len());
         for path in &glob_paths {
-            listing_urls.push(listing_factory.parse_listing_table_url(&state, path)?);
+            listing_urls.push(listing_factory.parse_read_url(&state, path)?);
         }
 
         // Builds the format from the session's factory, so settings and cache are shared.

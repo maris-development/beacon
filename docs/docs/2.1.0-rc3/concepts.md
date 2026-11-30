@@ -56,11 +56,12 @@ the file and the owned state goes with it. See
 ## Secrets
 
 Beacon holds the credentials for another Beacon server as a named **secret**. Use `CREATE SECRET`,
-then name it in [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach). Beacon encrypts a persistent secret
-into the `beacon.db` file. See [Secrets](/docs/2.1.0-rc3/sql/secrets).
+then name it in [`ATTACH`](/docs/2.1.0-rc3/data-sources/attach). A storage secret holds the
+credentials of a bucket that a path names with a scheme, such as `s3://other-bucket/`. Beacon
+encrypts a persistent secret into the `beacon.db` file. See [Secrets](/docs/2.1.0-rc3/sql/secrets).
 
-Storage credentials are not secrets. A server reads one store, local or one bucket, chosen at
-startup from [configuration](/docs/2.1.0-rc3/server/configuration).
+The datasets store takes no secret. A server reads it from one place, local or one bucket, chosen
+at startup from [configuration](/docs/2.1.0-rc3/server/configuration).
 
 ## SQL and JSON
 

@@ -49,9 +49,38 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `type_widening_on_conflict` set the schema merge rule of one table. `parallel_schema_inference`
   infers the file schemas on parallel tasks. A scan error names the table, the file type and the
   file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc3/sql/create-external-table.md).
+- **Tables over other buckets.** A `LOCATION` with a scheme, such as `s3://other-bucket/obs/`,
+  `gs://`, `az://` or `https://`, reads that store, for each table type except Delta and Iceberg,
+  and for plugins. An Icechunk table takes its credentials from the environment, not from a storage
+  secret. Icechunk refuses `https://` when Beacon has a datasets store. A path with no scheme and
+  an absolute path name the datasets store. On a server,
+  `file://` names the local datasets directory, also when the datasets store is S3. See
+  [Object Storage](docs/docs/2.1.0-rc3/data-sources/object-storage.md).
+- **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
+  one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
+  `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret applies to the stores that
+  Beacon builds after it. A store that exists keeps its old credentials after `DROP SECRET` or a
+  new secret with the same name. A restart applies the change to all stores. Beacon forgets a plain secret when
+  the server stops. A table over another bucket therefore needs `CREATE PERSISTENT SECRET` or the
+  environment. Only a super-user can run `CREATE SECRET`. See
+  [Secrets](docs/docs/2.1.0-rc3/sql/secrets.md).
 
 ### Changed
 
+- **Only a super-user can read by URL scheme.** For other callers, these sources refuse a path
+  with a URL scheme, also when `BEACON_AUTH_ENFORCE` is off:
+  - the `read_*` and `read_*_schema` functions, and `list_datasets()`
+  - `read_delta`, `read_iceberg` and `read_icechunk`
+  - the `read_<format>` function of a plugin
+  - the `from` of a JSON query
+
+  A read of a table needs only the table grant, wherever its files are.
+- **An absolute path names the datasets store.** With a datasets store, `/obs/a.parquet` is
+  `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
+  `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets store.
+- **An absolute path in `COPY TO` writes in the local datasets directory.** With a local datasets
+  store, `COPY ... TO '/x/out.parquet'` writes in that directory, not elsewhere on the disk. A plugin that parses an absolute folder with `ListingTableUrl::parse` also
+  reads in that directory. A plugin uses `Host::listing_url` to resolve a folder.
 - **Managed tables docs.** The managed tables page has no Iceberg text. Lance is the only engine,
   and a managed table cannot live on S3. The upgrade guide describes how to move a 1.8.0 Iceberg
   managed table. ([#663](https://github.com/maris-development/beacon/issues/663))

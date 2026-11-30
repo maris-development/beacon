@@ -148,10 +148,12 @@ impl TableFunctionImpl for ReadIcechunkFunc {
         &self,
         args: datafusion::catalog::TableFunctionArgs,
     ) -> datafusion::error::Result<Arc<dyn TableProvider>> {
+        let session = args.session();
         let args = args.exprs();
         let Some(location) = args.first().and_then(string_literal) else {
             return plan_err!("read_icechunk requires a location string as the first argument");
         };
+        beacon_datafusion_ext::read_access::check_session_read_location(session, &location)?;
 
         let session_ctx = self.session_ctx.upgrade().ok_or_else(|| {
             datafusion::common::plan_datafusion_err!("session context has been dropped")

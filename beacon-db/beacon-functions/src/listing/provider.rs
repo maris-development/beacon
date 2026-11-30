@@ -102,7 +102,7 @@ impl TableProvider for DatasetsTable {
             })?;
 
         // The listing holds no session, so each execute rebuilds the walk from it.
-        let listing = factory.listing(state, &self.pattern)?;
+        let listing = factory.read_listing(state, &self.pattern)?;
         let formats = self.file_formats.clone();
         let rows: RowStreamFactory =
             Arc::new(move || Ok(classify(formats.clone(), listing.stream())));

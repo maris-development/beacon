@@ -96,7 +96,7 @@ impl TableFunctionImpl for ReadZarrFunc {
         let mut listing_urls = vec![];
         for path in &glob_paths {
             tracing::debug!("read_zarr processing path: {}", path);
-            listing_urls.push(listing_factory.parse_listing_table_url(&state, path)?);
+            listing_urls.push(listing_factory.parse_read_url(&state, path)?);
         }
 
         // Optional third argument: skip a group that does not fit the list.

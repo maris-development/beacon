@@ -195,6 +195,10 @@ impl PlanValidator for Unprivileged {
     fn can_read_path(&self, _path: &str) -> bool {
         true
     }
+
+    fn allows_url_schemes(&self) -> bool {
+        false
+    }
 }
 
 /// [`Unprivileged`] as the shared trait object that the query methods take.

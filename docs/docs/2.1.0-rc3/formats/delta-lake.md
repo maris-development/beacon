@@ -84,6 +84,9 @@ Beacon resolves the path against its dataset storage root. In the default Docker
 is `/beacon/data/datasets`. On object storage the root is the S3 prefix. Beacon reads the schema
 from the transaction log. You declare no columns.
 
+With a datasets store, Beacon removes a scheme from `LOCATION` and reads the rest of the path in the
+datasets store. `s3://other/tbl` reads `other/tbl` in the datasets store.
+
 ### `OPTIONS`
 
 Pin the table to an older snapshot. Use **one** of these options:

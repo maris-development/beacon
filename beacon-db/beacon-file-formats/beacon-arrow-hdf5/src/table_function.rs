@@ -109,7 +109,7 @@ impl TableFunctionImpl for ReadHdf5Func {
 
         let listing_urls = glob_paths
             .iter()
-            .map(|path| listing_factory.parse_listing_table_url(&state, path))
+            .map(|path| listing_factory.parse_read_url(&state, path))
             .collect::<datafusion::error::Result<Vec<_>>>()?;
         if listing_urls.is_empty() {
             return plan_err!("read_hdf5: no valid glob paths provided");

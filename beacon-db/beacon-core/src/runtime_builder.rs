@@ -80,6 +80,11 @@ pub struct RuntimeBuilder {
     /// The location of the datasets store that plugin tables get. `None` derives it
     /// from the root of [`Self::default_store`].
     pub datasets_base_url: Option<Url>,
+    /// The directory `file://` reads when a datasets store exists. `None` takes the
+    /// root of a local [`Self::default_store`]; with no local root, `file://` fails.
+    pub local_files_root: Option<PathBuf>,
+    /// Object stores to register under their URLs, ahead of the lazy registry.
+    object_stores: Vec<(Url, Arc<dyn ObjectStore>)>,
 
     pub vm_memory_limit: Option<usize>,
     pub vm_cpu_limit: Option<usize>,
@@ -154,6 +159,22 @@ impl RuntimeBuilder {
     /// against.
     pub fn with_default_object_store(mut self, store: Arc<dyn ObjectStore>) -> Self {
         self.default_store_instance = Some(store);
+        self
+    }
+
+    /// Sets the directory that `file://` reads when a datasets store exists. The
+    /// directory must exist. Without it, `file://` reads the root of a local
+    /// datasets store, and fails next to any other datasets store.
+    pub fn with_local_files_root(mut self, root: PathBuf) -> Self {
+        self.local_files_root = Some(root);
+        self
+    }
+
+    /// Registers `store` under `url` (its scheme and authority), ahead of the lazy registry.
+    ///
+    /// An eager store wins over the store that the lazy registry builds for the same URL.
+    pub fn with_object_store(mut self, url: Url, store: Arc<dyn ObjectStore>) -> Self {
+        self.object_stores.push((url, store));
         self
     }
 
@@ -517,6 +538,9 @@ async fn init_session_ctx(
         builder.tmp_dir_path.clone().unwrap_or_else(temp_dir),
     )?);
     session_ctx.register_object_store(TMP_STORE_URL_OBJECT_URL.as_ref(), tmp_store);
+    for (url, store) in &builder.object_stores {
+        session_ctx.register_object_store(url, store.clone());
+    }
 
     Ok(session_ctx)
 }
@@ -540,6 +564,9 @@ async fn register_schema_provider(
         .ok_or(anyhow::anyhow!("Failed to get catalog 'beacon'"))?
         .register_schema("public", schema_provider.clone())?;
 
+    // A table load builds the store of its location, so the secrets load first.
+    load_persisted_secrets_into_store(session_ctx).await;
+
     // User functions can call plugin functions, so the plugins load first.
     let registry = session_ctx
         .state()
@@ -559,8 +586,6 @@ async fn register_schema_provider(
         &DEFAULT_DB_STORE_URL_OBJECT_URL,
     )
     .await?;
-
-    load_persisted_secrets_into_store(session_ctx).await;
 
     Ok(())
 }
@@ -967,7 +992,22 @@ fn runtime_env_builder(
     // An injected default store is *not* registered here: it is registered by
     // `register_object_stores` under the configured datasets URL, so queries, the
     // crawler and `init_tables` all address the same object.
-    let object_store_registry = LazyObjectStoreRegistry::new(secrets_store);
+    let mut object_store_registry = LazyObjectStoreRegistry::new(secrets_store);
+    if let Some(default) = &builder.default_store {
+        // Next to a datasets store, `file://` reaches only the local datasets directory.
+        let local_root = match (&builder.local_files_root, &default.root) {
+            (Some(root), _) => Some(root),
+            (None, RootStore::FileSystem(root)) => Some(root),
+            (None, RootStore::HttpsStore(_)) => None,
+        };
+        let local: Option<Arc<dyn ObjectStore>> = match local_root {
+            Some(root) => Some(Arc::new(
+                object_store::local::LocalFileSystem::new_with_prefix(root)?,
+            )),
+            None => None,
+        };
+        object_store_registry = object_store_registry.with_local_files(local);
+    }
 
     let runtime_env_builder = RuntimeEnvBuilder::new()
         .with_disk_manager_builder(DiskManagerBuilder::default())

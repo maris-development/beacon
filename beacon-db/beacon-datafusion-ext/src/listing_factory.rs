@@ -91,6 +91,30 @@ impl ListingFactory {
             session.runtime_env().object_store_registry.as_ref(),
         )
     }
+    /// Resolve the path argument of a `read_*` function.
+    ///
+    /// [`check_read_location`](crate::read_access::check_read_location) runs before any store lookup.
+    pub fn parse_read_url(
+        &self,
+        session: &dyn Session,
+        path: &str,
+    ) -> datafusion::error::Result<ListingTableUrl> {
+        crate::read_access::check_read_location(self.default_store_url(), path)?;
+        self.parse_listing_table_url(session, path)
+    }
+
+    /// Resolve the glob argument of a `read_*` function into its listing.
+    ///
+    /// [`check_read_location`](crate::read_access::check_read_location) runs before any store lookup.
+    pub fn read_listing(
+        &self,
+        session: &dyn Session,
+        pattern: &str,
+    ) -> datafusion::error::Result<ObjectListing> {
+        crate::read_access::check_read_location(self.default_store_url(), pattern)?;
+        self.listing(session, pattern)
+    }
+
     pub fn native_read_root(&self, url: &ListingTableUrl) -> datafusion::error::Result<RootStore> {
         if let Some(default) = &self.default_store {
             return Ok(default.root.clone());

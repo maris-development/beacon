@@ -135,6 +135,13 @@ A `location` with a scheme opens through that backend. Use `s3://bucket/repo`,
 `gs://bucket/repo` or `az://account/container/repo`. Beacon takes the credentials from the
 environment. It reads `AWS_*`, `GOOGLE_*` and `AZURE_*`.
 
+An Icechunk table does not use [storage secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets).
+
+`file://` fails when Beacon has a datasets store. Use a path with no scheme.
+
+`https://` and each other scheme fail when Beacon has a datasets store. Icechunk opens only local
+files, `s3://`, `gs://` and `az://`.
+
 A `location` without a scheme resolves against the datasets store:
 
 - A local datasets store reads from disk.
