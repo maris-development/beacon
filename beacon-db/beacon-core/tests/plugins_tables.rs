@@ -23,10 +23,10 @@ async fn runtime_with_plugin(tag: &str) -> TestRuntime {
     rt
 }
 
-/// A folder for the plugin's own files, outside the Beacon stores.
+/// A folder for the plugin's own files in the datasets store, as a location with no scheme.
 fn kv_folder(rt: &TestRuntime) -> String {
-    let folder = rt.tmp_dir().parent().unwrap().join("kv-data");
-    folder.to_string_lossy().replace('\\', "/")
+    std::fs::create_dir_all(rt.datasets_dir().join("kv-data")).unwrap();
+    "kv-data/".to_string()
 }
 
 async fn create_kv(rt: &TestRuntime, stored_as: &str) {

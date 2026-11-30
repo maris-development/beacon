@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use crate::api::DatasetInfo;
 use beacon_auth::AuthIdentity;
+use beacon_core::plan_validator::WithUrlSchemes;
 use serde_json::Value;
 
-use super::sql::{query_rows, quote_literal, rows_from_batches, str_field};
+use super::sql::{query_rows_with, quote_literal, rows_from_batches, str_field};
 use super::Server;
 
 /// The tables `identity` may see in beacon's own schema, sorted.
@@ -164,6 +165,10 @@ pub(crate) async fn table_arrow_schema(
 /// A caller sees only the files it may read. `list_datasets` refuses a pattern that reaches
 /// one file the caller may not read, so the engine lists, and the rows are filtered before the
 /// page is cut.
+///
+/// A caller who is not a super-user cannot list by URL scheme. A pattern outside the datasets
+/// store fails with [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED)
+/// before any store is contacted. The check does not depend on enforcement.
 pub(crate) async fn list_datasets(
     server: &Arc<Server>,
     pattern: Option<String>,
@@ -182,7 +187,12 @@ pub(crate) async fn list_datasets(
         listing_limit.map(|l| l.to_string()).unwrap_or_else(|| "NULL".to_string()),
     );
     let lister = if filtered { AuthIdentity::system() } else { identity.clone() };
-    let rows = query_rows(server, sql, lister).await?;
+    // The URL scheme permission stays the caller's, also when the system lists.
+    let validator = Arc::new(WithUrlSchemes {
+        inner: server.validator(lister),
+        allowed: identity.is_super_user,
+    });
+    let rows = query_rows_with(server, sql, validator).await?;
 
     let datasets = rows
         .iter()

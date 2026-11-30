@@ -378,12 +378,21 @@ async fn build_runtime(
     store: Arc<dyn ObjectStore>,
     query_runtime: Handle,
 ) -> anyhow::Result<Runtime> {
+    // `file://` reads this directory, also next to an S3 datasets store.
+    let local_files = &config.data.datasets;
+    std::fs::create_dir_all(local_files).with_context(|| {
+        format!(
+            "failed to create the local datasets directory {}",
+            local_files.display()
+        )
+    })?;
     let mut builder = RuntimeBuilder::new()
         .with_runtime_handle(query_runtime)
         // The store the server owns; the root is what native readers (netCDF-c)
         // translate object paths against.
         .with_default_store(store_url, root)
         .with_default_object_store(store)
+        .with_local_files_root(local_files.clone())
         .with_tmp_dir_path(config.data.tmp.clone())
         .with_batch_size(config.runtime.batch_size)
         // `BEACON_VM_MEMORY_SIZE` is megabytes (default 8192 = 8 GiB); the

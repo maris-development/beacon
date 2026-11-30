@@ -200,7 +200,7 @@ impl TableFunctionImpl for PluginReadFunc {
         let paths = parse_glob_paths_arg(args, &self.name)?;
         let urls = paths
             .iter()
-            .map(|path| listing.parse_listing_table_url(state, path))
+            .map(|path| listing.parse_read_url(state, path))
             .collect::<Result<Vec<_>>>()?;
         if urls.is_empty() {
             return plan_err!("{}: no valid glob paths provided", self.name);
