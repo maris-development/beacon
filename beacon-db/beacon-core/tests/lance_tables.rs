@@ -238,25 +238,3 @@ async fn lance_compact_table_merges_fragments_and_reclaims_versions() {
 
     run(&rt, &format!("DROP TABLE {table}")).await;
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn engine_option_is_refused_with_a_clear_error() {
-    let rt = common::runtime("lance-engine-option").await;
-    for sql in [
-        "CREATE TABLE engine_a (id BIGINT) ENGINE = iceberg",
-        "CREATE TABLE engine_b (id BIGINT) ENGINE = lance",
-        "CREATE TABLE engine_c (id BIGINT) WITH (engine = 'iceberg')",
-        "CREATE TABLE engine_d (id BIGINT) TBLPROPERTIES ('engine' = 'iceberg')",
-        "SET beacon.table_engine = 'iceberg'",
-    ] {
-        let error = rt
-            .try_sql_as(sql, beacon_core::plan_validator::allow_all())
-            .await
-            .expect_err(sql)
-            .to_string();
-        assert!(
-            error.contains("Lance is the only engine for managed tables"),
-            "{sql}: {error}"
-        );
-    }
-}
