@@ -14,7 +14,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use object_store::ObjectStore;
 use parking_lot::RwLock;
@@ -136,8 +135,6 @@ impl fmt::Debug for Secret {
 #[derive(Default)]
 pub struct SecretStore {
     secrets: RwLock<HashMap<String, Secret>>,
-    /// Counts changes to `secrets`, so caches can see stale entries.
-    generation: AtomicU64,
     master_key: Option<[u8; 32]>,
     /// The object store persistent secrets are written to and reloaded from. `None` for an
     /// in-memory database (`:memory:`), where persistence has nowhere durable to go.
@@ -178,9 +175,7 @@ impl SecretStore {
 
     /// Insert (or replace) a secret, returning the previous one with that name.
     pub fn add(&self, secret: Secret) -> Option<Secret> {
-        let previous = self.secrets.write().insert(secret.name.clone(), secret);
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        previous
+        self.secrets.write().insert(secret.name.clone(), secret)
     }
 
     /// Look up a secret by name (a clone).
@@ -190,17 +185,7 @@ impl SecretStore {
 
     /// Remove a secret by name, returning it if present.
     pub fn remove(&self, name: &str) -> Option<Secret> {
-        let removed = self.secrets.write().remove(name);
-        if removed.is_some() {
-            self.generation.fetch_add(1, Ordering::AcqRel);
-        }
-        removed
-    }
-
-    /// A counter that [`Self::add`] and [`Self::remove`] increase. A cache built at an
-    /// older generation can hold stale credentials.
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.secrets.write().remove(name)
     }
 
     /// Snapshot of all secrets (clones).
@@ -210,16 +195,6 @@ impl SecretStore {
 
     pub fn is_empty(&self) -> bool {
         self.secrets.read().is_empty()
-    }
-
-    /// The best secret for the store that holds `url`, as [`Self::resolve`] gives it for the
-    /// store root `scheme://authority/`.
-    ///
-    /// A store serves the whole bucket, so a scope with a path never matches.
-    pub fn resolve_store(&self, url: &Url) -> Option<Secret> {
-        let mut root = crate::registry::store_key_url(url);
-        root.set_path("/");
-        self.resolve(&root)
     }
 
     /// The best secret for `url`: the longest-scope secret whose type matches
@@ -281,32 +256,6 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert!(store.remove("a").is_some());
         assert!(store.is_empty());
-    }
-
-    #[test]
-    fn resolve_store_matches_backend_and_bucket_scopes_only() {
-        let url = Url::parse("s3://bucket/obs/a.nc").unwrap();
-        for scope in ["s3://", "s3://bucket", "s3://bucket/"] {
-            let store = SecretStore::new();
-            store.add(secret("a", SecretType::S3, scope));
-            assert!(store.resolve_store(&url).is_some(), "{scope}");
-            let key = Url::parse("s3://bucket").unwrap();
-            assert!(store.resolve_store(&key).is_some(), "{scope}");
-        }
-        let store = SecretStore::new();
-        store.add(secret("a", SecretType::S3, "s3://bucket/obs"));
-        assert!(store.resolve_store(&url).is_none());
-    }
-
-    #[test]
-    fn remove_changes_the_generation_only_when_it_removes_a_secret() {
-        let store = SecretStore::new();
-        store.add(secret("a", SecretType::S3, "s3://"));
-        let added = store.generation();
-        assert!(store.remove("missing").is_none());
-        assert_eq!(store.generation(), added);
-        assert!(store.remove("a").is_some());
-        assert_eq!(store.generation(), added + 1);
     }
 
     #[test]

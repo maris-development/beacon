@@ -60,27 +60,6 @@ fn resolver_never_pins_a_store_the_lazy_registry_cannot_build() {
     assert!(parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).is_ok());
 }
 
-// A store the resolver builds stays lazy, so a new secret rebuilds it.
-#[test]
-fn resolver_leaves_a_lazy_store_rebuildable() {
-    let secrets = Arc::new(SecretStore::new());
-    let registry = LazyObjectStoreRegistry::new(secrets.clone());
-    let key = Url::parse("s3://bucket").unwrap();
-
-    parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).unwrap();
-    let first = registry.get_store(&key).unwrap();
-    secrets.add(Secret {
-        name: "b".into(),
-        secret_type: SecretType::S3,
-        scope: "s3://bucket".into(),
-        options: HashMap::new(),
-        persistent: false,
-    });
-    parse_listing_table_url(None, "s3://bucket/data/*.parquet", &registry).unwrap();
-    let second = registry.get_store(&key).unwrap();
-    assert!(!Arc::ptr_eq(&first, &second), "store was not rebuilt");
-}
-
 // End-to-end over a real local store: resolve a local glob, then use the
 // store the URL points at to actually enumerate and read the files. This
 // proves the resolved `ListingTableUrl` and the registered store agree.

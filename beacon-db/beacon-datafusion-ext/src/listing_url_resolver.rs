@@ -159,7 +159,7 @@ fn ensure_store_registered(
     registry: &dyn ObjectStoreRegistry,
     url: &Url,
 ) -> datafusion::error::Result<()> {
-    // The registry owns the build, so a secret change can rebuild the store.
+    // The registry owns the build, so a failed build registers no store.
     registry.get_store(&store_key_url(url)).map(|_| ())
 }
 

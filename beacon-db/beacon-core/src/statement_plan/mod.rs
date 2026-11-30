@@ -303,9 +303,6 @@ pub(crate) fn create_secret_plan(statement: CreateSecretStatement) -> anyhow::Re
     })?;
     let scope =
         take_ci(&mut params, "scope").unwrap_or_else(|| secret_type.default_scope().to_string());
-    if !secret_type.is_beacon() && !storage_scope_names_a_bucket(&scope) {
-        anyhow::bail!("a storage secret scope names a bucket, not a path: '{scope}'");
-    }
 
     let mut options: Vec<(String, String)> = params
         .into_iter()
@@ -480,17 +477,6 @@ fn summarize_string_literal(value: &str) -> String {
 fn take_ci(params: &mut HashMap<String, String>, key: &str) -> Option<String> {
     let found = params.keys().find(|k| k.eq_ignore_ascii_case(key)).cloned()?;
     params.remove(&found)
-}
-
-/// Whether a storage secret `scope` names a whole backend (`s3://`) or one bucket (`s3://bucket`).
-///
-/// The part after `scheme://` may hold no `/`, or one trailing `/`. A scope with a path
-/// (`s3://bucket/obs`) is `false`, because stores are cached per bucket and such a scope matches
-/// no store.
-pub(crate) fn storage_scope_names_a_bucket(scope: &str) -> bool {
-    let rest = scope.split_once("://").map_or(scope, |(_, rest)| rest);
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
-    !rest.contains('/')
 }
 
 /// Map conventional `CREATE SECRET` parameter names to `object_store` config keys; unknown keys pass
@@ -803,103 +789,5 @@ mod tests {
     #[tokio::test]
     async fn plain_queries_are_allowed_without_super_user() {
         assert!(validate_query_plan(&df_plan("SELECT 1").await, false).is_ok());
-    }
-
-    /// Lower a `CREATE SECRET` statement into its plan.
-    fn secret_plan(sql: &str) -> anyhow::Result<LogicalPlan> {
-        let statement = BeaconParser::new(sql)
-            .unwrap()
-            .parse_statement()
-            .expect("CREATE SECRET should parse");
-        match statement {
-            BeaconStatement::CreateSecret(statement) => create_secret_plan(statement),
-            other => panic!("unexpected statement for `{sql}`: {other:?}"),
-        }
-    }
-
-    fn secret_node(plan: &LogicalPlan) -> &logical::CreateSecretNode {
-        let LogicalPlan::Extension(extension) = plan else {
-            panic!("expected an extension node: {plan}");
-        };
-        extension
-            .node
-            .as_any()
-            .downcast_ref::<logical::CreateSecretNode>()
-            .expect("expected a CreateSecretNode")
-    }
-
-    #[test]
-    fn storage_scope_names_a_bucket_accepts_backend_and_bucket_only() {
-        for scope in [
-            "s3://",
-            "s3://bucket",
-            "s3://bucket/",
-            "gs://bucket",
-            "az://container/",
-        ] {
-            assert!(storage_scope_names_a_bucket(scope), "{scope}");
-        }
-        for scope in [
-            "s3://bucket/obs",
-            "s3://bucket//",
-            "gs://bucket/a/",
-            "az://c/x",
-        ] {
-            assert!(!storage_scope_names_a_bucket(scope), "{scope}");
-        }
-    }
-
-    #[test]
-    fn storage_secrets_refuse_a_path_scope() {
-        for sql in [
-            "CREATE SECRET a (TYPE S3, SCOPE 's3://bucket/obs')",
-            "CREATE PERSISTENT SECRET a (TYPE S3, SCOPE 's3://bucket/obs/')",
-            "CREATE SECRET a (TYPE GCS, SCOPE 'gs://bucket/obs')",
-            "CREATE SECRET a (TYPE AZURE, SCOPE 'az://container/obs')",
-        ] {
-            let error = secret_plan(sql).expect_err(sql);
-            assert!(
-                error
-                    .to_string()
-                    .contains("a storage secret scope names a bucket, not a path"),
-                "`{sql}` produced an unexpected error: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn storage_secrets_accept_a_bucket_or_backend_scope() {
-        for sql in [
-            "CREATE SECRET a (TYPE S3, SCOPE 's3://bucket')",
-            "CREATE SECRET a (TYPE S3, SCOPE 's3://bucket/')",
-            "CREATE SECRET a (TYPE S3, SCOPE 's3://')",
-            "CREATE SECRET a (TYPE S3, KEY_ID 'k')",
-        ] {
-            assert!(secret_plan(sql).is_ok(), "{sql}");
-        }
-    }
-
-    #[test]
-    fn beacon_secrets_keep_a_path_scope() {
-        let plan = secret_plan("CREATE SECRET a (TYPE BEACON, SCOPE 'beacon://host/x')")
-            .expect("a BEACON secret accepts a path scope");
-        assert_eq!(secret_node(&plan).scope, "beacon://host/x");
-    }
-
-    #[test]
-    fn skip_signature_and_allow_http_reach_the_s3_config() {
-        use object_store::aws::AmazonS3ConfigKey;
-        assert!("skip_signature".parse::<AmazonS3ConfigKey>().is_ok());
-        assert!("allow_http".parse::<AmazonS3ConfigKey>().is_ok());
-
-        let plan =
-            secret_plan("CREATE SECRET a (TYPE S3, SKIP_SIGNATURE 'true', ALLOW_HTTP 'true')")
-                .expect("plan");
-        let keys: Vec<&str> = secret_node(&plan)
-            .options
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .collect();
-        assert_eq!(keys, ["allow_http", "skip_signature"]);
     }
 }

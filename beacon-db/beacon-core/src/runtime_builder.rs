@@ -173,7 +173,6 @@ impl RuntimeBuilder {
     /// Registers `store` under `url` (its scheme and authority), ahead of the lazy registry.
     ///
     /// An eager store wins over the store that the lazy registry builds for the same URL.
-    /// The runtime never rebuilds it, also not after a secret change.
     pub fn with_object_store(mut self, url: Url, store: Arc<dyn ObjectStore>) -> Self {
         self.object_stores.push((url, store));
         self
