@@ -66,10 +66,7 @@ async fn delta_external_table_read_insert_time_travel_drop() {
         &rt.sql(&format!("SELECT count(*) FROM read_delta('{location}', 0)"))
             .await,
     );
-    assert_eq!(
-        v0_count, 2,
-        "read_delta(.., 0) should see version 0 (2 rows)"
-    );
+    assert_eq!(v0_count, 2, "read_delta(.., 0) should see version 0 (2 rows)");
 
     // CREATE EXTERNAL TABLE ... STORED AS DELTA, then SELECT.
     rt.sql(&format!(
@@ -80,8 +77,7 @@ async fn delta_external_table_read_insert_time_travel_drop() {
     assert_eq!(count, 4, "external Delta table should expose 4 rows");
 
     // INSERT INTO appends a new Delta version.
-    rt.sql(&format!("INSERT INTO {table} VALUES (5), (6)"))
-        .await;
+    rt.sql(&format!("INSERT INTO {table} VALUES (5), (6)")).await;
     let after_insert = scalar_i64(
         &rt.sql(&format!("SELECT count(*) FROM read_delta('{location}')"))
             .await,

@@ -399,12 +399,7 @@ async fn build_runtime(
         });
 
     // Plugin tables get the bucket URL; the https root is for netCDF-c only.
-    if let Some(bucket) = config
-        .s3
-        .bucket
-        .as_deref()
-        .filter(|_| config.s3.datasets_on_s3)
-    {
+    if let Some(bucket) = config.s3.bucket.as_deref().filter(|_| config.s3.datasets_on_s3) {
         let url = url::Url::parse(&format!("s3://{bucket}/"))
             .with_context(|| format!("invalid S3 bucket name '{bucket}'"))?;
         builder = builder.with_datasets_base_url(url);
