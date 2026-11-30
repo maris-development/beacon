@@ -52,6 +52,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Changed
 
+- **Managed tables docs.** The managed tables page has no Iceberg text. Lance is the only engine,
+  and a managed table cannot live on S3. The upgrade guide describes how to move a 1.8.0 Iceberg
+  managed table. ([#663](https://github.com/maris-development/beacon/issues/663))
 - **NetCDF reads through the ND framework.** The NetCDF scan runs on the ND framework. The framework
   gives the slices and the chunk prune. One large file reads on several partitions, and a filter on
   a coordinate skips chunks. Beacon decodes the CF conventions of a NetCDF variable with the ND

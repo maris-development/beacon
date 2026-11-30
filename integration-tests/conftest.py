@@ -173,7 +173,7 @@ def datasets_dir(tmp_path_factory, sample_data) -> Path:
 
 @pytest.fixture(scope="session")
 def tables_dir(tmp_path_factory) -> Path:
-    """Empty directory for managed (Iceberg) table persistence."""
+    """Empty directory for managed (Lance) table persistence."""
     return tmp_path_factory.mktemp("beacon-tables")
 
 
