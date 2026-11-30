@@ -1,21 +1,28 @@
 # Beacon
 
-> Beacon is a high-performance, open-source (AGPL-3.0) data lakehouse query engine for scientific and climate data. Point it at existing files — NetCDF, Zarr, Parquet, GeoTIFF/COG, CSV, ODV ASCII, Arrow IPC and Atlas — on local storage or S3, and query them in place over SQL or a JSON API, with no data migration. Built in Rust on Apache Arrow and DataFusion.
+> Beacon is an open-source (AGPL-3.0) query engine for scientific data. It runs as a server over an archive. Clients query NetCDF, Zarr, HDF5, Parquet, GeoTIFF, CSV, ODV and other files in place with SQL, on local storage or S3, with no import step. Built in Rust on Apache Arrow and DataFusion.
 
 ## Documentation
-- [Introduction](https://maris-development.github.io/beacon/docs/1.8.0/introduction.html): What Beacon is and how a query flows through it.
-- [Getting started](https://maris-development.github.io/beacon/docs/1.8.0/getting-started.html): Run Beacon with Docker, locally or against S3.
-- [SQL guide](https://maris-development.github.io/beacon/docs/1.8.0/sql/): SELECT/WHERE/GROUP BY/JOIN, table functions, DDL, and the function reference.
-- [Data lakehouse setup](https://maris-development.github.io/beacon/docs/1.8.0/data-lake/): Supported formats, external tables, managed (Lance/Iceberg) tables, views, configuration, performance tuning.
-- [REST API](https://maris-development.github.io/beacon/docs/1.8.0/api/): HTTP query API (SQL and JSON DSL) and output formats.
-- [Changelog](https://maris-development.github.io/beacon/docs/changelog): Release history.
+- [Introduction](https://maris-development.github.io/beacon/docs/2.0.2/introduction.html): What Beacon is and how the parts fit together.
+- [Quick start](https://maris-development.github.io/beacon/docs/2.0.2/quickstart.html): Run Beacon with Docker and send a first query.
+- [Concepts](https://maris-development.github.io/beacon/docs/2.0.2/concepts.html): Datasets, external tables, managed tables, views and remote tables.
+- [SQL guide](https://maris-development.github.io/beacon/docs/2.0.2/sql/): SELECT, WHERE, GROUP BY, JOIN, table functions, DDL and the function reference.
+- [File formats](https://maris-development.github.io/beacon/docs/2.0.2/formats/): The read_* table function and the options of each format.
+- [Data sources](https://maris-development.github.io/beacon/docs/2.0.2/data-sources/): External tables, object storage, SQL databases and remote Beacon servers.
+- [Managed tables](https://maris-development.github.io/beacon/docs/2.0.2/sql/managed-tables.html): Tables that Beacon stores in Lance, with INSERT, UPDATE, DELETE, ALTER and indexes.
+- [Server](https://maris-development.github.io/beacon/docs/2.0.2/server/): Configuration, crawlers, views and performance tuning.
+- [REST API](https://maris-development.github.io/beacon/docs/2.0.2/api/): The HTTP query API (SQL and JSON) and the output formats.
+- [Upgrade from 1.8.0](https://maris-development.github.io/beacon/docs/2.0.2/upgrade.html): The changes that can stop a 1.8.0 setup, and what to do for each one.
+- [Changelog](https://maris-development.github.io/beacon/docs/changelog/): Release history.
 
 ## Key facts
 - Query surfaces: HTTP API (`POST /api/query`) and Arrow Flight SQL.
-- Output formats: Parquet, NetCDF, Arrow IPC, CSV, GeoParquet.
-- Managed tables are backed by Apache Iceberg (ACID, snapshots, schema evolution); external tables read existing files in place.
-- Deployable in the cloud, on-premise, or fully locally.
-- License: AGPL-3.0. Source: https://github.com/maris-development/beacon
+- Output formats: Arrow IPC stream (default), CSV, Parquet, GeoParquet, NetCDF and ODV.
+- External tables read existing files in place. Beacon also reads Apache Iceberg, Delta Lake and Icechunk tables.
+- Managed tables (`CREATE TABLE`) use Lance only. They support row updates, deletes, schema changes and secondary indexes. A managed table lives on the local disk of the server, not on S3.
+- One `beacon.db` file holds the catalog, the managed tables and the users, roles and grants.
+- Deployable in the cloud, on-premise or fully locally.
+- License: AGPL-3.0. The clients are Apache-2.0. Source: https://github.com/maris-development/beacon
 
 ## Optional
 - [Available public nodes](https://maris-development.github.io/beacon/available-nodes/available-nodes.html): Euro-Argo, World Ocean Database, CORA Profiles & Time Series (personal access token required).
