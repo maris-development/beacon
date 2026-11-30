@@ -46,7 +46,6 @@ Beacon uses one rule for each table `LOCATION` and for each path in a `read_*` f
 | --- | --- |
 | `obs/a.parquet` | The datasets store |
 | `/obs/a.parquet` | The datasets store. Beacon removes the leading `/`. |
-| `datasets://obs/a.parquet` | The datasets store |
 | `s3://other-bucket/obs/` | The bucket `other-bucket` |
 | `gs://bucket/obs/`, `az://container/obs/` | That Google Cloud Storage bucket or Azure container |
 | `https://host/obs/a.parquet` | That web server |
@@ -57,11 +56,14 @@ An absolute path is a path in the datasets store. `/beacon/data/datasets/obs/a` 
 
 Beacon does not read plain `http://` URLs. Use `https://`.
 
+A Delta or Iceberg table is an exception. With a datasets store, Beacon removes the scheme of its
+`LOCATION` and reads the rest in the datasets store.
+
 Who can use a scheme:
 
 | | Table (`CREATE EXTERNAL TABLE … LOCATION`) | `read_*` functions |
 | --- | --- | --- |
-| Path with no scheme, or `datasets://` | The datasets store | The datasets store. Path grants apply when enforcement is on. |
+| Path with no scheme | The datasets store | The datasets store. Path grants apply when enforcement is on. |
 | Path with another scheme | Allowed | Super-user only, also when enforcement is off |
 | Who creates it | A super-user | |
 | Who reads it | A caller with the table grant, or each caller when enforcement is off | |
@@ -142,7 +144,7 @@ A caller with a grant on `other_obs` reads the table. The caller needs no grant 
   region.
 - Beacon forgets a plain secret when the server stops. A table over another bucket then fails
   after a restart. Use `CREATE PERSISTENT SECRET`, or give the credentials in the environment.
-- A new or changed secret applies to the next read. You restart nothing.
+- A secret applies to the stores that Beacon builds after it. A restart applies it to all stores.
 
 ## Local paths
 

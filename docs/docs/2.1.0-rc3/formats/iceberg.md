@@ -81,18 +81,9 @@ STORED AS ICEBERG
 LOCATION 'iceberg/ocean_profiles'
 ```
 
-Beacon resolves a location with no scheme against the datasets store. The default Docker container
-uses `/beacon/data/datasets`. An object store uses the configured bucket and prefix. Beacon reads
-the columns from the table metadata. Declare no columns.
-
-A `LOCATION` with a scheme, such as `s3://other-bucket/ocean_profiles`, reads the store that the
-scheme names. See [Another bucket](/docs/2.1.0-rc3/data-sources/external-tables#another-bucket).
-
-::: warning Changed in 2.1.0
-Before 2.1.0, Beacon removed the scheme of an Iceberg `LOCATION`. `s3://other/tbl` read `other/tbl`
-in the datasets store. Now it reads the bucket `other`. Beacon logs a warning when it loads such a
-table. Change the `LOCATION` to `other/tbl` to keep the old target.
-:::
+Beacon resolves the location against the datasets root. The default Docker container uses
+`/beacon/data/datasets`. An object store uses the configured bucket and prefix. Beacon reads the
+columns from the table metadata. Declare no columns.
 
 Beacon finds the current metadata file. Beacon reads `metadata/version-hint.text` first. Beacon
 takes the metadata file with the highest number if that file is absent.
@@ -103,7 +94,7 @@ Iceberg metadata holds absolute paths. Those paths name the machine or the bucke
 Beacon rarely reads the files at those paths. Beacon maps each path onto your location. Beacon
 removes the table root from the path. Beacon reads the rest under `LOCATION`.
 
-One example. A writer writes a table to `/warehouse/obs`. You mount the table at `datasets://obs`.
+One example. A writer writes a table to `/warehouse/obs`. You mount the table at `obs`.
 Beacon reads the table. You change no metadata.
 
 ### `OPTIONS`
@@ -159,15 +150,13 @@ A short `SELECT` list reads fewer columns.
 
 ## Storage
 
-Beacon reads an Iceberg table with no scheme in its location through the datasets store. The table
-works the same way on both backends:
+Beacon reads an Iceberg table through the datasets store. The table works the same way on both
+backends:
 
 - **Local file system**: under the configured datasets directory.
 - **Object storage**: under the configured bucket and prefix. Beacon makes no local copy.
 
-Beacon needs no Iceberg configuration. A table in the datasets store needs no second set of
-credentials. A location with a scheme reads that store, with the credentials of a
-[storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets). See
+Beacon needs no Iceberg configuration. Beacon needs no second set of credentials. See
 [Configuration](/docs/2.1.0-rc3/server/configuration) for the storage setup.
 
 ## Table information

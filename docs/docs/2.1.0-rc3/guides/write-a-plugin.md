@@ -191,7 +191,7 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
 - The session of `create`, `scan` and `insert_into` holds the same stores. The task context of
   `execute` holds them too. `runtime_env().object_store(url)` thus works in DataFusion code.
 - Do not parse `datasets://obs/a` as a URL. A URL parser reads `obs` as the host.
-- This is the rule of the built-in table types. See
+- This is the rule of the built-in table types, except Delta and Iceberg. See
   [Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). A path with
   no scheme or an absolute path is a path in the datasets store. A scheme gives its own store, with
   the [storage secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets) of Beacon.

@@ -119,7 +119,7 @@ scheme always names the datasets store. See [Query Data on S3](/docs/2.1.0-rc3/g
 ### What does a scheme such as `s3://` in a path do?
 
 A scheme selects a store other than the datasets store. `s3://other-bucket/obs/` names the bucket
-`other-bucket`. `datasets://obs/` and `/obs/` name `obs/` in the datasets store. On a server,
+`other-bucket`. `/obs/` names `obs/` in the datasets store. On a server,
 `file://` names the local datasets directory.
 
 Only a super-user can use a scheme in a `read_*` function, also when enforcement is off. Other

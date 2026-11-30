@@ -48,13 +48,14 @@ two forms:
 - A folder path. Beacon scans every file in it.
 - A glob pattern, for example `argo/**/*.nc` or `data/*.parquet`.
 
-A `LOCATION` with no scheme, with a leading `/` or with `datasets://` names the datasets store.
+A `LOCATION` with no scheme or with a leading `/` names the datasets store.
 `/obs/` and `obs/` are the same folder.
 
 ### Another bucket
 
-A `LOCATION` with a scheme names its own store. Give the credentials of that bucket with a scoped
-[storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets):
+A `LOCATION` with a scheme names its own store. Delta and Iceberg tables are an exception. See
+[Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). Give the
+credentials of that bucket with a scoped [storage secret](/docs/2.1.0-rc3/sql/secrets#storage-secrets):
 
 ```sql
 CREATE PERSISTENT SECRET other (
@@ -214,13 +215,6 @@ A Delta table supports consistent snapshots. It supports **time travel** through
 `OPTIONS ('version' '12')` or `('timestamp' '…')`. It also supports `INSERT INTO`, which commits a
 new Delta version. See [Delta Lake](/docs/2.1.0-rc3/formats/delta-lake) for the
 full reference.
-
-::: warning Changed in 2.1.0: a scheme in a Delta or Iceberg `LOCATION`
-A Delta or Iceberg table with a scheme in `LOCATION`, such as `s3://other/tbl`, now reads the store
-that the scheme names. Before 2.1.0, Beacon removed the scheme and read `other/tbl` in the datasets
-store. Beacon logs a warning when it loads such a table. Change the `LOCATION` to `other/tbl` to
-keep the old target.
-:::
 
 ### Apache Iceberg
 

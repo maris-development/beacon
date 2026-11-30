@@ -83,7 +83,7 @@ beacon-datalake-cli query "SHOW CRAWLERS"
 
 # Admin: DDL, DML, crawlers, materialized views
 beacon-datalake-cli --username beacon-admin --password beacon-password \
-  query "CREATE EXTERNAL TABLE obs STORED AS DELTA LOCATION 'datasets://obs/'"
+  query "CREATE EXTERNAL TABLE obs STORED AS DELTA LOCATION 'obs/'"
 beacon-datalake-cli --username beacon-admin --password beacon-password \
   query "CREATE CRAWLER cr ON 'crawl_src/' WITH ('format' 'parquet', 'schedule' '15m')"
 ```

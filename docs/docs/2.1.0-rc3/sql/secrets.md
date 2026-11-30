@@ -96,17 +96,12 @@ A scope names a whole backend or one bucket:
 | `'s3://'` | Each S3 bucket. This is the default when you give no `SCOPE`. |
 | `'s3://other-bucket'` | The bucket `other-bucket` only |
 
-A scope with a path fails:
-
-```sql
-CREATE SECRET a (TYPE S3, SCOPE 's3://other-bucket/obs');
--- error: a storage secret scope names a bucket, not a path: 's3://other-bucket/obs'
-```
+Give a scope with no path.
 
 Two secrets can cover one bucket. Then the secret with the longest scope applies. A bucket that no
 secret covers uses the environment of the server (`AWS_*` for S3).
 
-A new, changed or dropped secret applies to the next read. You restart nothing.
+A secret applies to the stores that Beacon builds after it. A restart applies it to all stores.
 
 ### Tables over another bucket
 
