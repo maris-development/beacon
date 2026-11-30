@@ -105,25 +105,25 @@ impl ListingFactory {
     }
     /// Resolve the path argument of a `read_*` function.
     ///
-    /// [`check_read_path`](crate::read_access::check_read_path) runs before any store lookup.
+    /// [`check_read_location`](crate::read_access::check_read_location) runs before any store lookup.
     pub fn parse_read_url(
         &self,
         session: &dyn Session,
         path: &str,
     ) -> datafusion::error::Result<ListingTableUrl> {
-        crate::read_access::check_read_path(path)?;
+        crate::read_access::check_read_location(self.default_store_url(), path)?;
         self.parse_listing_table_url(session, path)
     }
 
     /// Resolve the glob argument of a `read_*` function into its listing.
     ///
-    /// [`check_read_path`](crate::read_access::check_read_path) runs before any store lookup.
+    /// [`check_read_location`](crate::read_access::check_read_location) runs before any store lookup.
     pub fn read_listing(
         &self,
         session: &dyn Session,
         pattern: &str,
     ) -> datafusion::error::Result<ObjectListing> {
-        crate::read_access::check_read_path(pattern)?;
+        crate::read_access::check_read_location(self.default_store_url(), pattern)?;
         self.listing(session, pattern)
     }
 

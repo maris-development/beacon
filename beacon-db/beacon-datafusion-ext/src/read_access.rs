@@ -1,17 +1,46 @@
 //! The gate that keeps a caller who is not a super-user from a `read_*` call by URL scheme.
 //!
 //! The engine runs the planning of one query inside [`scope_url_schemes`]. Each `read_*` function
-//! calls [`check_read_path`] before it looks up a store, so a refused path sends no request.
+//! calls [`check_read_location`] before it looks up a store, so a refused path sends no request.
 //! The value is task-local: it never leaks into other queries on the shared session.
 
 use std::future::Future;
 
+use datafusion::catalog::Session;
 use datafusion::error::DataFusionError;
+use datafusion::execution::object_store::ObjectStoreUrl;
 
-use crate::listing_url_resolver::{scheme_of, strip_windows_verbatim_prefix};
+use crate::listing_factory::ListingFactory;
+use crate::listing_url_resolver::strip_windows_verbatim_prefix;
 
 /// The error text for a `read_*` path with a URL scheme that the caller cannot use.
 pub const URL_SCHEME_REFUSED: &str = "permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store";
+
+/// The refusal of a `read_*` path outside the datasets store. Its text is [`URL_SCHEME_REFUSED`].
+///
+/// The gate returns it as [`DataFusionError::External`], so a caller finds it in the error chain
+/// with [`is_url_scheme_refused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UrlSchemeRefused;
+
+impl std::fmt::Display for UrlSchemeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(URL_SCHEME_REFUSED)
+    }
+}
+
+impl std::error::Error for UrlSchemeRefused {}
+
+impl From<UrlSchemeRefused> for DataFusionError {
+    fn from(refused: UrlSchemeRefused) -> Self {
+        DataFusionError::External(Box::new(refused))
+    }
+}
+
+/// Whether `error` or one of its sources is [`UrlSchemeRefused`].
+pub fn is_url_scheme_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| e.is::<UrlSchemeRefused>())
+}
 
 tokio::task_local! {
     static URL_SCHEMES_ALLOWED: bool;
@@ -35,44 +64,78 @@ pub fn url_schemes_allowed() -> bool {
         .unwrap_or(true)
 }
 
-/// Refuses a `read_*` path with a URL scheme when the current scope does not permit schemes.
+/// Refuses a `read_*` location outside the datasets store when the current scope does not
+/// permit URL schemes.
 ///
-/// `datasets://` (in each case) and a path with no scheme always pass.
+/// The rule is [`beacon_object_store::resolve_location`] against `datasets_url`. A location in
+/// the datasets store always passes, also with `datasets://`. A local path passes when no
+/// datasets store exists.
 ///
 /// # Errors
 ///
-/// Returns [`URL_SCHEME_REFUSED`] when the path has a scheme other than `datasets` and
-/// [`url_schemes_allowed`] is `false`.
-pub fn check_read_path(path: &str) -> datafusion::error::Result<()> {
+/// Returns [`UrlSchemeRefused`] when the location resolves to another store, or has a scheme
+/// that does not resolve, and [`url_schemes_allowed`] is `false`.
+pub fn check_read_location(
+    datasets_url: Option<&ObjectStoreUrl>,
+    location: &str,
+) -> datafusion::error::Result<()> {
     if url_schemes_allowed() {
         return Ok(());
     }
     // The resolver removes a Windows verbatim prefix before it reads the scheme.
-    match scheme_of(&strip_windows_verbatim_prefix(path)) {
-        Some(scheme) if !scheme.eq_ignore_ascii_case("datasets") => {
-            Err(DataFusionError::Plan(URL_SCHEME_REFUSED.to_string()))
-        }
-        _ => Ok(()),
+    let location = strip_windows_verbatim_prefix(location);
+    match beacon_object_store::resolve_location(datasets_url, &location) {
+        Ok(resolved) => match resolved.store_url {
+            Some(store) if Some(&store) != datasets_url => Err(UrlSchemeRefused.into()),
+            _ => Ok(()),
+        },
+        // Only a scheme gives a store URL that can fail to parse.
+        Err(_) => Err(UrlSchemeRefused.into()),
     }
+}
+
+/// [`check_read_location`] against the datasets store of the [`ListingFactory`] of `session`.
+///
+/// A session with no listing factory has no datasets store.
+pub fn check_session_read_location(
+    session: &dyn Session,
+    location: &str,
+) -> datafusion::error::Result<()> {
+    let factory = session.config().get_extension::<ListingFactory>();
+    check_read_location(
+        factory
+            .as_deref()
+            .and_then(ListingFactory::default_store_url),
+        location,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn refused(path: &str) -> bool {
-        match check_read_path(path) {
+    fn datasets() -> ObjectStoreUrl {
+        ObjectStoreUrl::parse("datasets://").unwrap()
+    }
+
+    fn refused_in(datasets_url: Option<&ObjectStoreUrl>, path: &str) -> bool {
+        match check_read_location(datasets_url, path) {
             Err(e) => {
                 assert!(e.to_string().contains(URL_SCHEME_REFUSED), "{path}: {e}");
+                assert!(is_url_scheme_refused(&e), "{path}: {e}");
                 true
             }
             Ok(()) => false,
         }
     }
 
+    fn refused(path: &str) -> bool {
+        refused_in(Some(&datasets()), path)
+    }
+
     #[test]
     fn no_scope_allows_schemes() {
-        assert!(check_read_path("s3://b/x").is_ok());
+        assert!(check_read_location(Some(&datasets()), "s3://b/x").is_ok());
     }
 
     #[tokio::test]
@@ -94,11 +157,49 @@ mod tests {
                 "datasets://obs/x",
                 "DATASETS:///obs/x",
                 "C:/x",
+                "C://x",
+                "/s3://b/x",
+                "C:/s3://b/x",
+                "datasets://s3://b/x",
             ] {
                 assert!(!refused(path), "{path} must pass");
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn without_a_datasets_store_only_local_paths_pass() {
+        scope_url_schemes(false, async {
+            for path in ["s3://b/x", "file:///x", "datasets://obs/x"] {
+                assert!(refused_in(None, path), "{path} must be refused");
+            }
+            for path in ["obs/x", "/obs/x", "C:/x"] {
+                assert!(!refused_in(None, path), "{path} must pass");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_scheme_that_does_not_resolve_is_refused() {
+        scope_url_schemes(false, async {
+            assert!(refused("s3://b c/x"));
+        })
+        .await;
+    }
+
+    #[test]
+    fn the_refusal_is_found_through_wrapping_errors() {
+        let refused: DataFusionError = UrlSchemeRefused.into();
+        let wrapped = DataFusionError::Context("planning".to_string(), Box::new(refused));
+        let shared = DataFusionError::Shared(std::sync::Arc::new(wrapped));
+        assert!(is_url_scheme_refused(&shared));
+        let error = anyhow::Error::new(shared).context("query");
+        assert!(error.chain().any(|e| is_url_scheme_refused(e)));
+        assert!(!is_url_scheme_refused(&DataFusionError::Plan(
+            URL_SCHEME_REFUSED.to_string()
+        )));
     }
 
     #[cfg(windows)]
@@ -113,7 +214,7 @@ mod tests {
     #[tokio::test]
     async fn an_allowed_scope_permits_schemes() {
         scope_url_schemes(true, async {
-            assert!(check_read_path("s3://b/x").is_ok());
+            assert!(check_read_location(Some(&datasets()), "s3://b/x").is_ok());
         })
         .await;
     }

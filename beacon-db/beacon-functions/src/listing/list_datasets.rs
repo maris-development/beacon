@@ -104,10 +104,11 @@ impl TableFunctionImpl for ListDatasetsFunc {
         &self,
         args: datafusion::catalog::TableFunctionArgs,
     ) -> datafusion::error::Result<Arc<dyn TableProvider>> {
+        let session = args.session();
         let args = args.exprs();
         let pattern = string_arg(args, 0).unwrap_or_else(|| "**/*".to_string());
         // The scan lists after planning, so the gate runs here.
-        beacon_datafusion_ext::read_access::check_read_path(&pattern)?;
+        beacon_datafusion_ext::read_access::check_session_read_location(session, &pattern)?;
         let offset = usize_arg(args, 1).unwrap_or(0);
         let limit = usize_arg(args, 2);
 

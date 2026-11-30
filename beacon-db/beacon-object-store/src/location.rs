@@ -22,6 +22,13 @@ fn is_absolute_path(location: &str) -> bool {
             && matches!(bytes[2], b'/' | b'\\'))
 }
 
+/// The URL scheme of `location`, without `://`. A text with no valid scheme gives `None`.
+///
+/// scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), with two characters or more.
+pub fn scheme_of(location: &str) -> Option<&str> {
+    split_scheme(location).map(|(scheme, _)| scheme)
+}
+
 /// Splits `scheme://rest`. A text with no valid scheme gives `None`.
 fn split_scheme(location: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = location.split_once("://")?;

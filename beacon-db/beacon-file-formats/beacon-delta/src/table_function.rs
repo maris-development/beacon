@@ -77,11 +77,12 @@ impl TableFunctionImpl for ReadDeltaFunc {
         &self,
         args: datafusion::catalog::TableFunctionArgs,
     ) -> datafusion::error::Result<Arc<dyn TableProvider>> {
+        let session = args.session();
         let args = args.exprs();
         let Some(location) = args.first().and_then(string_literal) else {
             return plan_err!("read_delta requires a location string as the first argument");
         };
-        beacon_datafusion_ext::read_access::check_read_path(&location)?;
+        beacon_datafusion_ext::read_access::check_session_read_location(session, &location)?;
 
         // Optional second argument: a version (integer) or an RFC-3339 timestamp.
         let time_travel = match args.get(1) {

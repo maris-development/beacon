@@ -56,32 +56,23 @@ pub fn parse_listing_table_url(
         None => normalized,
     };
     let glob_path = normalized.as_ref();
-    // `datasets://` and an absolute path name a relative path in the default store.
-    let in_default = match (default_store_url.is_some(), scheme_of(glob_path)) {
-        (true, Some(scheme)) if scheme.eq_ignore_ascii_case("datasets") => Some(
-            glob_path[scheme.len() + "://".len()..]
-                .trim_start_matches('/')
-                .to_string(),
-        ),
-        (true, None) => beacon_object_store::strip_root(glob_path),
-        _ => None,
+    // The location rule decides the store once: the rest of a default-store path is never a scheme.
+    let location = beacon_object_store::resolve_location(default_store_url.as_ref(), glob_path)?;
+    let (in_default, own_store) = match (location.store_url, default_store_url.as_ref()) {
+        (Some(store), Some(default)) if &store == default => (Some(location.path), false),
+        (store, _) => (None, store.is_some()),
     };
     let glob_path = in_default.as_deref().unwrap_or(glob_path);
 
-    // Split the path into (base, optional glob) and detect a leading scheme
-    // (e.g. `s3://`) on the raw input.
+    // Split the path into (base, optional glob).
     let (base_path, glob_pattern) = split_path_and_glob(glob_path);
-    // The raw text decides the store once: the rest of a default-store path is never a scheme.
-    let scheme = match in_default {
-        Some(_) => None,
-        None => scheme_of(glob_path),
-    };
 
     // Build the complete base URL string (no glob yet), per the branch.
-    let mut full_path: String = match (default_store_url.as_ref(), scheme) {
+    let mut full_path: String = match (default_store_url.as_ref(), in_default.is_some(), own_store)
+    {
         // Default store URL + relative path → prepend the default (historical
         // behavior). Verify the default store is registered first.
-        (Some(default), None) => {
+        (Some(default), true, _) => {
             let default_url = Url::parse(default.as_str()).map_err(|e| {
                 exec_datafusion_err!("invalid default store URL {}: {e}", default.as_str())
             })?;
@@ -104,7 +95,7 @@ pub fn parse_listing_table_url(
             prefix
         }
         // A schemed path carries its own store. The registry must supply it.
-        (_, Some(_)) => {
+        (_, _, true) => {
             let base_str = base_path.as_os_str().to_string_lossy().replace('\\', "/");
             let base_url = Url::parse(&base_str)
                 .map_err(|e| exec_datafusion_err!("failed to parse URL {base_str}: {e}"))?;
@@ -112,7 +103,7 @@ pub fn parse_listing_table_url(
             base_str
         }
         // No default + no scheme → a local filesystem path.
-        (None, None) => {
+        (_, _, false) => {
             let abs = std::path::absolute(base_path.as_path()).map_err(|e| {
                 exec_datafusion_err!("failed to absolutize path {}: {e}", base_path.display())
             })?;
@@ -172,29 +163,7 @@ fn ensure_store_registered(
     registry.get_store(&store_key_url(url)).map(|_| ())
 }
 
-/// Detect a leading URL scheme (`scheme://…`) on a raw path, returning the
-/// scheme without the `://`. Returns `None` for relative paths, bare filenames,
-/// and Windows drive paths (which contain no `://`).
-///
-/// scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
-pub fn scheme_of(path: &str) -> Option<&str> {
-    if !path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    let idx = path.find("://")?;
-    let scheme = &path[..idx];
-    // A single ASCII letter before `://` is a Windows drive letter (`C:`), not a
-    // URL scheme — real schemes are at least two characters. This keeps
-    // `C://users/x.nc` (a local path with a doubled separator) local rather than
-    // misreading it as a `c://` object store.
-    if scheme.len() < 2 {
-        return None;
-    }
-    scheme
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
-        .then_some(scheme)
-}
+pub use beacon_object_store::scheme_of;
 
 /// Reduce a `file://` URL to the local path it names, or `None` when `path` is
 /// not a `file://` URL.
