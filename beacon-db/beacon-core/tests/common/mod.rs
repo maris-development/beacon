@@ -15,8 +15,6 @@
 
 /// Builds Iceberg tables for the tests that read them.
 pub mod iceberg_fixture;
-/// Captures the warnings that a test logs.
-pub mod logs;
 /// Builds plugin archives for the plugin tests.
 pub mod plugins;
 

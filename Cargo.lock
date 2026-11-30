@@ -1383,7 +1383,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tracing",
  "typetag",
  "url",
 ]
@@ -1618,7 +1617,6 @@ dependencies = [
  "tokio",
  "tracing",
  "typetag",
- "url",
 ]
 
 [[package]]

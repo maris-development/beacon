@@ -25,8 +25,6 @@ use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{not_impl_err, Statistics};
 use datafusion::datasource::TableType;
-use datafusion::execution::object_store::ObjectStoreRegistry;
-use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::logical_expr::dml::InsertOp;
 use datafusion::logical_expr::TableProviderFilterPushDown;
 use datafusion::physical_plan::ExecutionPlan;
@@ -36,7 +34,6 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::definition::IcebergTableDefinition;
 use crate::provider::{open_iceberg_table, resolve_metadata_location, OpenedTable};
-use crate::storage::{register_store, store_key};
 
 /// The table as one metadata file describes it.
 struct CurrentTable {
@@ -52,12 +49,10 @@ pub struct BeaconIcebergTable {
     definition: IcebergTableDefinition,
     /// The pinned snapshot for time travel, if the table OPTIONS named one.
     snapshot_id: Option<i64>,
-    /// The runtime's object-store registry. It outlives any one session, and it
-    /// rebuilds a store after a secret change.
-    registry: Arc<dyn ObjectStoreRegistry>,
-    /// The URL of the store the table location names.
-    store_url: ObjectStoreUrl,
-    /// Path of the table directory inside that store.
+    /// Beacon's datasets store, resolved when the table was registered. It comes
+    /// from the runtime's object-store registry, which outlives any one session.
+    store: Arc<dyn ObjectStore>,
+    /// Path of the table directory inside `store`.
     prefix: String,
     current: RwLock<CurrentTable>,
     /// The runtime the refresh runs on. `TableProvider::schema` is synchronous,
@@ -75,8 +70,7 @@ impl std::fmt::Debug for CurrentTable {
 
 impl BeaconIcebergTable {
     pub fn new(
-        registry: Arc<dyn ObjectStoreRegistry>,
-        store_url: ObjectStoreUrl,
+        store: Arc<dyn ObjectStore>,
         prefix: String,
         definition: IcebergTableDefinition,
         snapshot_id: Option<i64>,
@@ -86,8 +80,7 @@ impl BeaconIcebergTable {
         Self {
             definition,
             snapshot_id,
-            registry,
-            store_url,
+            store,
             prefix,
             current: RwLock::new(CurrentTable {
                 metadata_location: opened.metadata_location,
@@ -108,32 +101,17 @@ impl BeaconIcebergTable {
             .expect("iceberg table state is not poisoned")
     }
 
-    /// Look up the table's store in the registry, and make it the store that data reads use.
-    ///
-    /// The registry gives a new store after a secret change, so each query reads
-    /// with the current credentials.
-    fn current_store(&self) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
-        let store = self.registry.get_store(self.store_url.as_ref())?;
-        register_store(
-            &store_key(self.store_url.as_str(), &self.prefix),
-            store.clone(),
-        );
-        Ok(store)
-    }
-
     /// Re-resolve the current metadata file and, if it moved, rebuild the
     /// provider from it.
     async fn refresh(&self) -> anyhow::Result<()> {
-        let store = self.current_store()?;
-        let metadata_location = resolve_metadata_location(&store, &self.prefix).await?;
+        let metadata_location = resolve_metadata_location(&self.store, &self.prefix).await?;
         if metadata_location == self.current().metadata_location {
             return Ok(());
         }
 
         let opened = open_iceberg_table(
-            store,
-            &self.store_url,
-            &self.prefix,
+            self.store.clone(),
+            &self.definition.location,
             Some(&metadata_location),
             self.snapshot_id,
         )
@@ -204,8 +182,6 @@ impl TableProvider for BeaconIcebergTable {
         // Deliberately *not* refreshed: this reads the metadata file the planner
         // resolved in `schema()`, so the projection indexes it computed still
         // name the same columns.
-        // Data reads use the store the registry gives now.
-        self.current_store()?;
         let provider = self.current().provider.clone();
         provider.scan(state, projection, filters, limit).await
     }

@@ -106,10 +106,20 @@ impl TableFunctionImpl for ReadDeltaFunc {
         })?;
         let state = ctx.state();
         let listing_factory = state.config().get_extension::<ListingFactory>().expect("");
-        let (store_url, path, store) = listing_factory.resolve_store_path(&state, &location)?;
+        let store_url = listing_factory.parse_to_store(&state, &location).ok_or(
+            datafusion::error::DataFusionError::External(
+                "failed to parse location to store".into(),
+            ),
+        )?;
+        let store = state
+            .runtime_env()
+            .object_store_registry
+            .get_store(store_url.as_ref())
+            .map_err(|e| datafusion::error::DataFusionError::External(e.into()))?;
+        let open_location = location.clone();
         let provider = tokio::task::block_in_place(|| {
             self.runtime_handle.block_on(async move {
-                open_delta_provider(ctx, store, &store_url, &path, time_travel).await
+                open_delta_provider(ctx, store, &open_location, time_travel).await
             })
         })
         .map_err(|e| datafusion::error::DataFusionError::External(e.into()))?;

@@ -4,8 +4,8 @@
 //! files, manifest lists and manifests) plus data files — not a file glob — so
 //! it cannot use Beacon's listing-table machinery. Instead this crate builds an
 //! Iceberg `TableProvider` via the `iceberg` / `iceberg-datafusion` crates from
-//! the Apache iceberg-rust project, reading every byte through the object store
-//! that the table location names, so local-FS and S3 both work transparently.
+//! the Apache iceberg-rust project, reading every byte through Beacon's datasets
+//! store, so local-FS and S3 both work transparently.
 //!
 //! Two surfaces are exposed:
 //! - [`ReadIcebergFunc`], the `read_iceberg(...)` table function for ad-hoc queries.

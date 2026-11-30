@@ -12,8 +12,8 @@
 //! To give each table a unique registry key we mint a synthetic
 //! `beacon-delta://<hash>/` URL per table location and register a matching
 //! [`LogStoreFactory`] for the `beacon-delta` scheme. The object store we hand to
-//! delta-rs is the store the table location resolves to (from the session's
-//! object-store registry) wrapped in a [`PrefixStore`] scoped to the table directory, so
+//! delta-rs is Beacon's datasets store (resolved from the session's object-store
+//! registry) wrapped in a [`PrefixStore`] scoped to the table directory, so
 //! local-FS and S3 both work transparently and commit safety derives from the
 //! underlying store (conditional-put), not the scheme.
 
@@ -22,6 +22,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Once};
 
 use anyhow::Context;
+use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::execution::context::SessionState;
 use datafusion::execution::object_store::ObjectStoreUrl;
@@ -230,10 +231,15 @@ fn ensure_logstore_factory_registered() {
     });
 }
 
-/// Trim the slashes around a path in a store, yielding the object path of the
-/// Delta table in that store (e.g. `/argo/tbl/` -> `argo/tbl`).
-fn location_to_prefix(path: &str) -> anyhow::Result<String> {
-    let trimmed = path.trim_matches('/');
+/// Strip an optional `scheme://` and leading slashes from a Beacon location,
+/// yielding the object path of the Delta table relative to the datasets store
+/// root (e.g. `datasets://argo/tbl` -> `argo/tbl`).
+fn location_to_prefix(location: &str) -> anyhow::Result<String> {
+    let without_scheme = match location.split_once("://") {
+        Some((_scheme, rest)) => rest,
+        None => location,
+    };
+    let trimmed = without_scheme.trim_matches('/');
     anyhow::ensure!(
         !trimmed.is_empty(),
         "Delta table location must not be empty"
@@ -241,38 +247,30 @@ fn location_to_prefix(path: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// The table as `store_url` plus the path in it, for error messages.
-fn table_location(store_url: &ObjectStoreUrl, path: &str) -> String {
-    format!("{}{}", store_url.as_str(), path.trim_matches('/'))
-}
-
 /// Mint the per-table synthetic URL whose authority uniquely identifies the
-/// store and table prefix, so its object store gets a distinct registry key.
-fn table_url(store_url: &ObjectStoreUrl, prefix: &str) -> anyhow::Result<Url> {
+/// table prefix, so its object store gets a distinct registry key.
+fn table_url(prefix: &str) -> anyhow::Result<Url> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    store_url.as_str().hash(&mut hasher);
     prefix.hash(&mut hasher);
     let host = format!("t{:016x}", hasher.finish());
     Url::parse(&format!("{BEACON_DELTA_SCHEME}://{host}/"))
         .with_context(|| format!("failed to build Delta table URL for {prefix:?}"))
 }
 
-/// Build (but do not yet expose) a loaded [`DeltaTable`] at `path` in `store`,
-/// scoped to the table's prefix.
+/// Build (but do not yet expose) a loaded [`DeltaTable`] for `location`, backed
+/// by `datasets_store` scoped to the table's prefix.
 ///
 /// The returned table's `log_store` already carries the prefixed store, so the
 /// caller registers it with the session and turns it into a provider.
 async fn load_delta_table(
     store: Arc<dyn ObjectStore>,
-    store_url: &ObjectStoreUrl,
-    path: &str,
+    location: &str,
     time_travel: Option<TimeTravel>,
 ) -> anyhow::Result<deltalake::DeltaTable> {
     ensure_logstore_factory_registered();
 
-    let prefix = location_to_prefix(path)?;
-    let url = table_url(store_url, &prefix)?;
-    let location = table_location(store_url, &prefix);
+    let prefix = location_to_prefix(location)?;
+    let url = table_url(&prefix)?;
 
     // Scope Beacon's datasets store to the table directory. The synthetic URL has
     // an empty path, so delta-rs adds no further prefix and resolves data files
@@ -308,19 +306,19 @@ async fn load_delta_table(
         .with_context(|| format!("failed to open Delta table at {location:?}"))
 }
 
-/// Open the Delta table at `path` in `store` and return a DataFusion [`TableProvider`].
+/// Open a Delta table at `location` and return a DataFusion [`TableProvider`].
 ///
 /// The provider supports reads, time travel (via `time_travel`), and
-/// `INSERT INTO` (append/overwrite) natively through delta-rs. `store_url` names
-/// `store`; [`resolve_store_path`](beacon_datafusion_ext::listing_factory::ListingFactory::resolve_store_path) gives both from a `LOCATION`.
+/// `INSERT INTO` (append/overwrite) natively through delta-rs. `location` is
+/// resolved against Beacon's datasets store, so both local-FS and S3 backends
+/// work without extra configuration.
 pub async fn open_delta_provider(
     ctx: Arc<SessionContext>,
     store: Arc<dyn ObjectStore>,
-    store_url: &ObjectStoreUrl,
-    path: &str,
+    location: &str,
     time_travel: Option<TimeTravel>,
 ) -> anyhow::Result<Arc<dyn TableProvider>> {
-    reopen_delta_provider(&ctx.state(), store, store_url, path, time_travel).await
+    reopen_delta_provider(&ctx.state(), store, location, time_travel).await
 }
 
 /// Re-open a Delta table from an active query [`Session`] and return a fresh
@@ -333,8 +331,7 @@ pub async fn open_delta_provider(
 pub async fn reopen_delta_provider(
     session: &dyn Session,
     store: Arc<dyn ObjectStore>,
-    store_url: &ObjectStoreUrl,
-    path: &str,
+    location: &str,
     time_travel: Option<TimeTravel>,
 ) -> anyhow::Result<Arc<dyn TableProvider>> {
     let session_state = session
@@ -342,7 +339,7 @@ pub async fn reopen_delta_provider(
         .downcast_ref::<SessionState>()
         .context("Delta table requires a DataFusion SessionState")?;
 
-    let table = load_delta_table(store, store_url, path, time_travel).await?;
+    let table = load_delta_table(store, location, time_travel).await?;
 
     // Register the table's (prefixed) object store under its unique synthetic URL
     // so the scan plan can resolve data-file URLs at execution time. Keyed by
@@ -356,10 +353,7 @@ pub async fn reopen_delta_provider(
         .table_provider()
         .with_session(Arc::new(session_state.clone()))
         .await
-        .with_context(|| {
-            let location = table_location(store_url, path);
-            format!("failed to build Delta provider for {location:?}")
-        })?;
+        .with_context(|| format!("failed to build Delta provider for {location:?}"))?;
 
     Ok(provider)
 }
@@ -369,26 +363,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn location_to_prefix_strips_slashes() {
+    fn location_to_prefix_strips_scheme_and_slashes() {
+        assert_eq!(
+            location_to_prefix("datasets://argo/tbl").unwrap(),
+            "argo/tbl"
+        );
         assert_eq!(location_to_prefix("/argo/tbl/").unwrap(), "argo/tbl");
         assert_eq!(location_to_prefix("argo/tbl").unwrap(), "argo/tbl");
-        assert!(location_to_prefix("").is_err());
+        assert!(location_to_prefix("datasets://").is_err());
     }
 
     #[test]
-    fn distinct_tables_get_distinct_authorities() {
-        let datasets = ObjectStoreUrl::parse("datasets://").unwrap();
-        let other = ObjectStoreUrl::parse("s3://other").unwrap();
-        let a = table_url(&datasets, "argo/a").unwrap();
-        let b = table_url(&datasets, "argo/b").unwrap();
+    fn distinct_prefixes_get_distinct_authorities() {
+        let a = table_url("argo/a").unwrap();
+        let b = table_url("argo/b").unwrap();
         assert_ne!(a.authority(), b.authority());
-        // The same prefix in another store is another table.
-        assert_ne!(
-            table_url(&other, "argo/a").unwrap().authority(),
-            a.authority()
-        );
         // Same prefix is stable (idempotent registration relies on this).
-        assert_eq!(table_url(&datasets, "argo/a").unwrap(), a);
+        assert_eq!(table_url("argo/a").unwrap(), a);
     }
 
     #[test]
@@ -447,8 +438,11 @@ mod tests {
     }
 
     #[test]
-    fn location_to_prefix_rejects_slash_only() {
+    fn location_to_prefix_rejects_whitespace_and_slash_only() {
         assert!(location_to_prefix("///").is_err());
+        assert!(location_to_prefix("s3://").is_err());
+        // A bare scheme with only slashes after it is empty too.
+        assert!(location_to_prefix("file:////").is_err());
     }
 
     #[tokio::test]

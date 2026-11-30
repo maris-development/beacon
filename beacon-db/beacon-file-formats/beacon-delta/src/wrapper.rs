@@ -65,12 +65,25 @@ impl BeaconDeltaTable {
             .config()
             .get_extension::<ListingFactory>()
             .expect("");
-        let (store_url, path, store) =
-            listing_factory.resolve_store_path(session, &self.definition.location)?;
+        let store_url = listing_factory
+            .parse_to_store(session, &self.definition.location)
+            .ok_or(datafusion::error::DataFusionError::External(
+                "failed to parse location to store".into(),
+            ))?;
+        let store = session
+            .runtime_env()
+            .object_store_registry
+            .get_store(store_url.as_ref())
+            .map_err(|e| datafusion::error::DataFusionError::External(e.into()))?;
 
-        reopen_delta_provider(session, store, &store_url, &path, self.time_travel.clone())
-            .await
-            .map_err(|e| DataFusionError::External(e.into()))
+        reopen_delta_provider(
+            session,
+            store,
+            &self.definition.location,
+            self.time_travel.clone(),
+        )
+        .await
+        .map_err(|e| DataFusionError::External(e.into()))
     }
 }
 

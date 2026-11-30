@@ -40,21 +40,21 @@ impl TableDefinition for DeltaTableDefinition {
             .config()
             .get_extension::<ListingFactory>()
             .expect("Delta table requires a ListingFactory extension");
-        let (store_url, path, store) =
-            listing_factory.resolve_store_path(&state, &self.location)?;
-        if listing_factory
-            .default_store_url()
-            .is_some_and(|datasets| *datasets != store_url)
-        {
-            tracing::warn!(table = %self.name, store = %store_url, "table location names its own store; before this release it read the datasets store");
-        }
+        let store_url = listing_factory
+            .parse_to_store(&state, &self.location)
+            .ok_or(anyhow::anyhow!(
+                "Delta table requires a resolvable object store for location {}",
+                self.location
+            ))?;
+        // The datasets store is resolved from the session's object-store registry by
+        // `store_url` inside `open_delta_provider`; nothing extra is needed here.
         let time_travel = TimeTravel::from_options(&self.options)?;
+        let store = state.runtime_env().object_store(store_url)?;
 
         let provider = open_delta_provider(
             context.clone(),
-            store,
-            &store_url,
-            &path,
+            store.clone(),
+            &self.location,
             time_travel.clone(),
         )
         .await?;

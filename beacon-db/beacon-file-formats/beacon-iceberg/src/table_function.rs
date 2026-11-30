@@ -111,11 +111,21 @@ impl TableFunctionImpl for ReadIcebergFunc {
                     "read_iceberg requires a ListingFactory extension"
                 )
             })?;
-        let (store_url, path, store) = listing_factory.resolve_store_path(&state, &location)?;
+        let store_url = listing_factory.parse_to_store(&state, &location).ok_or(
+            datafusion::error::DataFusionError::External(
+                "failed to parse location to store".into(),
+            ),
+        )?;
+        let store = state
+            .runtime_env()
+            .object_store_registry
+            .get_store(store_url.as_ref())
+            .map_err(|e| datafusion::error::DataFusionError::External(e.into()))?;
 
+        let open_location = location.clone();
         let opened = tokio::task::block_in_place(|| {
             self.runtime_handle.block_on(async move {
-                open_iceberg_table(store, &store_url, &path, None, snapshot_id).await
+                open_iceberg_table(store, &open_location, None, snapshot_id).await
             })
         })
         .map_err(|e| datafusion::error::DataFusionError::External(e.into()))?;

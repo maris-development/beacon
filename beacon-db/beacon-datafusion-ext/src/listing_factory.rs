@@ -1,7 +1,4 @@
-use std::{
-    path::{Component, PathBuf, Prefix},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use datafusion::{
     catalog::Session, datasource::listing::ListingTableUrl, error::DataFusionError,
@@ -9,6 +6,10 @@ use datafusion::{
 };
 use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use object_store::ObjectMeta;
+use url::Url;
+
+use crate::listing_url_resolver::scheme_of;
+use crate::object_store_registry::store_key_url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootStore {
@@ -34,61 +35,6 @@ impl DefaultStore {
     pub fn new(url: ObjectStoreUrl, root: RootStore) -> Self {
         Self { url, root }
     }
-}
-
-/// Gives a local path as a path in the `file://` store.
-///
-/// A relative path is absolute against the current directory. The result has no `.` or `..`
-/// components, `/` only and no leading `/`; on Windows it keeps the drive (`C:/data`), as in
-/// `file:///C:/data`. A Windows network path (`\\server\share`) fails.
-fn local_store_path(location: &str) -> datafusion::error::Result<String> {
-    if is_network_path(location) {
-        return Err(network_path_error());
-    }
-    let location = crate::listing_url_resolver::strip_windows_verbatim_prefix(location);
-    let absolute = std::path::absolute(location.as_ref()).map_err(|e| {
-        DataFusionError::Execution(format!("failed to absolutize path {location}: {e}"))
-    })?;
-    let mut normal = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            // `//server/share` on Windows has a UNC prefix but no `\\` text.
-            Component::Prefix(prefix)
-                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
-            {
-                return Err(network_path_error());
-            }
-            Component::CurDir => {}
-            // `pop` stops at the root.
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    Ok(normal
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches('/')
-        .to_string())
-}
-
-/// True when `location` is a Windows network path: `\\server\share\...` or
-/// `\\?\UNC\server\share\...`. A verbatim drive path (`\\?\C:\...`) is not one.
-fn is_network_path(location: &str) -> bool {
-    match location.strip_prefix(r"\\?\") {
-        Some(rest) => rest
-            .get(..4)
-            .is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\")),
-        None => location.starts_with(r"\\"),
-    }
-}
-
-fn network_path_error() -> DataFusionError {
-    DataFusionError::Execution(
-        "network paths are not supported for this table location; map the share to a drive letter"
-            .to_string(),
-    )
 }
 
 pub fn try_listing_factory_from_session(session: &dyn Session) -> Option<Arc<ListingFactory>> {
@@ -201,28 +147,20 @@ impl ListingFactory {
         )
     }
 
-    /// Resolve `location` into the URL of the store that holds it, the path in that
-    /// store, and the store.
-    ///
-    /// The rule is [`beacon_object_store::resolve_location`]. In dynamic mode a path
-    /// with no scheme is in the `file://` store. The session registry builds a missing
-    /// store. The path has no leading `/`.
-    pub fn resolve_store_path(
-        &self,
-        session: &dyn Session,
-        location: &str,
-    ) -> datafusion::error::Result<(ObjectStoreUrl, String, Arc<dyn object_store::ObjectStore>)>
-    {
-        let resolved = beacon_object_store::resolve_location(self.default_store_url(), location)?;
-        let (store_url, path) = match resolved.store_url {
-            Some(url) => (url, resolved.path.trim_start_matches('/').to_string()),
-            None => (
-                ObjectStoreUrl::parse("file://")?,
-                local_store_path(&resolved.path)?,
-            ),
-        };
-        let store = session.runtime_env().object_store(&store_url)?;
-        Ok((store_url, path, store))
+    pub fn parse_to_store(&self, _session: &dyn Session, path: &str) -> Option<ObjectStoreUrl> {
+        match &self.default_store {
+            // Configured: everything lives in the default store.
+            Some(default) => Some(default.url.clone()),
+            // Dynamic: derive the store from the path's own scheme, or the local
+            // filesystem store when the path carries no scheme.
+            None => match scheme_of(path) {
+                Some(_) => {
+                    let url = Url::parse(path).ok()?;
+                    ObjectStoreUrl::parse(store_key_url(&url).as_str()).ok()
+                }
+                None => ObjectStoreUrl::parse("file://").ok(),
+            },
+        }
     }
 
     pub fn rewrite_path(&self, path: &str) -> String {
@@ -323,7 +261,6 @@ impl ObjectListing {
 #[cfg(test)]
 mod tests {
     use datafusion::execution::context::SessionContext;
-    use url::Url;
 
     use super::*;
 
@@ -476,149 +413,43 @@ mod tests {
         );
     }
 
-    // ---- resolve_store_path ----------------------------------------------
+    // ---- parse_to_store --------------------------------------------------
 
-    /// A session with in-memory stores at `datasets://` and `s3://bucket`.
-    fn session_with_stores() -> SessionContext {
+    #[test]
+    fn configured_parse_to_store_always_returns_the_default_store() {
         let ctx = SessionContext::new();
-        for url in ["datasets://", "s3://bucket"] {
-            ctx.runtime_env().register_object_store(
-                &Url::parse(url).unwrap(),
-                Arc::new(object_store::memory::InMemory::new()),
-            );
-        }
-        ctx
-    }
-
-    fn store_path(store: &str, path: &str) -> (ObjectStoreUrl, String) {
-        (ObjectStoreUrl::parse(store).unwrap(), path.to_string())
-    }
-
-    /// The store URL and path that `resolve_store_path` gives for `location`.
-    fn resolved(
-        factory: &ListingFactory,
-        session: &dyn Session,
-        location: &str,
-    ) -> (ObjectStoreUrl, String) {
-        let (url, path, _store) = factory.resolve_store_path(session, location).unwrap();
-        (url, path)
-    }
-
-    #[test]
-    fn configured_resolve_store_path_follows_the_rule() {
-        let ctx = session_with_stores();
         let state = ctx.state();
         let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
-        for (location, store, path) in [
-            ("argo/a.nc", "datasets://", "argo/a.nc"),
-            ("/abs/a.nc", "datasets://", "abs/a.nc"),
-            ("datasets:///argo/a.nc", "datasets://", "argo/a.nc"),
-            ("s3://bucket/a.nc", "s3://bucket", "a.nc"),
-        ] {
+        let datasets = ObjectStoreUrl::parse("datasets://").unwrap();
+        // The path is irrelevant when a default store is configured.
+        for path in ["argo/a.nc", "s3://bucket/a.nc", "/abs/a.nc"] {
             assert_eq!(
-                resolved(&factory, &state, location),
-                store_path(store, path),
-                "location={location}"
+                factory.parse_to_store(&state, path),
+                Some(datasets.clone()),
+                "path={path}"
             );
         }
     }
 
     #[test]
-    fn dynamic_resolve_store_path_derives_the_store_from_the_scheme() {
-        let ctx = session_with_stores();
+    fn dynamic_parse_to_store_derives_the_store_from_the_scheme() {
+        let ctx = SessionContext::new();
         let state = ctx.state();
         let factory = ListingFactory::dynamic();
+        // A schemed path resolves to its own scheme://authority store key.
         assert_eq!(
-            resolved(&factory, &state, "s3://bucket/prefix/a.parquet"),
-            store_path("s3://bucket", "prefix/a.parquet")
+            factory.parse_to_store(&state, "s3://bucket/prefix/a.parquet"),
+            Some(ObjectStoreUrl::parse("s3://bucket").unwrap())
         );
-        // A path with no scheme is an absolute path in the local filesystem store.
-        for location in ["/abs/argo/a.nc", "argo/tbl"] {
-            let absolute = std::path::absolute(location).unwrap();
-            let file_url = Url::from_file_path(&absolute).unwrap();
-            let expected = file_url.path().trim_start_matches('/').to_string();
-            assert_eq!(
-                resolved(&factory, &state, location),
-                store_path("file://", &expected),
-                "location={location}"
-            );
-        }
-        let (_, relative) = resolved(&factory, &state, "argo/tbl");
-        assert_ne!(relative, "argo/tbl");
-        assert!(relative.ends_with("argo/tbl"), "{relative}");
-    }
-
-    #[test]
-    fn dynamic_resolve_store_path_removes_dot_components() {
-        let ctx = session_with_stores();
-        let state = ctx.state();
-        let factory = ListingFactory::dynamic();
-        let cwd = std::env::current_dir().unwrap();
-        let parent = cwd.parent().unwrap_or(&cwd).to_path_buf();
-        for (location, expected) in [
-            ("../x", parent.join("x")),
-            ("a/./b/../c", cwd.join("a").join("c")),
-        ] {
-            let file_url = Url::from_file_path(&expected).unwrap();
-            let expected = file_url.path().trim_start_matches('/').to_string();
-            assert_eq!(
-                resolved(&factory, &state, location),
-                store_path("file://", &expected),
-                "location={location}"
-            );
-        }
-    }
-
-    #[test]
-    fn network_path_text_is_detected() {
-        for location in [
-            r"\\server\share\tbl",
-            r"\\?\UNC\server\share\tbl",
-            r"\\?\unc\server\share\tbl",
-        ] {
-            assert!(is_network_path(location), "location={location}");
-        }
-        for location in [
-            r"\\?\C:\data\tbl",
-            r"C:\data\tbl",
-            "/data/tbl",
-            "data/tbl",
-            r"\data\tbl",
-        ] {
-            assert!(!is_network_path(location), "location={location}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dynamic_resolve_store_path_refuses_a_network_path() {
-        let ctx = session_with_stores();
-        let factory = ListingFactory::dynamic();
-        for location in [
-            r"\\server\share\tbl",
-            r"\\?\UNC\server\share\tbl",
-            "//server/share/tbl",
-        ] {
-            let err = factory
-                .resolve_store_path(&ctx.state(), location)
-                .err()
-                .unwrap_or_else(|| panic!("location={location} resolves"))
-                .to_string();
-            assert!(
-                err.contains("network paths are not supported for this table location; map the share to a drive letter"),
-                "location={location}, err={err}"
-            );
-        }
-    }
-
-    #[test]
-    fn resolve_store_path_fails_for_a_store_the_registry_cannot_give() {
-        let ctx = session_with_stores();
-        let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
-        assert!(
-            factory
-                .resolve_store_path(&ctx.state(), "s3://missing/a.nc")
-                .is_err()
+        // A schemeless path — relative or absolute — is a local filesystem path.
+        let file_store = ObjectStoreUrl::parse("file://").unwrap();
+        assert_eq!(
+            factory.parse_to_store(&state, "argo/a.nc"),
+            Some(file_store.clone())
+        );
+        assert_eq!(
+            factory.parse_to_store(&state, "/abs/argo/a.nc"),
+            Some(file_store)
         );
     }
 
