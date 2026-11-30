@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use beacon_datafusion_ext::scan_adapt::BatchAdapter;
-use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+use beacon_datafusion_ext::expr_adapter::BatchAdapter;
 use beacon_nd_dataset::{
     Dimensions as DatasetDimensions, NdArrowArray as DatasetArray, NdRecordBatch as DatasetBatch,
 };
@@ -15,6 +14,7 @@ use beacon_nd_encoding::{
     NdRecordBatch as EncodedBatch,
 };
 use datafusion::error::{DataFusionError, Result};
+use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 
 /// How the chunks of one file become batches of the scan.
 #[derive(Debug)]
@@ -31,15 +31,19 @@ impl FileOutput {
     /// `chunk_schema` is the schema of the chunks of the file, from `ChunkReader::schema`.
     /// `output_schema` is the encoded schema that the scan emits.
     /// The chunks can hold more variables than the projection names. The output drops them.
-    pub(crate) fn try_new(chunk_schema: &Schema, output_schema: &SchemaRef) -> Result<Self> {
+    /// `factory` is the expression adapter of the scan. It decides each cast.
+    pub(crate) fn try_new(
+        chunk_schema: &Schema,
+        output_schema: &SchemaRef,
+        factory: &dyn PhysicalExprAdapterFactory,
+    ) -> Result<Self> {
         let adapter = if output_schema.fields().is_empty() {
             None
         } else {
-            // Every column is nd-encoded and casts leniently, so the strict rule is never asked.
             Some(BatchAdapter::try_new(
                 Arc::clone(output_schema),
-                &encoded_schema(chunk_schema),
-                &DefaultArrowTypeWidening::new(),
+                &Arc::new(encoded_schema(chunk_schema)),
+                factory,
             )?)
         };
         Ok(Self {
@@ -70,9 +74,13 @@ impl FileOutput {
             columns,
             to_encoded_dimensions(batch.target())?,
         )?;
-        adapter.adapt(&encode_nd_record_batch(&nd)?).map_err(|e| {
-            DataFusionError::Execution(format!("failed to adapt the batch to the scan schema: {e}"))
-        })
+        adapter
+            .adapt_batch(&encode_nd_record_batch(&nd)?)
+            .map_err(|e| {
+                DataFusionError::Execution(format!(
+                    "failed to adapt the batch to the scan schema: {e}"
+                ))
+            })
     }
 }
 
@@ -96,13 +104,19 @@ fn to_encoded_dimensions(dims: &DatasetDimensions) -> Result<EncodedDimensions> 
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{Array, AsArray, Float32Array};
+    use arrow::array::{Array, AsArray, Float32Array, StringArray};
     use arrow::datatypes::{DataType, Float64Type, Schema, SchemaRef};
+    use beacon_datafusion_ext::type_widening::{
+        ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
+    };
     use beacon_nd_dataset::{
         ChunkGrid, ChunkReader, Dimension, Dimensions, MemoryDataset, MemoryVariable, NdArrowArray,
         NdDataset, select_columns,
     };
     use beacon_nd_encoding::encoding::{decode_nd_array, decode_nd_record_batch};
+    use datafusion::physical_expr_adapter::{
+        DefaultPhysicalExprAdapterFactory, PhysicalExprAdapterFactory,
+    };
 
     use super::FileOutput;
     use crate::tests::fixtures::{encoded, grid_dataset};
@@ -119,9 +133,27 @@ mod tests {
         reader.read(&reader.grid().chunk(k)).await.unwrap()
     }
 
-    /// The output of `dataset` for the projected `schema`.
+    /// The output of `dataset` for the projected `schema`, with the strict default rule.
     fn output_of(dataset: &dyn NdDataset, schema: &SchemaRef) -> FileOutput {
-        FileOutput::try_new(reader(dataset).schema(), schema).unwrap()
+        let factory = DefaultArrowTypeWidening::new().physical_expr_adapter_factory();
+        output_with(dataset, schema, factory.as_ref()).unwrap()
+    }
+
+    /// The output of `dataset` for the projected `schema`, with `factory`.
+    fn output_with(
+        dataset: &dyn NdDataset,
+        schema: &SchemaRef,
+        factory: &dyn PhysicalExprAdapterFactory,
+    ) -> datafusion::error::Result<FileOutput> {
+        FileOutput::try_new(reader(dataset).schema(), schema, factory)
+    }
+
+    /// A dataset with one text variable `temp` that holds "1.5" and "abc".
+    fn text_dataset() -> MemoryDataset {
+        let x = Dimensions::try_new([Dimension::new("x", 2)]).unwrap();
+        let values = Arc::new(StringArray::from(vec!["1.5", "abc"]));
+        let temp = MemoryVariable::new("temp", NdArrowArray::try_new(values, x).unwrap());
+        MemoryDataset::try_new("a.nd", vec![temp]).unwrap()
     }
 
     /// The grid fixture with no variable: each chunk has 12 rows and no column.
@@ -230,5 +262,32 @@ mod tests {
             temp.values().as_primitive::<Float64Type>().values(),
             &[1.0, 2.0, 3.0]
         );
+    }
+
+    /// A Beacon factory casts an nd column leniently, also under the strict rule.
+    #[tokio::test]
+    async fn a_value_that_does_not_cast_reads_as_null() {
+        let dataset = text_dataset();
+        let schema = encoded(&[("temp", DataType::Float64)]);
+
+        let output = output_of(&dataset, &schema);
+        let batch = output.finish(&chunk(&dataset, 0).await).unwrap();
+
+        let temp = decode_nd_array(batch.column(0), 0).unwrap();
+        let values = temp.values().as_primitive::<Float64Type>();
+        assert_eq!(values.value(0), 1.5);
+        assert!(values.is_null(1), "\"abc\" reads as null");
+    }
+
+    /// The factory of the scan decides the cast. DataFusion's own factory casts strictly.
+    #[tokio::test]
+    async fn the_scan_factory_decides_the_cast() {
+        let dataset = text_dataset();
+        let schema = encoded(&[("temp", DataType::Float64)]);
+
+        let output = output_with(&dataset, &schema, &DefaultPhysicalExprAdapterFactory).unwrap();
+        let result = output.finish(&chunk(&dataset, 0).await);
+
+        assert!(result.is_err(), "the strict cast must report \"abc\"");
     }
 }

@@ -11,6 +11,7 @@ use beacon_nd_dataset::{ChunkGrid, ChunkReader, NdDataset, NdRecordBatch, select
 use datafusion::common::internal_err;
 use datafusion::error::Result;
 use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use datafusion_datasource::PartitionedFile;
 use datafusion_datasource::morsel::{Morsel, MorselPlan, MorselPlanner, Morselizer};
 use futures::StreamExt;
@@ -40,6 +41,8 @@ pub(crate) struct ScanContext {
     pub filter_schema: SchemaRef,
     /// The variables that the scan reads from each file.
     pub read: ReadPlan,
+    /// The expression adapter that maps each file onto `output_schema`.
+    pub adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
     /// The approximate row count of one chunk.
     pub batch_size: usize,
     /// The filter of the scan, for the chunk prune.
@@ -257,7 +260,11 @@ async fn open_entry(
         ChunkGrid::try_new(grid_source.as_ref(), context.batch_size).map_err(to_datafusion)?;
     // The reader checks that each variable lies on the grid, so it comes before the prune.
     let reader = ChunkReader::try_new(dataset.as_ref(), grid).map_err(to_datafusion)?;
-    let output = FileOutput::try_new(reader.schema(), &context.output_schema)?;
+    let output = FileOutput::try_new(
+        reader.schema(),
+        &context.output_schema,
+        context.adapter_factory.as_ref(),
+    )?;
     let chunks = select_chunks(context, dataset.as_ref(), reader.grid(), slice).await;
     if chunks.is_empty() {
         return Ok(None);
@@ -362,6 +369,9 @@ mod tests {
     use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
     use arrow::record_batch::RecordBatch;
+    use beacon_datafusion_ext::type_widening::{
+        ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
+    };
     use beacon_nd_dataset::{GridSelection, MemoryDataset};
     use beacon_nd_encoding::encoding::decode_nd_record_batch;
     use beacon_nd_execution::NdRecordBatchExt;
@@ -453,6 +463,7 @@ mod tests {
             store: Arc::new(InMemory::new()),
             filter_schema: logical_projection(&output_schema).unwrap(),
             read: ReadPlan::new(&output_schema, table_columns),
+            adapter_factory: DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
             output_schema,
             batch_size,
             predicate,
