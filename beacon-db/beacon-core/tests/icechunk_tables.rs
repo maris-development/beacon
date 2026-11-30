@@ -213,25 +213,6 @@ async fn icechunk_refuses_file_scheme_with_a_datasets_store() {
     );
 }
 
-/// A secret change makes the table open its repository again, and the table
-/// still reads.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_table_reads_after_a_secret_change() {
-    let rt: TestRuntime = common::runtime("icechunk-secret-change").await;
-
-    let rel = format!("icechunk_secret_{}", std::process::id());
-    let (location, _) = write_fixture(rt.datasets_dir(), &rel).await;
-    rt.sql(&format!(
-        "CREATE EXTERNAL TABLE secret_tip STORED AS ICECHUNK LOCATION '{location}'"
-    ))
-    .await;
-
-    rt.sql("CREATE SECRET other (TYPE S3, KEY_ID 'AK', SECRET 'SK', SCOPE 's3://other')")
-        .await;
-    let count = scalar_i64(&rt.sql("SELECT count(*) FROM secret_tip").await);
-    assert_eq!(count, fixture::ROWS as i64);
-}
-
 /// Recursively copy a directory tree.
 fn copy_dir(source: &Path, target: &Path) {
     std::fs::create_dir_all(target).unwrap();

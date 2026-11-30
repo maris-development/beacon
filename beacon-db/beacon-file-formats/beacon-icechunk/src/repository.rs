@@ -8,15 +8,10 @@ use std::sync::Arc;
 use anyhow::Context;
 use beacon_arrow_zarr::util::ZarrStorage;
 use beacon_datafusion_ext::listing_factory::{ListingFactory, RootStore};
-use beacon_datafusion_ext::object_store_registry::{parse_config_bool, s3_config};
-use beacon_datafusion_ext::secrets::{Secret, SecretStore};
 use datafusion::catalog::Session;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::object_store::ObjectStoreUrl;
-use object_store::ClientConfigKey;
-use object_store::aws::AmazonS3ConfigKey;
 use zarrs_icechunk::AsyncIcechunkStore;
-use zarrs_icechunk::icechunk::storage::{S3Credentials, S3Options, S3StaticCredentials};
 use zarrs_icechunk::icechunk::{
     Repository, format::SnapshotId, repository::VersionInfo, storage::Storage,
 };
@@ -125,8 +120,6 @@ pub enum RepositoryBackend {
     S3 {
         bucket: String,
         prefix: Option<String>,
-        /// Settings and credentials from the storage secret of the bucket.
-        access: S3Access,
     },
     Gcs {
         bucket: String,
@@ -155,7 +148,7 @@ impl std::fmt::Display for RepositoryBackend {
         };
         match self {
             RepositoryBackend::LocalFileSystem(path) => write!(f, "{}", path.display()),
-            RepositoryBackend::S3 { bucket, prefix, .. } => {
+            RepositoryBackend::S3 { bucket, prefix } => {
                 write!(f, "s3://{bucket}{}", suffix(prefix))
             }
             RepositoryBackend::Gcs { bucket, prefix } => {
@@ -167,85 +160,6 @@ impl std::fmt::Display for RepositoryBackend {
                 prefix,
             } => write!(f, "az://{account}/{container}{}", suffix(prefix)),
             RepositoryBackend::Http { base_url } => write!(f, "{base_url}"),
-        }
-    }
-}
-
-/// The settings and credentials that an S3 storage secret gives an Icechunk
-/// backend. Without a secret, credentials come from the environment.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct S3Access {
-    /// Region, endpoint, `allow_http` and `skip_signature` (as `anonymous`).
-    pub options: S3Options,
-    pub access_key_id: Option<String>,
-    pub secret_access_key: Option<String>,
-    pub session_token: Option<String>,
-}
-
-// Manual Debug: never print credential values.
-impl std::fmt::Debug for S3Access {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3Access")
-            .field("options", &self.options)
-            .field("has_access_key_id", &self.access_key_id.is_some())
-            .field("has_secret_access_key", &self.secret_access_key.is_some())
-            .field("has_session_token", &self.session_token.is_some())
-            .finish()
-    }
-}
-
-impl S3Access {
-    /// Read the S3 settings of `secret`, as [`s3_config`] gives them. Keys that Icechunk has no
-    /// setting for are ignored.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a boolean value that `object_store` also refuses.
-    pub fn from_secret(secret: Option<&Secret>) -> anyhow::Result<Self> {
-        let mut access = Self::default();
-        let flag = |key: &AmazonS3ConfigKey, value: &str| {
-            parse_config_bool(value).with_context(|| {
-                format!("invalid boolean {value:?} for the S3 secret option {key:?}")
-            })
-        };
-        // No log for unknown keys: this runs on each location resolve.
-        for (key, value) in s3_config(secret).options {
-            match &key {
-                AmazonS3ConfigKey::AccessKeyId => access.access_key_id = Some(value),
-                AmazonS3ConfigKey::SecretAccessKey => access.secret_access_key = Some(value),
-                AmazonS3ConfigKey::Token => access.session_token = Some(value),
-                AmazonS3ConfigKey::Region => access.options.region = Some(value),
-                AmazonS3ConfigKey::Endpoint => access.options.endpoint_url = Some(value),
-                AmazonS3ConfigKey::SkipSignature => {
-                    access.options.anonymous = flag(&key, &value)?;
-                }
-                AmazonS3ConfigKey::Client(ClientConfigKey::AllowHttp) => {
-                    access.options.allow_http = flag(&key, &value)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(access)
-    }
-
-    /// The Icechunk credentials. A key pair gives static credentials; with
-    /// no keys, `skip_signature` gives anonymous access, else the environment.
-    fn credentials(&self) -> anyhow::Result<S3Credentials> {
-        match (&self.access_key_id, &self.secret_access_key) {
-            (Some(access_key_id), Some(secret_access_key)) => {
-                Ok(S3Credentials::Static(S3StaticCredentials {
-                    access_key_id: access_key_id.clone(),
-                    secret_access_key: secret_access_key.clone(),
-                    session_token: self.session_token.clone(),
-                    expires_after: None,
-                }))
-            }
-            (None, None) if self.options.anonymous => Ok(S3Credentials::Anonymous),
-            (None, None) => Ok(S3Credentials::FromEnv),
-            _ => anyhow::bail!(
-                "an S3 secret for an Icechunk repository needs both access_key_id \
-                 and secret_access_key"
-            ),
         }
     }
 }
@@ -266,12 +180,8 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 impl RepositoryBackend {
-    /// Map a resolved location URL onto an icechunk backend. An S3 backend
-    /// takes its settings and credentials from `secret`.
-    pub fn from_listing_url(
-        url: &ListingTableUrl,
-        secret: Option<&Secret>,
-    ) -> anyhow::Result<Self> {
+    /// Map a resolved location URL onto an icechunk backend.
+    pub fn from_listing_url(url: &ListingTableUrl) -> anyhow::Result<Self> {
         let inner = url.get_url();
         let host = || -> anyhow::Result<String> {
             inner
@@ -292,7 +202,6 @@ impl RepositoryBackend {
             "s3" | "s3a" => Ok(RepositoryBackend::S3 {
                 bucket: host()?,
                 prefix: non_empty(&path()),
-                access: S3Access::from_secret(secret)?,
             }),
             "gs" | "gcs" => Ok(RepositoryBackend::Gcs {
                 bucket: host()?,
@@ -344,9 +253,8 @@ impl RepositoryBackend {
 
     /// Build the icechunk storage this backend describes.
     ///
-    /// S3 credentials come from the bucket's storage secret, else from the
-    /// environment. GCS and Azure credentials come from the environment
-    /// (`GOOGLE_*`, `AZURE_*`).
+    /// Remote credentials are taken from the environment (`AWS_*`, `GOOGLE_*`,
+    /// `AZURE_*`), the same source the rest of Beacon's object stores use.
     pub async fn build_storage(&self) -> anyhow::Result<Arc<dyn Storage + Send + Sync>> {
         use zarrs_icechunk::icechunk::storage;
 
@@ -354,15 +262,11 @@ impl RepositoryBackend {
             RepositoryBackend::LocalFileSystem(path) => storage::new_local_filesystem_storage(path)
                 .await
                 .with_context(|| format!("failed to open Icechunk storage at {self}"))?,
-            RepositoryBackend::S3 {
-                bucket,
-                prefix,
-                access,
-            } => storage::new_s3_object_store_storage(
-                access.options.clone(),
+            RepositoryBackend::S3 { bucket, prefix } => storage::new_s3_object_store_storage(
+                storage::S3Options::default(),
                 bucket.clone(),
                 prefix.clone(),
-                Some(access.credentials()?),
+                Some(storage::S3Credentials::FromEnv),
                 vec![],
                 vec![],
             )
@@ -423,47 +327,29 @@ pub fn resolve_location(session: &dyn Session, location: &str) -> anyhow::Result
         .with_context(|| format!("failed to resolve Icechunk location {location:?}"))?;
 
     // A location that names its own backend (`s3://…`, `file://…`) maps straight
-    // onto it, with the storage secret of its bucket. A location resolved
+    // onto it, with credentials from the environment. A location resolved
     // against a *configured* datasets store carries Beacon's own scheme
     // (`datasets://`) instead, so the physical root that store maps to is what
     // decides the backend.
-    let datasets_url = listing_factory.default_store_url();
     let backend = match url.scheme() {
         // The scoped `file://` store has no native root for Icechunk.
-        "file" if datasets_url.is_some() => anyhow::bail!(
+        "file" if listing_factory.default_store_url().is_some() => anyhow::bail!(
             "an Icechunk location cannot use file:// with a datasets store; \
              use a path with no scheme"
         ),
         "file" | "s3" | "s3a" | "gs" | "gcs" | "az" | "abfs" | "abfss" | "azure" => {
-            let secret = session
-                .config()
-                .get_extension::<SecretStore>()
-                .and_then(|secrets| secrets.resolve_store(url.get_url()));
-            RepositoryBackend::from_listing_url(&url, secret.as_ref())?
+            RepositoryBackend::from_listing_url(&url)?
         }
-        // Only the datasets store maps to its native root.
-        _ if datasets_url.is_none_or(|datasets| *datasets == url.object_store()) => {
-            RepositoryBackend::from_root_store(
-                &listing_factory.native_read_root(&url)?,
-                url.prefix(),
-            )
-        }
-        _ => RepositoryBackend::from_listing_url(&url, None)?,
+        _ => RepositoryBackend::from_root_store(
+            &listing_factory.native_read_root(&url)?,
+            url.prefix(),
+        ),
     };
 
     Ok(ResolvedLocation {
         backend,
         object_store_url: url.object_store(),
     })
-}
-
-/// The change counter of the session's secrets, or 0 for a session with no
-/// secret store. A repository opened at another value can hold old credentials.
-pub fn secrets_generation(session: &dyn Session) -> u64 {
-    session
-        .config()
-        .get_extension::<SecretStore>()
-        .map_or(0, |secrets| secrets.generation())
 }
 
 /// Open the repository at `backend`, read only.
@@ -522,7 +408,6 @@ pub async fn version_storage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beacon_datafusion_ext::secrets::SecretType;
 
     fn url(s: &str) -> ListingTableUrl {
         ListingTableUrl::parse(s).unwrap()
@@ -609,24 +494,22 @@ mod tests {
     #[test]
     fn backends_are_derived_from_the_location_scheme() {
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("s3://bucket/repos/argo"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("s3://bucket/repos/argo")).unwrap(),
             RepositoryBackend::S3 {
                 bucket: "bucket".to_string(),
-                prefix: Some("repos/argo".to_string()),
-                access: S3Access::default()
+                prefix: Some("repos/argo".to_string())
             }
         );
         // A bucket root has no prefix.
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("s3://bucket/"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("s3://bucket/")).unwrap(),
             RepositoryBackend::S3 {
                 bucket: "bucket".to_string(),
-                prefix: None,
-                access: S3Access::default()
+                prefix: None
             }
         );
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("gs://bucket/argo"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("gs://bucket/argo")).unwrap(),
             RepositoryBackend::Gcs {
                 bucket: "bucket".to_string(),
                 prefix: Some("argo".to_string())
@@ -634,7 +517,7 @@ mod tests {
         );
         // Azure spends the first path segment on the container.
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("az://account/container/argo"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("az://account/container/argo")).unwrap(),
             RepositoryBackend::Azure {
                 account: "account".to_string(),
                 container: "container".to_string(),
@@ -642,7 +525,7 @@ mod tests {
             }
         );
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("file:///data/argo"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("file:///data/argo")).unwrap(),
             RepositoryBackend::LocalFileSystem(PathBuf::from("/data/argo"))
         );
     }
@@ -656,8 +539,7 @@ mod tests {
         assert_eq!(
             RepositoryBackend::S3 {
                 bucket: "bucket".to_string(),
-                prefix: Some("argo/repo".to_string()),
-                access: S3Access::default()
+                prefix: Some("argo/repo".to_string())
             }
             .to_string(),
             "s3://bucket/argo/repo"
@@ -666,8 +548,7 @@ mod tests {
         assert_eq!(
             RepositoryBackend::S3 {
                 bucket: "bucket".to_string(),
-                prefix: None,
-                access: S3Access::default()
+                prefix: None
             }
             .to_string(),
             "s3://bucket"
@@ -685,11 +566,11 @@ mod tests {
 
     #[test]
     fn unsupported_schemes_say_what_is_supported() {
-        let err = RepositoryBackend::from_listing_url(&url("https://example.com/argo"), None)
-            .unwrap_err();
+        let err =
+            RepositoryBackend::from_listing_url(&url("https://example.com/argo")).unwrap_err();
         assert!(err.to_string().contains("s3"), "{err}");
         // Azure without a container is not a repository location.
-        assert!(RepositoryBackend::from_listing_url(&url("az://account/"), None).is_err());
+        assert!(RepositoryBackend::from_listing_url(&url("az://account/")).is_err());
     }
 
     #[test]
@@ -729,104 +610,12 @@ mod tests {
     }
 
     #[test]
-    fn an_icechunk_backend_takes_the_scoped_secret() {
-        let secret = Secret {
-            name: "other".to_string(),
-            secret_type: SecretType::S3,
-            scope: "s3://other".to_string(),
-            options: HashMap::from([
-                ("access_key_id".to_string(), "AK".to_string()),
-                ("region".to_string(), "eu-west-1".to_string()),
-                ("endpoint".to_string(), "http://127.0.0.1:1".to_string()),
-            ]),
-            persistent: false,
-        };
-        let backend =
-            RepositoryBackend::from_listing_url(&url("s3://other/repo"), Some(&secret)).unwrap();
-        let RepositoryBackend::S3 {
-            bucket,
-            prefix,
-            access,
-        } = backend
-        else {
-            panic!("an s3:// location gives an S3 backend: {backend:?}");
-        };
-        assert_eq!(bucket, "other");
-        assert_eq!(prefix.as_deref(), Some("repo"));
-        assert_eq!(access.access_key_id.as_deref(), Some("AK"));
-        assert_eq!(access.options.region.as_deref(), Some("eu-west-1"));
-        assert_eq!(
-            access.options.endpoint_url.as_deref(),
-            Some("http://127.0.0.1:1")
-        );
-    }
-
-    #[test]
-    fn s3_secret_flags_reach_the_icechunk_options() {
-        let secret = Secret {
-            name: "public".to_string(),
-            secret_type: SecretType::S3,
-            scope: "s3://public".to_string(),
-            options: HashMap::from([
-                ("allow_http".to_string(), "true".to_string()),
-                ("skip_signature".to_string(), "true".to_string()),
-            ]),
-            persistent: false,
-        };
-        let RepositoryBackend::S3 { access, .. } =
-            RepositoryBackend::from_listing_url(&url("s3://public/repo"), Some(&secret)).unwrap()
-        else {
-            panic!("an s3:// location gives an S3 backend");
-        };
-        assert!(access.options.allow_http);
-        assert!(access.options.anonymous);
-    }
-
-    #[test]
-    fn s3_secret_flags_parse_like_object_store() {
-        let access_for = |value: &str| {
-            let secret = Secret {
-                name: "flags".to_string(),
-                secret_type: SecretType::S3,
-                scope: "s3://public".to_string(),
-                options: HashMap::from([
-                    ("allow_http".to_string(), value.to_string()),
-                    ("skip_signature".to_string(), value.to_string()),
-                ]),
-                persistent: false,
-            };
-            S3Access::from_secret(Some(&secret))
-        };
-        for (value, expected) in [("true", true), ("1", true), ("yes", true), ("false", false)] {
-            let access = access_for(value).unwrap();
-            assert_eq!(access.options.allow_http, expected, "{value}");
-            assert_eq!(access.options.anonymous, expected, "{value}");
-        }
-        assert!(access_for("notabool").is_err());
-    }
-
-    #[test]
-    fn s3_access_debug_hides_credential_values() {
-        let access = S3Access {
-            access_key_id: Some("AK-VALUE".to_string()),
-            secret_access_key: Some("SK-VALUE".to_string()),
-            ..S3Access::default()
-        };
-        let shown = format!("{access:?}");
-        assert!(
-            !shown.contains("AK-VALUE") && !shown.contains("SK-VALUE"),
-            "{shown}"
-        );
-    }
-
-    #[test]
     fn percent_escapes_in_a_path_are_decoded() {
         assert_eq!(
-            RepositoryBackend::from_listing_url(&url("s3://bucket/my%20repo"), None).unwrap(),
+            RepositoryBackend::from_listing_url(&url("s3://bucket/my%20repo")).unwrap(),
             RepositoryBackend::S3 {
                 bucket: "bucket".to_string(),
-                prefix: Some("my repo".to_string()),
-                access: S3Access::default()
+                prefix: Some("my repo".to_string())
             }
         );
     }

@@ -5,7 +5,7 @@
 //! the leaf-group walk, the `beacon-nd-array` scan and the predicate pushdown —
 //! is the same code a plain zarr store goes through.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use anyhow::Context;
 use arrow::datatypes::SchemaRef;
@@ -26,8 +26,7 @@ use zarrs_icechunk::icechunk::Repository;
 
 use crate::definition::IcechunkTableDefinition;
 use crate::repository::{
-    IcechunkVersion, ResolvedLocation, open_repository, resolve_location, secrets_generation,
-    version_storage,
+    IcechunkVersion, ResolvedLocation, open_repository, resolve_location, version_storage,
 };
 
 /// The zarr node path of a repository's root group. Icechunk keeps the whole
@@ -40,7 +39,7 @@ const ROOT_GROUP: &str = "/";
 pub struct IcechunkTable {
     definition: IcechunkTableDefinition,
     version: IcechunkVersion,
-    repository: Mutex<OpenRepository>,
+    repository: Arc<Repository>,
     /// The store the repository lives on. The scan never reads through it — the
     /// bytes come from the repository — but a file scan plan needs a registered
     /// object-store URL, and this is the one that describes the data's home.
@@ -52,12 +51,6 @@ pub struct IcechunkTable {
     read_dimensions: Option<Vec<String>>,
     /// Skip a group that does not fit `read_dimensions`, instead of failing.
     skip_unbroadcastable: bool,
-}
-
-/// A repository opened with the secrets of one secret-store generation.
-struct OpenRepository {
-    generation: u64,
-    repository: Arc<Repository>,
 }
 
 impl std::fmt::Debug for IcechunkTable {
@@ -79,7 +72,6 @@ impl IcechunkTable {
         let read_dimensions = read_dimensions_option(&definition);
         let skip_unbroadcastable = skip_unbroadcastable_option(&definition)?;
 
-        let generation = secrets_generation(session);
         let ResolvedLocation {
             backend,
             object_store_url,
@@ -106,10 +98,7 @@ impl IcechunkTable {
         Ok(Self {
             definition,
             version,
-            repository: Mutex::new(OpenRepository {
-                generation,
-                repository,
-            }),
+            repository,
             object_store_url,
             schema,
             read_dimensions,
@@ -125,32 +114,6 @@ impl IcechunkTable {
     /// The version this table reads.
     pub fn version(&self) -> &IcechunkVersion {
         &self.version
-    }
-
-    /// The repository, opened again when a secret changed since it was opened.
-    async fn repository(&self, session: &dyn Session) -> anyhow::Result<Arc<Repository>> {
-        let generation = secrets_generation(session);
-        {
-            let open = self
-                .repository
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if open.generation == generation {
-                return Ok(open.repository.clone());
-            }
-        }
-        // A secret change can give the location other credentials.
-        let ResolvedLocation { backend, .. } =
-            resolve_location(session, &self.definition.location)?;
-        let repository = Arc::new(open_repository(&backend).await?);
-        *self
-            .repository
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = OpenRepository {
-            generation,
-            repository: repository.clone(),
-        };
-        Ok(repository)
     }
 
     /// The `zarr.json` keys of the leaf groups in `storage` — one scan
@@ -220,7 +183,7 @@ impl TableProvider for IcechunkTable {
 
     async fn scan(
         &self,
-        state: &dyn Session,
+        _state: &dyn Session,
         projection: Option<&Vec<usize>>,
         _filters: &[Expr],
         limit: Option<usize>,
@@ -228,11 +191,7 @@ impl TableProvider for IcechunkTable {
         // Re-open the version on every scan: a branch tip moves as commits land,
         // so this is what makes a branch-backed table see the latest data. A tag
         // or snapshot resolves to the same immutable version every time.
-        let repository = self
-            .repository(state)
-            .await
-            .map_err(|e| DataFusionError::External(e.into()))?;
-        let storage = version_storage(&repository, &self.version)
+        let storage = version_storage(&self.repository, &self.version)
             .await
             .map_err(|e| DataFusionError::External(e.into()))?;
         let files: Vec<PartitionedFile> = self
