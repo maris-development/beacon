@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Component, PathBuf, Prefix},
+    sync::Arc,
+};
 
 use datafusion::{
     catalog::Session, datasource::listing::ListingTableUrl, error::DataFusionError,
@@ -35,18 +38,57 @@ impl DefaultStore {
 
 /// Gives a local path as a path in the `file://` store.
 ///
-/// A relative path is absolute against the current directory. The result has `/` only and no
-/// leading `/`; on Windows it keeps the drive (`C:/data`), as in `file:///C:/data`.
+/// A relative path is absolute against the current directory. The result has no `.` or `..`
+/// components, `/` only and no leading `/`; on Windows it keeps the drive (`C:/data`), as in
+/// `file:///C:/data`. A Windows network path (`\\server\share`) fails.
 fn local_store_path(location: &str) -> datafusion::error::Result<String> {
+    if is_network_path(location) {
+        return Err(network_path_error());
+    }
     let location = crate::listing_url_resolver::strip_windows_verbatim_prefix(location);
     let absolute = std::path::absolute(location.as_ref()).map_err(|e| {
         DataFusionError::Execution(format!("failed to absolutize path {location}: {e}"))
     })?;
-    Ok(absolute
+    let mut normal = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            // `//server/share` on Windows has a UNC prefix but no `\\` text.
+            Component::Prefix(prefix)
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
+            {
+                return Err(network_path_error());
+            }
+            Component::CurDir => {}
+            // `pop` stops at the root.
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    Ok(normal
         .to_string_lossy()
         .replace('\\', "/")
         .trim_start_matches('/')
         .to_string())
+}
+
+/// True when `location` is a Windows network path: `\\server\share\...` or
+/// `\\?\UNC\server\share\...`. A verbatim drive path (`\\?\C:\...`) is not one.
+fn is_network_path(location: &str) -> bool {
+    match location.strip_prefix(r"\\?\") {
+        Some(rest) => rest
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\")),
+        None => location.starts_with(r"\\"),
+    }
+}
+
+fn network_path_error() -> DataFusionError {
+    DataFusionError::Execution(
+        "network paths are not supported for this table location; map the share to a drive letter"
+            .to_string(),
+    )
 }
 
 pub fn try_listing_factory_from_session(session: &dyn Session) -> Option<Arc<ListingFactory>> {
@@ -504,6 +546,69 @@ mod tests {
         let (_, relative) = resolved(&factory, &state, "argo/tbl");
         assert_ne!(relative, "argo/tbl");
         assert!(relative.ends_with("argo/tbl"), "{relative}");
+    }
+
+    #[test]
+    fn dynamic_resolve_store_path_removes_dot_components() {
+        let ctx = session_with_stores();
+        let state = ctx.state();
+        let factory = ListingFactory::dynamic();
+        let cwd = std::env::current_dir().unwrap();
+        let parent = cwd.parent().unwrap_or(&cwd).to_path_buf();
+        for (location, expected) in [
+            ("../x", parent.join("x")),
+            ("a/./b/../c", cwd.join("a").join("c")),
+        ] {
+            let file_url = Url::from_file_path(&expected).unwrap();
+            let expected = file_url.path().trim_start_matches('/').to_string();
+            assert_eq!(
+                resolved(&factory, &state, location),
+                store_path("file://", &expected),
+                "location={location}"
+            );
+        }
+    }
+
+    #[test]
+    fn network_path_text_is_detected() {
+        for location in [
+            r"\\server\share\tbl",
+            r"\\?\UNC\server\share\tbl",
+            r"\\?\unc\server\share\tbl",
+        ] {
+            assert!(is_network_path(location), "location={location}");
+        }
+        for location in [
+            r"\\?\C:\data\tbl",
+            r"C:\data\tbl",
+            "/data/tbl",
+            "data/tbl",
+            r"\data\tbl",
+        ] {
+            assert!(!is_network_path(location), "location={location}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dynamic_resolve_store_path_refuses_a_network_path() {
+        let ctx = session_with_stores();
+        let factory = ListingFactory::dynamic();
+        for location in [
+            r"\\server\share\tbl",
+            r"\\?\UNC\server\share\tbl",
+            "//server/share/tbl",
+        ] {
+            let err = factory
+                .resolve_store_path(&ctx.state(), location)
+                .err()
+                .unwrap_or_else(|| panic!("location={location} resolves"))
+                .to_string();
+            assert!(
+                err.contains("network paths are not supported for this table location; map the share to a drive letter"),
+                "location={location}, err={err}"
+            );
+        }
     }
 
     #[test]
