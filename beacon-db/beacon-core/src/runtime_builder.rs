@@ -84,7 +84,7 @@ pub struct RuntimeBuilder {
     /// root of a local [`Self::default_store`]; with no local root, `file://` fails.
     pub local_files_root: Option<PathBuf>,
     /// Object stores to register under their URLs, ahead of the lazy registry.
-    pub object_stores: Vec<(Url, Arc<dyn ObjectStore>)>,
+    object_stores: Vec<(Url, Arc<dyn ObjectStore>)>,
 
     pub vm_memory_limit: Option<usize>,
     pub vm_cpu_limit: Option<usize>,
@@ -171,6 +171,9 @@ impl RuntimeBuilder {
     }
 
     /// Registers `store` under `url` (its scheme and authority), ahead of the lazy registry.
+    ///
+    /// An eager store wins over the store that the lazy registry builds for the same URL.
+    /// The runtime never rebuilds it, also not after a secret change.
     pub fn with_object_store(mut self, url: Url, store: Arc<dyn ObjectStore>) -> Self {
         self.object_stores.push((url, store));
         self
