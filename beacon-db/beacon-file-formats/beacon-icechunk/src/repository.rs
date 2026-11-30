@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use beacon_arrow_zarr::util::ZarrStorage;
 use beacon_datafusion_ext::listing_factory::{ListingFactory, RootStore};
-use beacon_datafusion_ext::object_store_registry::store_key_url;
+use beacon_datafusion_ext::object_store_registry::{parse_config_bool, s3_config};
 use beacon_datafusion_ext::secrets::{Secret, SecretStore};
 use datafusion::catalog::Session;
 use datafusion::datasource::listing::ListingTableUrl;
@@ -195,38 +195,36 @@ impl std::fmt::Debug for S3Access {
 }
 
 impl S3Access {
-    /// Read the `object_store` S3 keys of `secret`. Keys that Icechunk has no
+    /// Read the S3 settings of `secret`, as [`s3_config`] gives them. Keys that Icechunk has no
     /// setting for are ignored.
-    pub fn from_secret(secret: Option<&Secret>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a boolean value that `object_store` also refuses.
+    pub fn from_secret(secret: Option<&Secret>) -> anyhow::Result<Self> {
         let mut access = Self::default();
-        let Some(secret) = secret else {
-            return access;
+        let flag = |key: &AmazonS3ConfigKey, value: &str| {
+            parse_config_bool(value).with_context(|| {
+                format!("invalid boolean {value:?} for the S3 secret option {key:?}")
+            })
         };
-        let truthy = |value: &str| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on"
-            )
-        };
-        for (key, value) in &secret.options {
-            match key.parse::<AmazonS3ConfigKey>() {
-                Ok(AmazonS3ConfigKey::AccessKeyId) => access.access_key_id = Some(value.clone()),
-                Ok(AmazonS3ConfigKey::SecretAccessKey) => {
-                    access.secret_access_key = Some(value.clone())
+        for (key, value) in s3_config(secret) {
+            match &key {
+                AmazonS3ConfigKey::AccessKeyId => access.access_key_id = Some(value),
+                AmazonS3ConfigKey::SecretAccessKey => access.secret_access_key = Some(value),
+                AmazonS3ConfigKey::Token => access.session_token = Some(value),
+                AmazonS3ConfigKey::Region => access.options.region = Some(value),
+                AmazonS3ConfigKey::Endpoint => access.options.endpoint_url = Some(value),
+                AmazonS3ConfigKey::SkipSignature => {
+                    access.options.anonymous = flag(&key, &value)?;
                 }
-                Ok(AmazonS3ConfigKey::Token) => access.session_token = Some(value.clone()),
-                Ok(AmazonS3ConfigKey::Region) => access.options.region = Some(value.clone()),
-                Ok(AmazonS3ConfigKey::Endpoint) => {
-                    access.options.endpoint_url = Some(value.clone())
-                }
-                Ok(AmazonS3ConfigKey::SkipSignature) => access.options.anonymous = truthy(value),
-                Ok(AmazonS3ConfigKey::Client(ClientConfigKey::AllowHttp)) => {
-                    access.options.allow_http = truthy(value)
+                AmazonS3ConfigKey::Client(ClientConfigKey::AllowHttp) => {
+                    access.options.allow_http = flag(&key, &value)?;
                 }
                 _ => {}
             }
         }
-        access
+        Ok(access)
     }
 
     /// The Icechunk credentials. A key pair gives static credentials; with
@@ -293,7 +291,7 @@ impl RepositoryBackend {
             "s3" | "s3a" => Ok(RepositoryBackend::S3 {
                 bucket: host()?,
                 prefix: non_empty(&path()),
-                access: S3Access::from_secret(secret),
+                access: S3Access::from_secret(secret)?,
             }),
             "gs" | "gcs" => Ok(RepositoryBackend::Gcs {
                 bucket: host()?,
@@ -439,7 +437,7 @@ pub fn resolve_location(session: &dyn Session, location: &str) -> anyhow::Result
             let secret = session
                 .config()
                 .get_extension::<SecretStore>()
-                .and_then(|secrets| secrets.resolve(&store_key_url(url.get_url())));
+                .and_then(|secrets| secrets.resolve_store(url.get_url()));
             RepositoryBackend::from_listing_url(&url, secret.as_ref())?
         }
         // Only the datasets store maps to its native root.
@@ -781,6 +779,29 @@ mod tests {
         };
         assert!(access.options.allow_http);
         assert!(access.options.anonymous);
+    }
+
+    #[test]
+    fn s3_secret_flags_parse_like_object_store() {
+        let access_for = |value: &str| {
+            let secret = Secret {
+                name: "flags".to_string(),
+                secret_type: SecretType::S3,
+                scope: "s3://public".to_string(),
+                options: HashMap::from([
+                    ("allow_http".to_string(), value.to_string()),
+                    ("skip_signature".to_string(), value.to_string()),
+                ]),
+                persistent: false,
+            };
+            S3Access::from_secret(Some(&secret))
+        };
+        for (value, expected) in [("true", true), ("1", true), ("yes", true), ("false", false)] {
+            let access = access_for(value).unwrap();
+            assert_eq!(access.options.allow_http, expected, "{value}");
+            assert_eq!(access.options.anonymous, expected, "{value}");
+        }
+        assert!(access_for("notabool").is_err());
     }
 
     #[test]

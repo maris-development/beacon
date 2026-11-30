@@ -212,6 +212,16 @@ impl SecretStore {
         self.secrets.read().is_empty()
     }
 
+    /// The best secret for the store that holds `url`, as [`Self::resolve`] gives it for the
+    /// store root `scheme://authority/`.
+    ///
+    /// A store serves the whole bucket, so a scope with a path never matches.
+    pub fn resolve_store(&self, url: &Url) -> Option<Secret> {
+        let mut root = crate::registry::store_key_url(url);
+        root.set_path("/");
+        self.resolve(&root)
+    }
+
     /// The best secret for `url`: the longest-scope secret whose type matches
     /// the URL scheme and whose scope is a prefix of the URL. `None` if no
     /// secret applies (the caller then falls back to the environment chain).
@@ -271,6 +281,21 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert!(store.remove("a").is_some());
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn resolve_store_matches_backend_and_bucket_scopes_only() {
+        let url = Url::parse("s3://bucket/obs/a.nc").unwrap();
+        for scope in ["s3://", "s3://bucket", "s3://bucket/"] {
+            let store = SecretStore::new();
+            store.add(secret("a", SecretType::S3, scope));
+            assert!(store.resolve_store(&url).is_some(), "{scope}");
+            let key = Url::parse("s3://bucket").unwrap();
+            assert!(store.resolve_store(&key).is_some(), "{scope}");
+        }
+        let store = SecretStore::new();
+        store.add(secret("a", SecretType::S3, "s3://bucket/obs"));
+        assert!(store.resolve_store(&url).is_none());
     }
 
     #[test]

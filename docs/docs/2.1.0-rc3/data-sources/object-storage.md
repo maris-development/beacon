@@ -74,6 +74,8 @@ a new target. For other callers, a `read_*` path with a scheme fails with this e
 permission denied: only a super-user can read by URL scheme; use a path relative to the datasets store
 ```
 
+The HTTP API sends this error with status `403 Forbidden`.
+
 This rule applies to each source that reads files by path:
 
 - the `read_*` and `read_*_schema` functions, and `list_datasets()`
@@ -161,7 +163,7 @@ The embedded database with an S3 datasets store has no local datasets directory.
 `file://` path fails with this error:
 
 ```text
-local paths are not available with an S3 datasets store; use a path with no scheme
+local paths are not available: this runtime has no local datasets directory; use a path with no scheme
 ```
 
 ## Data that a server does not own

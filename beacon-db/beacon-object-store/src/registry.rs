@@ -34,7 +34,18 @@ pub struct LazyObjectStoreRegistry {
     /// Lazily built stores by `scheme://authority`, with the secret generation they saw.
     lazy: RwLock<HashMap<String, (u64, Arc<dyn ObjectStore>)>>,
     secrets: Arc<SecretStore>,
-    refuse_file_scheme: bool,
+    local_files: LocalFiles,
+}
+
+/// What a `file://` URL reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalFiles {
+    /// The whole disk, through the built-in `file://` store.
+    WholeDisk,
+    /// Only the store that [`LazyObjectStoreRegistry::with_local_files`] registered.
+    Scoped,
+    /// Nothing.
+    Absent,
 }
 
 impl LazyObjectStoreRegistry {
@@ -47,14 +58,27 @@ impl LazyObjectStoreRegistry {
             inner: DefaultObjectStoreRegistry::new(),
             lazy: RwLock::new(HashMap::new()),
             secrets,
-            refuse_file_scheme: false,
+            local_files: LocalFiles::WholeDisk,
         }
     }
 
-    /// Never build a `file` store on a miss. A `file://` URL then reaches only
-    /// the `file://` store in the inner registry, or fails.
-    pub fn with_file_scheme_refused(mut self) -> Self {
-        self.refuse_file_scheme = true;
+    /// Sets the store that `file://` reaches, in place of the whole disk.
+    ///
+    /// `Some(store)` registers `store` as `file://`. `None` removes `file://`, so each
+    /// `file://` URL fails. After this call the registry never builds a `file` store.
+    pub fn with_local_files(mut self, local: Option<Arc<dyn ObjectStore>>) -> Self {
+        let file_url = Url::parse("file://").expect("a valid file URL");
+        self.local_files = match local {
+            Some(store) => {
+                self.inner.register_store(&file_url, store);
+                LocalFiles::Scoped
+            }
+            None => {
+                // The built-in store can be absent already; the result is the same.
+                let _ = self.inner.deregister_store(&file_url);
+                LocalFiles::Absent
+            }
+        };
         self
     }
 
@@ -66,14 +90,17 @@ impl LazyObjectStoreRegistry {
 }
 
 impl LazyObjectStoreRegistry {
-    fn file_scheme_refusal(&self) -> datafusion::error::DataFusionError {
-        let scoped = Url::parse("file:///").expect("a valid file URL");
-        if self.inner.get_store(&scoped).is_ok() {
-            exec_datafusion_err!("file:// reads only the local datasets directory")
-        } else {
-            exec_datafusion_err!(
-                "local paths are not available with an S3 datasets store; use a path with no scheme"
-            )
+    /// The error for a `file://` URL that the registry cannot give, or `None` when it builds one.
+    fn file_scheme_refusal(&self) -> Option<datafusion::error::DataFusionError> {
+        match self.local_files {
+            LocalFiles::WholeDisk => None,
+            LocalFiles::Scoped => Some(exec_datafusion_err!(
+                "file:// reads only the local datasets directory"
+            )),
+            LocalFiles::Absent => Some(exec_datafusion_err!(
+                "local paths are not available: this runtime has no local datasets directory; \
+                 use a path with no scheme"
+            )),
         }
     }
 }
@@ -110,8 +137,10 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
             return Ok(store);
         }
 
-        if self.refuse_file_scheme && url.scheme() == "file" {
-            return Err(self.file_scheme_refusal());
+        if url.scheme() == "file"
+            && let Some(refusal) = self.file_scheme_refusal()
+        {
+            return Err(refusal);
         }
 
         let key = store_key_url(url);
@@ -124,7 +153,7 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
         }
 
         // Miss or stale: build with the best matching secret, or the environment chain.
-        let secret = self.secrets.resolve(url);
+        let secret = self.secrets.resolve_store(url);
         let store = build_object_store(&key, secret.as_ref())?;
         self.lazy
             .write()
@@ -148,6 +177,38 @@ pub fn store_key_url(url: &Url) -> Url {
     key
 }
 
+/// The S3 settings of `secret` as `object_store` config keys. An unknown key is logged and skipped.
+///
+/// Every S3 client of Beacon reads a storage secret through this function.
+pub fn s3_config(secret: Option<&Secret>) -> Vec<(AmazonS3ConfigKey, String)> {
+    let Some(secret) = secret else {
+        return Vec::new();
+    };
+    secret
+        .options
+        .iter()
+        .filter_map(|(k, v)| match k.parse::<AmazonS3ConfigKey>() {
+            Ok(key) => Some((key, v.clone())),
+            Err(e) => {
+                tracing::warn!(key = %k, error = %e, "ignoring unknown S3 secret option");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Parses a boolean config value with the rule of `object_store`.
+///
+/// `1`, `true`, `on`, `yes` and `y` are `true`; `0`, `false`, `off`, `no` and `n` are `false`,
+/// in each case. Another value gives `None`, which `object_store` refuses.
+pub fn parse_config_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" | "y" => Some(true),
+        "0" | "false" | "off" | "no" | "n" => Some(false),
+        _ => None,
+    }
+}
+
 /// Build an [`ObjectStore`] for a `scheme://authority` URL. Credentials come
 /// from `secret` (its `options` are `object_store` config keys applied to the
 /// backend builder) layered over the standard environment chain
@@ -160,15 +221,8 @@ pub fn build_object_store(
     let store: Arc<dyn ObjectStore> = match url.scheme() {
         "s3" | "s3a" => {
             let mut builder = AmazonS3Builder::from_env().with_url(url.as_str());
-            if let Some(opts) = opts {
-                for (k, v) in opts {
-                    match k.parse::<AmazonS3ConfigKey>() {
-                        Ok(key) => builder = builder.with_config(key, v.as_str()),
-                        Err(e) => {
-                            tracing::warn!(key = %k, error = %e, "ignoring unknown S3 secret option")
-                        }
-                    }
-                }
+            for (key, value) in s3_config(secret) {
+                builder = builder.with_config(key, value);
             }
             // Sized pages, walked in parallel shards. See `big_page_list`.
             Arc::new(crate::big_page_list::BigPageList::new(
@@ -293,12 +347,9 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_file_scheme_is_not_built() {
+    fn no_local_files_refuses_every_file_url() {
         let registry =
-            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_file_scheme_refused();
-        registry
-            .deregister_store(&Url::parse("file://").unwrap())
-            .unwrap();
+            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_local_files(None);
 
         for url in [
             "file://localhost/etc/passwd",
@@ -307,19 +358,20 @@ mod tests {
         ] {
             let err = registry.get_store(&Url::parse(url).unwrap()).unwrap_err();
             assert!(
-                err.to_string()
-                    .contains("local paths are not available with an S3 datasets store"),
+                err.to_string().contains(
+                    "local paths are not available: this runtime has no local datasets \
+                     directory; use a path with no scheme"
+                ),
                 "{url}: {err}"
             );
         }
     }
 
     #[test]
-    fn a_refused_file_scheme_reaches_only_the_scoped_store() {
-        let registry =
-            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_file_scheme_refused();
+    fn local_files_reach_only_the_scoped_store() {
         let scoped: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-        registry.register_store(&Url::parse("file://").unwrap(), scoped.clone());
+        let registry = LazyObjectStoreRegistry::new(Arc::new(SecretStore::new()))
+            .with_local_files(Some(scoped.clone()));
 
         let hit = registry
             .get_store(&Url::parse("file:///obs/a.csv").unwrap())
@@ -409,6 +461,42 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &removed));
         let second = registry.get_store(&url).unwrap();
         assert!(!Arc::ptr_eq(&first, &second), "store was not removed");
+    }
+
+    #[test]
+    fn config_bools_follow_the_object_store_rule() {
+        for (value, parsed) in [
+            ("true", Some(true)),
+            ("1", Some(true)),
+            ("yes", Some(true)),
+            ("Y", Some(true)),
+            ("false", Some(false)),
+            ("off", Some(false)),
+            ("notabool", None),
+            (" true", None),
+        ] {
+            assert_eq!(parse_config_bool(value), parsed, "{value}");
+            // `object_store` builds the store only for a value that it parses.
+            let built = AmazonS3Builder::new()
+                .with_bucket_name("bucket")
+                .with_config(AmazonS3ConfigKey::SkipSignature, value)
+                .build();
+            assert_eq!(built.is_ok(), parsed.is_some(), "{value}");
+        }
+    }
+
+    #[test]
+    fn s3_config_skips_unknown_keys() {
+        let mut secret = secret("b", SecretType::S3, "s3://bucket");
+        secret.options = HashMap::from([
+            ("region".to_string(), "eu-west-1".to_string()),
+            ("not_a_real_key".to_string(), "x".to_string()),
+        ]);
+        assert_eq!(
+            s3_config(Some(&secret)),
+            [(AmazonS3ConfigKey::Region, "eu-west-1".to_string())]
+        );
+        assert!(s3_config(None).is_empty());
     }
 
     #[test]

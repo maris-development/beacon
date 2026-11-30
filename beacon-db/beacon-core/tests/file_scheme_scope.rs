@@ -201,7 +201,10 @@ async fn file_scheme_fails_with_an_s3_datasets_store_and_no_local_root() {
     )
     .await;
     assert!(
-        err.contains("local paths are not available with an S3 datasets store"),
+        err.contains(
+            "local paths are not available: this runtime has no local datasets directory; \
+             use a path with no scheme"
+        ),
         "{err}"
     );
 }
