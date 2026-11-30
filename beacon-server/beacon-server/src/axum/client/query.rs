@@ -7,6 +7,7 @@ use ::axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use super::ClientError;
 use crate::api::{QueryMetricsView, QueryRequest};
 use crate::server::sql::rows_from_batches;
 use crate::server::Server;
@@ -54,7 +55,7 @@ pub(crate) async fn query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, (StatusCode, Json<String>)> {
+) -> Result<Response<Body>, ClientError> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -68,7 +69,8 @@ pub(crate) async fn query(
         return Err((
             StatusCode::BAD_REQUEST,
             Json("SQL queries are not enabled".to_string()),
-        ));
+        )
+            .into());
     }
 
     // The caller's identity is resolved by the `resolve_identity` middleware and stored in the
@@ -79,13 +81,12 @@ pub(crate) async fn query(
         .await
         .map_err(|err| {
             tracing::error!("Error running beacon query: {}", err);
-            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
-            (status, Json(err.to_string()))
+            super::query_error(&*err)
         })?;
 
     match query_result.query_output {
         beacon_core::query_result::QueryOutput::File(query_output_file) => {
-            handle_query_output_file(query_output_file, query_result.query_id).await
+            Ok(handle_query_output_file(query_output_file, query_result.query_id).await?)
         }
         beacon_core::query_result::QueryOutput::Stream(arrow_output_stream) => {
             let ipc_options = arrow::ipc::writer::IpcWriteOptions::default()
@@ -130,7 +131,7 @@ pub(crate) async fn query(
             let first = match arrow_output_stream.next().await {
                 Some(Err(err)) => {
                     tracing::error!("Error running beacon query: {}", err);
-                    return Err((StatusCode::BAD_REQUEST, Json(err.to_string())));
+                    return Err(super::query_error(&err));
                 }
                 first => first,
             };
@@ -351,7 +352,7 @@ pub(crate) async fn explain_query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, (StatusCode, Json<String>)> {
+) -> Result<Response<Body>, ClientError> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -371,8 +372,7 @@ pub(crate) async fn explain_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explaining beacon query: {}", err);
-            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
-            Err((status, Json(err.to_string())))
+            Err(super::query_error(&*err))
         }
     }
 }
@@ -407,7 +407,7 @@ pub(crate) async fn explain_analyze_query(
     State(state): State<Arc<Server>>,
     Extension(identity): Extension<AuthIdentity>,
     Json(query_obj): Json<QueryRequest>,
-) -> Result<Response<Body>, (StatusCode, Json<String>)> {
+) -> Result<Response<Body>, ClientError> {
     let query = query_obj.into_query().map_err(|err| {
         tracing::error!("Error parsing beacon query: {}", err);
         (StatusCode::BAD_REQUEST, Json(err.to_string()))
@@ -420,7 +420,8 @@ pub(crate) async fn explain_analyze_query(
         return Err((
             StatusCode::BAD_REQUEST,
             Json("SQL queries are not enabled".to_string()),
-        ));
+        )
+            .into());
     }
 
     match state
@@ -435,8 +436,7 @@ pub(crate) async fn explain_analyze_query(
             .into_response()),
         Err(err) => {
             tracing::error!("Error explain-analyzing beacon query: {}", err);
-            let status = super::query_error_status(&err, StatusCode::BAD_REQUEST);
-            Err((status, Json(err.to_string())))
+            Err(super::query_error(&*err))
         }
     }
 }

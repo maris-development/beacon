@@ -9,7 +9,6 @@ use ::axum::{
 };
 use crate::api::DatasetInfo;
 use beacon_auth::AuthIdentity;
-use beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED;
 use crate::server::{catalog, Server};
 use utoipa::{IntoParams, ToSchema};
 
@@ -90,9 +89,8 @@ pub(crate) async fn list_datasets(
 
 /// The response for a failed listing: 403 with the gate text for a refused URL scheme, else 500.
 fn listing_error(err: anyhow::Error) -> (StatusCode, String) {
-    let status = super::query_error_status(&err, StatusCode::INTERNAL_SERVER_ERROR);
-    if status == StatusCode::FORBIDDEN {
-        return (StatusCode::FORBIDDEN, URL_SCHEME_REFUSED.to_string());
+    if let Some(refusal) = super::url_scheme_refusal(&*err) {
+        return refusal;
     }
     tracing::error!("Error listing datasets: {:?}", err);
     (
@@ -141,9 +139,11 @@ pub(crate) async fn list_dataset_schema(
             let status = match &err {
                 catalog::DatasetSchemaError::NotFound(_) => StatusCode::NOT_FOUND,
                 catalog::DatasetSchemaError::NoReader(_) => StatusCode::BAD_REQUEST,
-                catalog::DatasetSchemaError::Read(read) => {
-                    super::query_error_status(read, StatusCode::BAD_REQUEST)
-                }
+                catalog::DatasetSchemaError::Read(read) => match super::url_scheme_refusal(&**read)
+                {
+                    Some(refusal) => return Err(refusal),
+                    None => StatusCode::BAD_REQUEST,
+                },
             };
             Err((status, err.to_string()))
         }

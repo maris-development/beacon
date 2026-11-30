@@ -59,25 +59,83 @@ pub(crate) fn setup_client_router() -> (Router<Arc<Server>>, utoipa::openapi::Op
         .split_for_parts()
 }
 
-/// The status of a failed query: 403 when the error chain holds a URL scheme refusal, else
-/// `otherwise`.
-pub(crate) fn query_error_status(
-    err: &anyhow::Error,
-    otherwise: ::axum::http::StatusCode,
-) -> ::axum::http::StatusCode {
-    let refused = err
-        .chain()
-        .any(|e| beacon_datafusion_ext::read_access::is_url_scheme_refused(e));
-    if refused {
-        ::axum::http::StatusCode::FORBIDDEN
-    } else {
-        otherwise
+/// The answer for an error whose chain holds a URL scheme refusal: 403 with the body
+/// [`URL_SCHEME_REFUSED`](beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED). `None` for
+/// other errors.
+pub(crate) fn url_scheme_refusal(
+    err: &(dyn std::error::Error + 'static),
+) -> Option<(::axum::http::StatusCode, String)> {
+    beacon_datafusion_ext::read_access::is_url_scheme_refused(err).then(|| {
+        (
+            ::axum::http::StatusCode::FORBIDDEN,
+            beacon_datafusion_ext::read_access::URL_SCHEME_REFUSED.to_string(),
+        )
+    })
+}
+
+/// The error answer of a query endpoint.
+pub(crate) struct ClientError(::axum::response::Response);
+
+impl ::axum::response::IntoResponse for ClientError {
+    fn into_response(self) -> ::axum::response::Response {
+        self.0
+    }
+}
+
+impl<B: ::axum::response::IntoResponse> From<(::axum::http::StatusCode, B)> for ClientError {
+    fn from(answer: (::axum::http::StatusCode, B)) -> Self {
+        Self(::axum::response::IntoResponse::into_response(answer))
+    }
+}
+
+/// The answer for a failed query: the URL scheme refusal, else 400 with the error text as JSON.
+pub(crate) fn query_error(err: &(dyn std::error::Error + 'static)) -> ClientError {
+    match url_scheme_refusal(err) {
+        Some(refusal) => refusal.into(),
+        None => (
+            ::axum::http::StatusCode::BAD_REQUEST,
+            ::axum::Json(err.to_string()),
+        )
+            .into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use ::axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use beacon_datafusion_ext::read_access::{UrlSchemeRefused, URL_SCHEME_REFUSED};
+    use datafusion::error::DataFusionError;
+
+    async fn answer(error: ClientError) -> (StatusCode, String) {
+        let response = error.into_response();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_refused_url_scheme_answers_403_with_the_bare_refusal() {
+        let stream_error = DataFusionError::from(UrlSchemeRefused);
+        let wrapped =
+            anyhow::Error::new(DataFusionError::from(UrlSchemeRefused)).context("planning");
+        for (status, body) in [
+            answer(query_error(&stream_error)).await,
+            answer(query_error(&*wrapped)).await,
+        ] {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body, URL_SCHEME_REFUSED);
+        }
+    }
+
+    #[tokio::test]
+    async fn another_query_error_answers_400_with_json_text() {
+        let error = DataFusionError::Plan("no table".to_string());
+        let (status, body) = answer(query_error(&error)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, serde_json::to_string(&error.to_string()).unwrap());
+    }
 
     /// The client OpenAPI document assembles without panicking and surfaces the
     /// structured query schema tree (which uses untagged enums and `flatten`).

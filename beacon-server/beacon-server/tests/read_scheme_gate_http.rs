@@ -87,7 +87,7 @@ async fn an_anonymous_read_by_http_opens_no_connection() {
     let sql = format!("SELECT * FROM read_csv('http://127.0.0.1:{port}/a.csv')");
     let (status, body) = query_with_status(&router, &sql, None).await;
 
-    assert!(body.contains(GATE), "{body}");
+    assert_eq!(body, GATE);
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
@@ -103,7 +103,7 @@ async fn an_anonymous_read_by_s3_is_refused() {
     )
     .await;
 
-    assert!(body.contains(GATE), "{body}");
+    assert_eq!(body, GATE);
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
@@ -125,7 +125,7 @@ async fn explain_endpoints_refuse_a_read_by_scheme_with_403() {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8_lossy(&bytes);
-        assert!(body.contains(GATE), "{uri}: {body}");
+        assert_eq!(body, GATE, "{uri}");
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
     }
 }
@@ -152,7 +152,7 @@ async fn an_anonymous_read_of_a_reachable_bucket_opens_no_connection() {
     )
     .await;
 
-    assert!(body.contains(GATE), "{body}");
+    assert_eq!(body, GATE);
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
 
@@ -222,7 +222,7 @@ async fn catalog_endpoints_refuse_a_scheme_for_a_path_grant() {
     ] {
         let (status, body) = get(&router, uri, Some(&user)).await;
         assert_eq!(accepted.load(Ordering::SeqCst), 0, "{uri}: {body}");
-        assert!(body.contains(GATE), "{uri}: {body}");
+        assert_eq!(body, GATE, "{uri}");
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
     }
 }
@@ -240,7 +240,7 @@ async fn a_path_grant_does_not_reach_another_bucket() {
     )
     .await;
 
-    assert!(body.contains(GATE), "{body}");
+    assert_eq!(body, GATE);
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
@@ -254,7 +254,7 @@ async fn an_anonymous_listing_by_scheme_opens_no_connection() {
     let (status, body) = get(&router, "/api/list-datasets?pattern=s3://probe/**", None).await;
 
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "{body}");
-    assert!(body.contains(GATE), "{body}");
+    assert_eq!(body, GATE);
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
