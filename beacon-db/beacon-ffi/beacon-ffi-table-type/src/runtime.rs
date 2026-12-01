@@ -1,6 +1,6 @@
 //! The plugin runtime, and the wrappers that run table code inside it.
 //!
-//! `datafusion-ffi` 54.1 enters the runtime of a table only for record batch streams.
+//! `datafusion-ffi` 55.3 enters the runtime of a table only for record batch streams.
 //! It catches no panics. The wrappers here enter the plugin runtime for each poll of
 //! `create`, `scan` and `insert_into`, and turn a panic into an error.
 

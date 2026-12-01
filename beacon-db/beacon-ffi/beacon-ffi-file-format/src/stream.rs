@@ -17,7 +17,7 @@ use beacon_ffi_abi::panic_message;
 
 /// Catches panics of the inner stream in `poll_next` and in drop.
 ///
-/// `datafusion-ffi` 54.1 does not catch panics in its stream wrappers.
+/// `datafusion-ffi` 55.3 does not catch panics in its stream wrappers.
 struct PanicSafeStream {
     schema: SchemaRef,
     inner: Option<SendableRecordBatchStream>,
