@@ -4,6 +4,7 @@ mod attributes;
 mod dataset;
 mod decode;
 mod opener;
+mod ragged;
 mod variable;
 
 pub use attributes::attributes_of;
