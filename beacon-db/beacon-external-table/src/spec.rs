@@ -233,7 +233,7 @@ fn inference_width(session: &dyn Session) -> usize {
         .config_options()
         .execution
         .meta_fetch_concurrency
-        .max(1)
+        .get()
 }
 
 /// The schema of one source object, labeled with its path.

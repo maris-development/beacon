@@ -26,6 +26,9 @@ use arrow::datatypes::SchemaRef;
 use crate::reader::AsyncOdvDecoder;
 
 use super::OdvFormat;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// [`OdvSource`] implements [`FileSource`] for ODV ASCII files.
 ///
@@ -73,6 +76,13 @@ impl OdvSource {
 
 #[async_trait::async_trait]
 impl FileSource for OdvSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.projection.iter().flat_map(|projection| projection.iter()), f)
+    }
+
     /// Creates a [`FileOpener`] for ODV files.
     fn create_file_opener(
         &self,

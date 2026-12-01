@@ -10,6 +10,7 @@ use datafusion::{
         physical_plan::{FileScanConfig, FileScanConfigBuilder, FileSinkConfig, FileSource},
         sink::DataSinkExec,
     },
+    logical_expr::physical_planning_context::PhysicalPlanningContext,
     physical_expr::{create_physical_sort_exprs, LexOrdering, LexRequirement},
     physical_plan::{sorts::sort::SortExec, ExecutionPlan},
     prelude::Expr,
@@ -182,7 +183,7 @@ impl FileFormat for OdvFormat {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         let schemas: Vec<SchemaRef> = futures::stream::iter(schema_futures)
             .buffered(width)
             .try_collect()
@@ -218,7 +219,7 @@ impl FileFormat for OdvFormat {
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
         let table_schema = datafusion::datasource::table_schema::TableSchema::new(
             conf.file_schema().clone(),
-            conf.table_partition_cols().clone(),
+            conf.table_partition_cols().to_vec(),
         );
         // Preserve a projection that the scan pushed down into the incoming
         // source — rebuilding the source below would otherwise drop it.
@@ -252,6 +253,7 @@ impl FileFormat for OdvFormat {
             &[key_sort_expr, time_sort_expr, depth_sort_expr],
             &DFSchema::try_from(input.schema()).unwrap(),
             state.execution_props(),
+            &PhysicalPlanningContext::default(),
         )?;
 
         let lex_ordering = LexOrdering::new(physical_sort_exprs);

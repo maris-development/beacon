@@ -25,6 +25,8 @@ use crate::datafusion::{
     bbox::{self, QueryBox},
     opener::GeoParquetOpener,
 };
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// A [`FileSource`] that produces [`GeoParquetOpener`]s for the scanned files.
 #[derive(Debug, Clone)]
@@ -83,6 +85,14 @@ impl GeoParquetSource {
 }
 
 impl FileSource for GeoParquetSource {
+    // The bounding box filter is not a physical expression, so only the projection counts.
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.projection.source.iter(), f)
+    }
+
     fn create_file_opener(
         &self,
         object_store: Arc<dyn ObjectStore>,

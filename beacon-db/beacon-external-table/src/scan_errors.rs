@@ -28,6 +28,7 @@ use datafusion::{
 use futures::{StreamExt, future::ready};
 
 use crate::error::{ErrorContext, ScanPhase};
+use datafusion::common::tree_node::TreeNodeRecursion;
 
 /// What a scan does with the error of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,14 @@ impl DisplayAs for ScanErrorsExec {
 }
 
 impl ExecutionPlan for ScanErrorsExec {
+    // The node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ScanErrorsExec"
     }
@@ -220,10 +229,15 @@ mod tests {
             listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
         },
         physical_plan::collect,
-        prelude::SessionContext,
+        prelude::{SessionConfig, SessionContext},
     };
 
     use super::*;
+
+    /// A session with one partition, so the scan reads the files in order.
+    fn one_partition() -> SessionContext {
+        SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1))
+    }
     use crate::error::ExternalTableError;
 
     fn policy(on_error: OnScanError) -> ScanErrorPolicy {
@@ -236,8 +250,7 @@ mod tests {
         std::fs::write(dir.join("b.csv"), "temp\n3.0,4.0,5.0\n").unwrap();
         let url = ListingTableUrl::parse(format!("{}/", dir.display())).unwrap();
         let options = ListingOptions::new(Arc::new(CsvFormat::default().with_has_header(true)))
-            .with_file_extension(".csv")
-            .with_target_partitions(1);
+            .with_file_extension(".csv");
         let schema = Arc::new(Schema::new(vec![Field::new(
             "temp",
             DataType::Float64,
@@ -253,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn the_scan_fails_without_the_wrapper() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = scan(dir.path(), &ctx).await;
         assert!(collect(plan, ctx.task_ctx()).await.is_err());
     }
@@ -261,7 +274,7 @@ mod tests {
     #[tokio::test]
     async fn the_wrapper_returns_the_rows_before_the_error() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan: Arc<dyn ExecutionPlan> = Arc::new(ScanErrorsExec::new(
             scan(dir.path(), &ctx).await,
             policy(OnScanError::Skip),
@@ -279,7 +292,7 @@ mod tests {
     #[tokio::test]
     async fn the_wrapper_adds_the_table_and_the_file_type_to_a_failed_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan: Arc<dyn ExecutionPlan> = Arc::new(ScanErrorsExec::new(
             scan(dir.path(), &ctx).await,
             policy(OnScanError::Fail),

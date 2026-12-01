@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use beacon_remote::{geometry_literals_to_calls, project_aliased_subqueries};
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use datafusion_federation::sql::{AstAnalyzer, LogicalOptimizer, SQLTable, SqlQueryRewriter};
 
 use crate::definition::SqlDatabaseTableDefinition;

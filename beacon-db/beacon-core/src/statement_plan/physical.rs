@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use datafusion::{
+    common::{tree_node::TreeNodeRecursion, TableReference},
     error::{DataFusionError, Result},
     execution::{SendableRecordBatchStream, TaskContext},
     logical_expr::{dml::InsertOp, CreateExternalTable, LogicalPlan},
@@ -18,10 +19,9 @@ use datafusion::{
     physical_plan::{
         execution_plan::{Boundedness, EmissionType},
         stream::RecordBatchStreamAdapter,
-        DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+        DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PhysicalExpr, PlanProperties,
     },
     prelude::SessionContext,
-    sql::TableReference,
 };
 use futures::{StreamExt, TryStreamExt};
 
@@ -151,6 +151,13 @@ impl DisplayAs for CreateMaterializedViewExec {
 }
 
 impl ExecutionPlan for CreateMaterializedViewExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "CreateMaterializedViewExec"
     }
@@ -216,6 +223,13 @@ impl DisplayAs for RefreshExec {
 }
 
 impl ExecutionPlan for RefreshExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "RefreshExec"
     }
@@ -267,6 +281,13 @@ macro_rules! side_effect_exec {
         }
 
         impl ExecutionPlan for $exec {
+            fn apply_expressions(
+                &self,
+                _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+            ) -> Result<TreeNodeRecursion> {
+                Ok(TreeNodeRecursion::Continue)
+            }
+
             fn name(&self) -> &str {
                 $display
             }
@@ -674,6 +695,13 @@ impl DisplayAs for ShowSecretsExec {
 }
 
 impl ExecutionPlan for ShowSecretsExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ShowSecretsExec"
     }
@@ -918,6 +946,13 @@ impl DisplayAs for ReplaceTableContentsExec {
 }
 
 impl ExecutionPlan for ReplaceTableContentsExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ReplaceTableContentsExec"
     }
@@ -995,6 +1030,13 @@ impl DisplayAs for InsertExec {
 }
 
 impl ExecutionPlan for InsertExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "InsertExec"
     }
@@ -1085,6 +1127,13 @@ impl DisplayAs for CreateTableExec {
 }
 
 impl ExecutionPlan for CreateTableExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "CreateTableExec"
     }
@@ -1209,6 +1258,13 @@ impl DisplayAs for RunCrawlerExec {
 }
 
 impl ExecutionPlan for RunCrawlerExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "RunCrawlerExec"
     }
@@ -1270,6 +1326,13 @@ impl DisplayAs for AnalyzeFilesExec {
 }
 
 impl ExecutionPlan for AnalyzeFilesExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "AnalyzeFilesExec"
     }
@@ -1364,6 +1427,13 @@ impl DisplayAs for ShowCrawlersExec {
 }
 
 impl ExecutionPlan for ShowCrawlersExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ShowCrawlersExec"
     }
@@ -1503,6 +1573,13 @@ impl DisplayAs for ShowIndexesExec {
 }
 
 impl ExecutionPlan for ShowIndexesExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ShowIndexesExec"
     }
@@ -1563,6 +1640,13 @@ impl DisplayAs for ShowCreateTableExec {
 }
 
 impl ExecutionPlan for ShowCreateTableExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ShowCreateTableExec"
     }
@@ -1623,6 +1707,13 @@ impl DisplayAs for ShowCreateFunctionExec {
 }
 
 impl ExecutionPlan for ShowCreateFunctionExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ShowCreateFunctionExec"
     }
@@ -1691,6 +1782,13 @@ impl DisplayAs for CompactTableExec {
 }
 
 impl ExecutionPlan for CompactTableExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "CompactTableExec"
     }

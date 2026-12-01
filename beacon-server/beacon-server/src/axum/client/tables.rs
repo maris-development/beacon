@@ -269,7 +269,7 @@ pub(crate) async fn list_table_extensions(
     Extension(identity): Extension<AuthIdentity>,
     Query(query): Query<ListTableExtensionsQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let table = datafusion::sql::TableReference::bare(query.table_name.as_str());
+    let table = datafusion::common::TableReference::bare(query.table_name.as_str());
     match catalog::table_schema(&state, table, identity).await {
         Ok(Some(_)) => Ok(Json(serde_json::json!({}))),
         _ => Err((

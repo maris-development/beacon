@@ -199,7 +199,7 @@ pub(crate) fn unprivileged() -> Arc<dyn PlanValidator> {
 
 #[cfg(test)]
 mod tests {
-    use datafusion::{prelude::SessionContext, sql::TableReference};
+    use datafusion::{common::TableReference, prelude::SessionContext};
 
     use super::*;
 

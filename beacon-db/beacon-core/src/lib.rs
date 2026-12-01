@@ -26,4 +26,4 @@ pub use system_schema::{Snapshot, SystemTable};
 
 /// How a transport names a table for [`Runtime::table_arrow_schema`](runtime::Runtime::table_arrow_schema):
 /// re-exported so naming one does not require a direct DataFusion dependency.
-pub use datafusion::sql::TableReference;
+pub use datafusion::common::TableReference;

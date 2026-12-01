@@ -35,6 +35,8 @@ use crate::{
     metrics::AtlasScanMetrics,
     scan::{CollectionQueues, ScanSpec},
 };
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// DataFusion [`FileSource`] for Atlas collections.
 #[derive(Debug, Clone)]
@@ -135,6 +137,13 @@ const PROJECTION_REQUIRED: &str = "Atlas scan needs a column list. SELECT * and 
     SELECT * is allowed on an external table with declared columns.";
 
 impl FileSource for AtlasSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.predicate.iter().chain(self.projection.source.iter().map(|p| &p.expr)), f)
+    }
+
     /// The opener of one partition: the atlas opener, wrapped so every batch
     /// is mapped onto the scan's schema, then projected. It checks the column
     /// list again, for a projection pushed down after planning.

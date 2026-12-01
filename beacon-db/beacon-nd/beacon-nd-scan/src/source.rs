@@ -27,6 +27,8 @@ use crate::opener::{NdFileOpener, NdScanOptions};
 use crate::planner::{NdMorselizer, ReadPlan, ScanContext};
 use crate::schema::logical_projection;
 use crate::slices::{largest_first, slice_files, spread_files};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// The table schema of an ND scan: the `beacon.nd` encoded form of the logical `file_schema`.
 ///
@@ -106,6 +108,17 @@ impl NdSource {
 }
 
 impl FileSource for NdSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        let projection = self
+            .projection
+            .iter()
+            .flat_map(|projection| projection.iter().map(|p| &p.expr));
+        apply_expression_roots(self.predicate.iter().chain(projection), f)
+    }
+
     fn create_file_opener(
         &self,
         _object_store: Arc<dyn ObjectStore>,

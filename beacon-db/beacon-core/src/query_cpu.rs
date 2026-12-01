@@ -41,6 +41,8 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, Distribution, ExecutionPlan, PlanProperties,
 };
 use futures::{Stream, StreamExt};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
 
 /// How much CPU time one query may use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -305,6 +307,14 @@ impl DisplayAs for CpuMeteredExec {
 }
 
 impl ExecutionPlan for CpuMeteredExec {
+    // The wrapper has the children of the inner plan, so it reports its expressions too.
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        self.inner.apply_expressions(f)
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }

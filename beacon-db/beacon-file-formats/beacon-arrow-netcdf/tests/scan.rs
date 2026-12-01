@@ -897,8 +897,7 @@ async fn a_ragged_file_is_refused_at_schema_and_at_scan() {
         arrow::datatypes::Field::new("z", arrow::datatypes::DataType::Float32, true),
     ]));
     let options = ListingOptions::new(Arc::new(format()))
-        .with_file_extension("")
-        .with_collect_stat(false);
+        .with_file_extension("");
     let url = ListingTableUrl::parse(test_file(WOD_FILE).to_string_lossy()).unwrap();
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
@@ -1059,8 +1058,7 @@ async fn the_scan_reads_from_an_object_store() {
 
     let url = ListingTableUrl::parse("memory:///bucket/data.nc").unwrap();
     let options = ListingOptions::new(Arc::new(format()))
-        .with_file_extension("")
-        .with_collect_stat(false);
+        .with_file_extension("");
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
         .infer_schema(&ctx.state())

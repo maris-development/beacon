@@ -285,7 +285,6 @@ async fn a_partitioned_table_is_refused() {
 
     let options = ListingOptions::new(Arc::new(format()))
         .with_file_extension("")
-        .with_collect_stat(false)
         .with_table_partition_cols(vec![("year".to_string(), arrow::datatypes::DataType::Utf8)]);
     let ctx = one_partition_session();
     let url = ListingTableUrl::parse(dir.path().to_string_lossy()).unwrap();

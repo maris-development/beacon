@@ -40,6 +40,7 @@ use crate::{
     error::ScanPhase,
     scan_errors::{OnScanError, ScanErrorPolicy, ScanErrorsExec},
 };
+use datafusion::common::tree_node::TreeNodeRecursion;
 
 /// The name of the counter that `EXPLAIN ANALYZE` shows on a scan that skips.
 pub(crate) const SKIPPED_FILE_ERRORS: &str = "skipped_file_errors";
@@ -100,6 +101,14 @@ impl ScanErrorsFileSource {
 }
 
 impl FileSource for ScanErrorsFileSource {
+    // The wrapper reports the expressions of the wrapped source.
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        self.inner.apply_expressions(f)
+    }
+
     fn create_file_opener(
         &self,
         object_store: Arc<dyn ObjectStore>,
@@ -384,10 +393,15 @@ mod tests {
             listing::{ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl},
         },
         physical_plan::{coalesce_partitions::CoalescePartitionsExec, collect, empty::EmptyExec},
-        prelude::SessionContext,
+        prelude::{SessionConfig, SessionContext},
     };
 
     use super::*;
+
+    /// A session with one partition, so the scan reads the files in order.
+    fn one_partition() -> SessionContext {
+        SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1))
+    }
     use crate::error::{ErrorContext, ExternalTableError, ScanPhase};
 
     fn policy(on_error: OnScanError) -> ScanErrorPolicy {
@@ -412,8 +426,7 @@ mod tests {
         std::fs::write(dir.join("c.csv"), "temp,depth\n4.0,40.0\n").unwrap();
         let url = ListingTableUrl::parse(format!("{}/", dir.display())).unwrap();
         let options = ListingOptions::new(Arc::new(CsvFormat::default().with_has_header(true)))
-            .with_file_extension(".csv")
-            .with_target_partitions(1);
+            .with_file_extension(".csv");
         let config = ListingTableConfig::new(url)
             .with_listing_options(options)
             .with_schema(schema());
@@ -443,7 +456,7 @@ mod tests {
     #[tokio::test]
     async fn the_scan_fails_without_the_wrapper() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = scan(dir.path(), &ctx, None).await;
         assert!(collect(plan, ctx.task_ctx()).await.is_err());
     }
@@ -451,7 +464,7 @@ mod tests {
     #[tokio::test]
     async fn the_scan_skips_the_bad_file_and_reads_the_next_files() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = with_scan_errors(scan(dir.path(), &ctx, None).await, policy(OnScanError::Skip));
         assert!(plan.is::<DataSourceExec>(), "the scan itself is wrapped");
 
@@ -463,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn the_skip_survives_a_projection() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = with_scan_errors(scan(dir.path(), &ctx, Some(&vec![0])).await, policy(OnScanError::Skip));
         let batches = collect(plan, ctx.task_ctx()).await.unwrap();
         assert_eq!(batches[0].num_columns(), 1);
@@ -473,7 +486,7 @@ mod tests {
     #[tokio::test]
     async fn the_scan_below_a_node_is_found_and_rebuilt() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan: Arc<dyn ExecutionPlan> =
             Arc::new(CoalescePartitionsExec::new(scan(dir.path(), &ctx, None).await));
         let plan = with_scan_errors(plan, policy(OnScanError::Skip));
@@ -491,7 +504,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_scan_names_the_table_the_file_type_and_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = with_scan_errors(scan(dir.path(), &ctx, None).await, policy(OnScanError::Fail));
         assert!(plan.is::<DataSourceExec>(), "the scan itself is wrapped");
 
@@ -508,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_that_is_gone_fails_with_its_path() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = SessionContext::new();
+        let ctx = one_partition();
         let plan = with_scan_errors(scan(dir.path(), &ctx, None).await, policy(OnScanError::Fail));
         std::fs::remove_file(dir.path().join("a.csv")).unwrap();
         std::fs::remove_file(dir.path().join("b.csv")).unwrap();

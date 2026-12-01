@@ -131,7 +131,7 @@ mod tests {
     use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
     use datafusion::prelude::SessionContext;
     use datafusion::sql::unparser::dialect::DefaultDialect;
-    use datafusion::sql::TableReference;
+    use datafusion::common::TableReference;
     use datafusion_federation::sql::{RemoteTable, SQLTableSource};
     use datafusion_federation::{FederatedQueryPlanner, FederatedTableProviderAdaptor};
     use futures::TryStreamExt;
@@ -245,13 +245,16 @@ mod tests {
 
     /// The upstream rule federates before `push_down_filter`, so the filter stays above the
     /// federated scan. Physical filter pushdown then moves it into the scan.
+    ///
+    /// Since datafusion-federation 0.5.10 the engine executor alone keeps the filter. The
+    /// wrapper applies the filter a second time, which does not change the result.
     #[tokio::test]
     async fn a_filter_pushed_into_the_federated_scan_holds() {
         let rules = datafusion_federation::default_optimizer_rules();
         assert_eq!(
             count(&local_context(rules.clone(), false), JOINED).await,
-            10,
-            "the engine executor alone loses the filter; drop the wrapper once it does not"
+            2,
+            "the engine executor alone keeps the filter"
         );
         assert_eq!(count(&local_context(rules, true), JOINED).await, 2);
     }

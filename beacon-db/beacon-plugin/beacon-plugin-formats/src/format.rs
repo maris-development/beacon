@@ -146,7 +146,7 @@ impl FileFormat for PluginFileFormat {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         let calls: Vec<_> = objects
             .iter()
             .cloned()

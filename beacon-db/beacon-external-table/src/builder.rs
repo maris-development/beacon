@@ -3,16 +3,19 @@
 use std::{collections::HashMap, collections::HashSet, sync::Arc};
 
 use beacon_datafusion_ext::{
+    create_external::single_location,
     format_ext::try_file_format_factory_ext, listing_factory::ListingFactory,
 };
 use datafusion::{
     catalog::{Session, TableProvider},
-    common::{Constraints, DataFusionError, Result, ToDFSchema, config_datafusion_err, plan_err},
+    common::{
+        Constraints, DataFusionError, Result, TableReference, ToDFSchema, config_datafusion_err,
+        plan_err,
+    },
     datasource::{file_format::FileFormat, listing::ListingOptions},
     execution::SessionState,
     logical_expr::{CreateExternalTable, SortExpr},
     prelude::Expr,
-    sql::TableReference,
 };
 
 use crate::{
@@ -79,7 +82,7 @@ impl ExternalTableBuilder {
     pub fn from_create(cmd: &CreateExternalTable) -> Result<Self> {
         let definition = ExternalTableDefinition {
             name: cmd.name.to_string(),
-            location: cmd.location.clone(),
+            location: single_location(cmd)?.to_string(),
             file_type: cmd.file_type.clone(),
             schema: Arc::clone(cmd.schema.inner()),
             // A statement with no columns asks Beacon to infer them.
@@ -221,9 +224,6 @@ impl ExternalTableBuilder {
         let options = ListingOptions::new(format)
             // The format finds its own files.
             .with_file_extension("")
-            .with_session_config_options(state.config())
-            // After the session options: prune uses the file statistics store, and per-file statistics at plan time cost minutes.
-            .with_collect_stat(false)
             .with_table_partition_cols(partition_cols)
             .with_file_sort_order(self.order_exprs.clone());
 

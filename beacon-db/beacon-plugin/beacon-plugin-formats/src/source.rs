@@ -19,6 +19,8 @@ use crate::nd::{NdCountOpener, NdPartitionOpener};
 use crate::opener::{ContextOpener, PluginFileOpener, filters_for};
 use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
 use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// Reads the files of a plugin format: one plugin `open` call per file.
 ///
@@ -87,6 +89,13 @@ impl std::fmt::Debug for PluginFileSource {
 }
 
 impl FileSource for PluginFileSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.predicate.iter().chain(self.projection.source.iter().map(|p| &p.expr)), f)
+    }
+
     fn create_file_opener(
         &self,
         object_store: Arc<dyn ObjectStore>,

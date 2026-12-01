@@ -1,6 +1,6 @@
 //! Gives table code the stores of the Beacon host through the DataFusion session.
 //!
-//! `datafusion-ffi` 54.1 gives table code a session and a task context with a default
+//! `datafusion-ffi` 55.3 gives table code a session and a task context with a default
 //! `RuntimeEnv`. The wrappers here put the stores of the host in that environment.
 
 use std::any::Any;
@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use datafusion::catalog::Session;
+use datafusion::catalog::{CatalogProviderList, Session};
 use datafusion::common::DFSchema;
 use datafusion::common::config::TableOptions;
 use datafusion::error::Result;
 use datafusion::execution::TaskContext;
-use datafusion::execution::context::SessionConfig;
+use datafusion::execution::context::{QueryPlanner, SessionConfig};
 use datafusion::execution::object_store::ObjectStoreRegistry;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::logical_expr::execution_props::ExecutionProps;
@@ -21,6 +21,8 @@ use datafusion::logical_expr::registry::ExtensionTypeRegistryRef;
 use datafusion::logical_expr::{
     AggregateUDF, Expr, HigherOrderUDF, LogicalPlan, ScalarUDF, WindowUDF,
 };
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::operator_statistics::StatisticsRegistry;
 use datafusion::physical_plan::{ExecutionPlan, PhysicalExpr};
 
 use beacon_ffi_host::{Host, HostApi, HostStores};
@@ -89,6 +91,26 @@ impl Session for HostSession<'_> {
 
     fn config(&self) -> &SessionConfig {
         self.inner.config()
+    }
+
+    fn catalog_list(&self) -> Arc<dyn CatalogProviderList> {
+        self.inner.catalog_list()
+    }
+
+    fn query_planner(&self) -> Arc<dyn QueryPlanner + Send + Sync> {
+        self.inner.query_planner()
+    }
+
+    fn optimize(&self, plan: &LogicalPlan) -> Result<LogicalPlan> {
+        self.inner.optimize(plan)
+    }
+
+    fn physical_optimizers(&self) -> &[Arc<dyn PhysicalOptimizerRule + Send + Sync>] {
+        self.inner.physical_optimizers()
+    }
+
+    fn statistics_registry(&self) -> Option<&StatisticsRegistry> {
+        self.inner.statistics_registry()
     }
 
     async fn create_physical_plan(

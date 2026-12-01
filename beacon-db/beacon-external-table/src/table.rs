@@ -127,7 +127,9 @@ impl ExternalTable {
     pub async fn refresh(&self, session: &dyn Session) -> anyhow::Result<()> {
         // Drop the cached file list of this table, so that the build lists the current files.
         if let Some(cache) = session.runtime_env().cache_manager.get_list_files_cache() {
-            cache.drop_table_entries(self.spec.url.get_table_ref())?;
+            if let Some(table_ref) = self.spec.url.get_table_ref() {
+                cache.drop_table_entries(table_ref)?;
+            }
         }
         let mut definition = self.definition();
         let infer = definition.schema_inferred();

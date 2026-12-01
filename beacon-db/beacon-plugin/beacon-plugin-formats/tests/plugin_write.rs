@@ -183,7 +183,8 @@ async fn ten_rows_to_a_directory(fx: &Fixture) -> usize {
 
 fn small_batches() -> SessionConfig {
     let mut config = SessionConfig::new().with_batch_size(2);
-    config.options_mut().execution.minimum_parallel_output_files = 4;
+    config.options_mut().execution.minimum_parallel_output_files =
+        datafusion::common::config::ConfigNonZeroUsize::try_new(4).unwrap();
     config
 }
 

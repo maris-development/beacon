@@ -9,6 +9,7 @@ pub mod analyzer_rules;
 pub mod cancel;
 pub mod consts;
 pub mod container_counts;
+pub mod create_external;
 pub mod expr_adapter;
 pub mod fast_object;
 pub mod format_ext;

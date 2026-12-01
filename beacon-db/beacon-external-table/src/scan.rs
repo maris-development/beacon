@@ -100,7 +100,7 @@ pub(crate) async fn scan_with_statistics(
         return empty();
     }
 
-    let groups = FileGroup::new(files).split_files(options.target_partitions);
+    let groups = FileGroup::new(files).split_files(session.config().target_partitions());
     let output_ordering = table.try_create_output_ordering(session.execution_props(), &groups)?;
     let config = FileScanConfigBuilder::new(store_url, file_source(options, &table_schema))
         .with_file_groups(groups)

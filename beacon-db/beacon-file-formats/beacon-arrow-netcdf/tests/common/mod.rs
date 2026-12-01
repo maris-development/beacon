@@ -234,6 +234,8 @@ pub(crate) fn session(target_partitions: usize, batch_size: usize) -> SessionCon
     let config = SessionConfig::new()
         .with_target_partitions(target_partitions)
         .with_batch_size(batch_size)
+        // Beacon tables collect no per-file statistics at plan time.
+        .with_collect_statistics(false)
         // `FastObjectTable` merges its schemas through this.
         .with_extension(
             beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),

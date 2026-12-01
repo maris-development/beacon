@@ -25,6 +25,7 @@ pub mod mutate;
 mod provider;
 pub mod sink;
 pub mod size;
+pub mod store_014;
 pub mod warehouse;
 
 use std::sync::Arc;

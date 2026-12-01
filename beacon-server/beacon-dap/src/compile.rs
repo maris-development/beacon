@@ -2,7 +2,7 @@
 
 use arrow::datatypes::DataType;
 use datafusion::common::ScalarValue;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 
 use crate::constraint::{Constraint, Op, Selection, Value};
 use crate::error::DapError;

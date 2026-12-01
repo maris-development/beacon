@@ -14,13 +14,10 @@ use std::{
 
 use arrow::datatypes::{DataType, Field, Schema};
 use datafusion::{
-    common::{DFSchema, DFSchemaRef},
+    common::{DFSchema, DFSchemaRef, TableReference},
     error::Result,
     logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore},
-    sql::{
-        sqlparser::ast::{AlterTableOperation, ObjectName},
-        TableReference,
-    },
+    sql::sqlparser::ast::{AlterTableOperation, ObjectName},
 };
 
 
