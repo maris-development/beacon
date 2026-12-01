@@ -273,8 +273,10 @@ An ARGO file therefore holds a range for `JULD`, `LATITUDE` and `LONGITUDE`. It 
 `TEMP`, `PSAL` and `PRES`, which have the dimensions `N_PROF` and `N_LEVELS`. A filter on `TEMP`
 prunes no file of such a table.
 
-A CF ragged file follows the same rule. Beacon ranges the instance variables, and skips the
-observation variables. Only the HDF5 format reads a ragged file.
+The netCDF format reads a CF ragged file as one row dimension. Beacon ranges only the instance
+variables of such a file, for example `lat`, `lon` and `time`. The observation variables, for
+example `Temperature` and `z`, supply no range, like a data grid. A filter on an observation
+variable prunes no file. It can still skip chunks in the scan.
 :::
 
 :::info Zarr reads only its coordinates

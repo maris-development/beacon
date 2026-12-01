@@ -38,7 +38,7 @@ impl NdFileOpener for Hdf5Opener {
         file: &ObjectMeta,
     ) -> Result<Arc<dyn NdDataset>> {
         let name = file.location.to_string();
-        // A ragged file reads too: the NetCDF reader refuses it, so HDF5 is its reader.
+        // A ragged file reads too, with its raw dimensions and no join.
         let hdf5 = Arc::new(open_file(store, file).await.map_err(Error::format)?);
 
         // One name per length, so a dataset of one group broadcasts against another.

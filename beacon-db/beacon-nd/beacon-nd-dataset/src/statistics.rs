@@ -10,15 +10,18 @@ use arrow::datatypes::{ArrowPrimitiveType, DataType};
 
 use crate::{NdVariable, Region, Result};
 
-/// The minimum and maximum of a rank-0 or rank-1 variable.
+/// The minimum and maximum of a variable that supplies a range.
 ///
-/// `None` for a variable of rank 2 or more, a variable with no element, or a
-/// type without a range: these cases do not read. Nulls are not in the range;
-/// with no value left, also `None`. Each result array has length 1 and the
-/// type of the variable. A float NaN is the largest value.
+/// `None` for a variable that does not supply a range, a variable with no
+/// element, or a type without a range: these cases do not read. Nulls are not
+/// in the range; with no value left, also `None`. Each result array has length
+/// 1 and the type of the variable. A float NaN is the largest value.
 pub async fn value_range(variable: &dyn NdVariable) -> Result<Option<(ArrayRef, ArrayRef)>> {
     let dimensions = variable.dimensions();
-    if dimensions.rank() > 1 || dimensions.num_elements() == 0 || !has_range(variable.data_type()) {
+    if !variable.supplies_range()
+        || dimensions.num_elements() == 0
+        || !has_range(variable.data_type())
+    {
         return Ok(None);
     }
     let array = variable.read(&Region::full(dimensions)).await?;

@@ -130,12 +130,35 @@ schema of the table.
 REFRESH argo
 ```
 
+## Ragged files
+
+Beacon reads files with CF contiguous ragged arrays. World Ocean Database files are an example.
+In such a file, a row-size variable has a `sample_dimension` attribute. It gives the level count
+of each cast.
+
+Beacon gives one row for each level of each cast:
+
+- Row `i` of a cast holds level `i` of each observation variable, for example `z`, `Temperature` and `Salinity`.
+- A variable with fewer levels in a cast gives null in the remaining rows of that cast.
+- A cast variable, for example `lat`, `lon` or `time`, has the same value in each row of its cast.
+- The row-size variables, for example `z_row_size`, give no column.
+- A cast with no levels gives no row.
+
+```sql
+SELECT wod_unique_cast, lat, lon, z, "Temperature", "Salinity"
+FROM read_netcdf(['wod/*.nc'])
+WHERE lat > 62
+```
+
+Beacon joins only the contiguous form. Beacon does not join a file with an `instance_dimension`
+attribute (the indexed form).
+
 ## Limits
 
 - A query must read at least one column of the file. `COUNT(*)` gives an error. Use `COUNT(column)` with a column on the full grid.
 - Beacon leaves out a variable that it cannot model. An example is a variable with a repeated dimension, such as `m(x, x)`. A different example is a variable with a type that is not atomic. Beacon also leaves out the attribute columns of the variable, such as `m.units`.
 - `PARTITIONED BY` is not supported. A query on a partitioned NetCDF table gives an error.
-- Ragged files, for example World Ocean Database files, are not supported. Read such a file with the [HDF5 format](/docs/2.1.0-rc3/formats/hdf5): `read_hdf5` or `STORED AS HDF5`.
+- In a ragged file, all row-size variables must use the same instance dimension. Else Beacon gives an error.
 
 ## Write a NetCDF output
 
