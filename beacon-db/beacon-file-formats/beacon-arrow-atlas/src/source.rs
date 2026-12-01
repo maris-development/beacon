@@ -27,8 +27,8 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use object_store::{ObjectMeta, ObjectStore};
 use tokio_util::sync::CancellationToken;
 
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 
 use crate::{
     error::external,
@@ -298,7 +298,7 @@ mod tests {
     use arrow::array::{Array, ArrayRef, RecordBatch};
     use arrow::datatypes::SchemaRef;
     use beacon_datafusion_ext::nd::{decode_nd_record_batch, encoded_schema};
-    use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
+    use beacon_type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
     use beacon_nd_execution::NdRecordBatchExt;
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::expressions::{BinaryExpr, Column as ColumnExpr, Literal};

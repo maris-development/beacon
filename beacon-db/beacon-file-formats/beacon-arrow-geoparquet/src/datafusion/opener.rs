@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
-use beacon_datafusion_ext::expr_adapter::BatchAdapter;
+use beacon_type_widening::expr_adapter::BatchAdapter;
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use datafusion::{
     datasource::{

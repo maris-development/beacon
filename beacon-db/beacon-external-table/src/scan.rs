@@ -6,7 +6,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use datafusion::{
     arrow::datatypes::{Field, FieldRef, Schema, SchemaRef},
     catalog::{Session, TableProvider},
@@ -311,7 +311,7 @@ pub(crate) mod tests {
     };
     use futures::future::BoxFuture;
 
-    use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::DefaultArrowTypeWidening;
 
     use super::*;
     use crate::{

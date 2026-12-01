@@ -7,7 +7,7 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use datafusion::{
     arrow::datatypes::SchemaRef, common::pruning::PruningStatistics,
     datasource::listing::ListingTableUrl, execution::object_store::ObjectStoreUrl,

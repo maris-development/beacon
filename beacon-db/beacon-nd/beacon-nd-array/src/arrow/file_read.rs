@@ -6,8 +6,8 @@ use arrow::record_batch::RecordBatch;
 use crossbeam::queue::ArrayQueue;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::physical_expr::PhysicalExpr;
-use beacon_datafusion_ext::expr_adapter::{BatchAdapter, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+use beacon_type_widening::expr_adapter::{BatchAdapter, scan_adapter_factory};
+use beacon_type_widening::DefaultArrowTypeWidening;
 use datafusion::datasource::physical_plan::FileScanConfig;
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use futures::stream::BoxStream;
@@ -352,7 +352,7 @@ pub fn nd_adapter_factory(config: &FileScanConfig) -> Arc<dyn PhysicalExprAdapte
 /// config.
 #[cfg(test)]
 pub(crate) fn default_adapter_factory() -> Arc<dyn PhysicalExprAdapterFactory> {
-    use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+    use beacon_type_widening::ArrowTypeWideningStrategy;
     DefaultArrowTypeWidening::new().physical_expr_adapter_factory()
 }
 

@@ -21,7 +21,7 @@ use datafusion::{
     prelude::Expr,
 };
 
-use crate::type_widening::{ArrowTypeWideningStrategy, session_widening};
+use beacon_type_widening::{ArrowTypeWideningStrategy, session_widening};
 
 /// A table over objects: a listing table whose schema merges the schemas of its URLs.
 ///

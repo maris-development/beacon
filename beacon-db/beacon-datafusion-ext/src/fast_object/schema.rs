@@ -12,7 +12,7 @@ use datafusion::{
 };
 use futures::{StreamExt, TryStreamExt, future};
 
-use crate::type_widening::LabeledSchema;
+use beacon_type_widening::LabeledSchema;
 
 /// One schema per URL.
 ///

@@ -24,6 +24,7 @@ pytest formats/test_netcdf.py -v     # one
 | `test_delta.py` | `deltalake` | versions and time travel, partitioning, a schema change |
 | `test_iceberg.py` | `pyiceberg` | snapshots and time travel, partitioning, a schema change |
 | `test_icechunk.py` | `icechunk` | one commit, two commits, a branch |
+| `test_copy_to.py` | Beacon (`COPY ... TO`) | CSV, Arrow, Parquet, GeoParquet, NetCDF and Zarr output, checked cell by cell with `../output_checks.py` |
 
 A file skips itself when its writer or the `beacondb` extension is absent, so a partial install
 runs what it can.
@@ -44,7 +45,7 @@ fix turns the test red and it gets rewritten as an equality.
 | ODV | `count(*)` fails; `count(<column>)` works |
 | ODV | a station's metadata is not carried down its rows |
 | ODV | the attribute column order changes between runs |
-| ODV | there is no `STORED AS ODV`, so no external table |
+| ODV | there is no `STORED AS ODV`, so no external table and no `COPY ... TO` |
 | CSV | `read_csv`'s delimiter refuses a bare `NULL` and needs `CAST(NULL AS VARCHAR)`; `read_icechunk`'s branch accepts one |
 | GeoParquet | a geometry predicate cannot be written against a CRS-tagged column |
 

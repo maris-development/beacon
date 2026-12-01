@@ -17,8 +17,8 @@ use object_store::ObjectStore;
 
 use crate::nd::{NdCountOpener, NdPartitionOpener};
 use crate::opener::{ContextOpener, PluginFileOpener, filters_for};
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::apply_expression_roots;
 

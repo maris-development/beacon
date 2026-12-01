@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use datafusion::datasource::physical_plan::{
     ArrowOpener, FileGroupPartitioner, FileOpener, FileScanConfig, FileSource,
 };

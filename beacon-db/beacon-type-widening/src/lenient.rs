@@ -51,7 +51,7 @@ use datafusion::physical_expr_adapter::{
 };
 
 use super::ArrowTypeWideningStrategy;
-use crate::nd::is_nd_encoded;
+use beacon_nd_encoding::encoding::is_nd_encoded;
 
 /// The cast for a column the merge could not join, where a null is the answer.
 /// The files state two families, so no value of the other family is a value of
@@ -220,8 +220,8 @@ pub(crate) fn adapt_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DefaultArrowTypeWidening;
     use crate::expr_adapter::BatchAdapter;
-    use crate::type_widening::DefaultArrowTypeWidening;
     use arrow::array::{
         Array, ArrayRef, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray,
         TimestampSecondArray,

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use datafusion::{
     catalog::{memory::DataSourceExec, Session},
     common::{Column, DFSchema, GetExt, Statistics},

@@ -109,7 +109,7 @@ fn session() -> SessionContext {
                 // `FastObjectTable` merges its schemas through this. A session
                 // that skips `RuntimeBuilder` has to register it itself.
                 .with_extension(
-                    beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+                    beacon_type_widening::ArrowTypeWidening::default_extension(),
                 ),
         )
         .with_default_features()
@@ -139,7 +139,7 @@ fn splitting_session(target_partitions: usize) -> SessionContext {
     let config = SessionConfig::new()
         .with_target_partitions(target_partitions)
         .with_extension(
-            beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+            beacon_type_widening::ArrowTypeWidening::default_extension(),
         );
 
     let state = SessionStateBuilder::new()

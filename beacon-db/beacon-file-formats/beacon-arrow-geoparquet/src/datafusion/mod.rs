@@ -3,7 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use arrow::datatypes::SchemaRef;
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{DatasetMetadata, FileFormatFactoryExt, SchemaOptions};
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use datafusion::{
     catalog::{Session, memory::DataSourceExec},
     common::{ColumnStatistics, GetExt, Statistics, exec_datafusion_err},
@@ -373,7 +373,7 @@ mod tests {
     use arrow::array::{ArrayRef, AsArray, Int32Array};
     use arrow::datatypes::{DataType, Field, Float64Type, Int32Type, Schema};
     use arrow::record_batch::RecordBatch;
-    use beacon_datafusion_ext::type_widening::{
+    use beacon_type_widening::{
         ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
     };
     use datafusion::datasource::listing::PartitionedFile;
@@ -766,13 +766,13 @@ mod tests {
             let labeled: Vec<_> = schemas
                 .iter()
                 .map(|schema| {
-                    beacon_datafusion_ext::type_widening::LabeledSchema::unlabeled(Arc::clone(
+                    beacon_type_widening::LabeledSchema::unlabeled(Arc::clone(
                         schema,
                     ))
                 })
                 .collect();
             let merged =
-                beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension()
+                beacon_type_widening::ArrowTypeWidening::default_extension()
                     .merge_schemas(&labeled)
                     .expect("merge");
             reconcile_field_metadata(&merged, schemas)

@@ -6,6 +6,7 @@
 //! field turns nullable when a source permits nulls, lacks the column, or holds
 //! a type the [`TypeConflict`] setting dropped. [`default`] and [`numpy`] hold
 //! the two strategies, and `common` holds the field union they share.
+//! [`expr_adapter`] maps the batches of each file onto the merged schema.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use object_store::ObjectMeta;
 
 mod common;
 pub mod default;
+pub mod expr_adapter;
 mod lenient;
 pub mod numpy;
 

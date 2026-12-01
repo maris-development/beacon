@@ -3,7 +3,7 @@
 //! A collection holds files that do not agree. One file types a column `Int32`
 //! and another `Float32`. One file holds a column that another lacks. The merge
 //! rule of the session settles one schema for the collection, and the table
-//! reports it. See [`type_widening`](crate::type_widening) for that rule.
+//! reports it. See the [crate](crate) documentation for that rule.
 //!
 //! Every format adapts a file with the `PhysicalExprAdapterFactory` of its
 //! `FileScanConfig`, which [`scan_adapter_factory`] reads. The external table
@@ -30,7 +30,7 @@ use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use futures::StreamExt;
 
-use crate::type_widening::ArrowTypeWideningStrategy;
+use crate::ArrowTypeWideningStrategy;
 
 /// The adapter factory of `config`, or the factory of `fallback` when the
 /// config holds none.
@@ -154,7 +154,7 @@ impl FileOpener for ExprAdapterOpener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::type_widening::DefaultArrowTypeWidening;
+    use crate::DefaultArrowTypeWidening;
     use arrow::array::{Array, Float64Array, RecordBatch, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use datafusion::datasource::physical_plan::FileScanConfigBuilder;

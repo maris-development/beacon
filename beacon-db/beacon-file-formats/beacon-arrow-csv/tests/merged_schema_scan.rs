@@ -8,7 +8,7 @@ use std::sync::Arc;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
 use beacon_arrow_csv::datafusion::CsvFormat;
-use beacon_datafusion_ext::type_widening::{
+use beacon_type_widening::{
     ArrowTypeWidening, DefaultArrowTypeWidening, NumpyArrowTypeWidening,
 };
 use datafusion::datasource::listing::{

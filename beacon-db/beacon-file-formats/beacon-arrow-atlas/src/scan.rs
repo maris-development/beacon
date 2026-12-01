@@ -420,7 +420,7 @@ mod tests {
     use crate::{schema, test_support};
     use arrow::datatypes::SchemaRef;
     use beacon_datafusion_ext::nd::{decode_nd_record_batch, encoded_schema};
-    use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+    use beacon_type_widening::ArrowTypeWidening;
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::expressions::{BinaryExpr, Column as ColumnExpr, Literal};
     use datafusion::physical_plan::PhysicalExpr;
