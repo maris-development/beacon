@@ -4,6 +4,12 @@ description: Write Beacon results to Parquet, CSV, NetCDF, GeoParquet, ODV or Za
 
 # Export Query Results
 
+::: info Applies to: Beacon server
+This guide uses the [Python SDK](/docs/2.1.0-rc4/connect/python) and the HTTP API of the server.
+In BeaconDB, a relation has its own `to_*` methods. See
+[Write files](/docs/2.1.0-rc4/beacondb/querying#write-files).
+:::
+
 A query result goes to a dataframe or to a file. The size of the result decides your choice.
 
 ## To a dataframe
@@ -28,7 +34,7 @@ Beacon runs nothing until you call a `to_*` method. Build the query first. Then 
 
 ## To a file
 
-Write straight to disk. Python holds no copy of the data:
+Write the result to a file. The server encodes the file format:
 
 ```python
 query.to_parquet("out.parquet")
@@ -46,10 +52,24 @@ query.to_nd_netcdf("grid.nc", dimension_columns=["depth"])
 
 ## Results too large for memory
 
-`to_pandas_dataframe()` collects every row. For a large export, ask the server for a file format.
-Then stream the response to disk. The server encodes during the scan. Its memory use stays flat:
+`to_pandas_dataframe()` collects every row. For a large export, stream the result to disk. The
+server encodes during the scan. Its memory use stays flat:
 
-```bash
+::: code-group
+
+```python [Python SDK]
+import pyarrow.parquet as pq
+
+reader = client.sql_query(
+    "SELECT * FROM read_parquet('huge/*.parquet')"
+).execute_streaming()
+
+with pq.ParquetWriter("huge.parquet", reader.schema) as writer:
+    for batch in reader:   # one pyarrow.RecordBatch at a time
+        writer.write_batch(batch)
+```
+
+```bash [curl]
 curl -X POST https://beacon.example.com/api/query \
   -H "Content-Type: application/json" \
   -d '{
@@ -59,11 +79,15 @@ curl -X POST https://beacon.example.com/api/query \
   --output huge.parquet
 ```
 
-The same works for `csv`, `netcdf` and `ipc`. See
+:::
+
+In Python, `execute_streaming()` returns a `pyarrow.RecordBatchStreamReader`. The client holds one
+batch at a time. You can also process each batch and write no file. With `curl`, the same works
+for `csv`, `netcdf` and `ipc`. See
 [output formats](/docs/2.1.0-rc4/api/querying/#output-formats).
 
-For a streaming read in Python instead of a file, connect over Arrow Flight SQL and pull record
-batches. See [Python ADBC](/docs/2.1.0-rc4/connect/python-adbc).
+Arrow Flight SQL is a second way to read record batches. See
+[Python ADBC](/docs/2.1.0-rc4/connect/python-adbc).
 
 ## Keep results on the server
 
@@ -86,11 +110,11 @@ source data change? Do you want a refresh on demand? Then use a
 | Parquet | `parquet` | `to_parquet()` |
 | GeoParquet | `parquet` with `geo` options | `to_geoparquet()` |
 | CSV | `csv` | `to_csv()` |
-| NetCDF | `netcdf` | none |
+| NetCDF | `netcdf` | `to_netcdf(path, build_nc_local=False)` |
 | N-dimensional NetCDF | `netcdf` with `dimensions` | `to_nd_netcdf()` |
-| Arrow IPC | `ipc` | none |
-| ODV ASCII | `odv` | none |
-| Zarr v3 (ZIP archive) | `zarr` | none |
+| Arrow IPC | `ipc` | `to_arrow()` |
+| ODV ASCII | `odv` | `to_odv()` |
+| Zarr v3 (ZIP archive) | `zarr` | none. `to_zarr()` builds a Zarr store on the client |
 
 See [output formats](/docs/2.1.0-rc4/api/querying/#output-formats) for the full option set of each
 one.

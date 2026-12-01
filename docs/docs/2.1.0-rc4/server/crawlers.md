@@ -34,6 +34,11 @@ DDL over the HTTP API needs the SQL interface. That interface is on by default
 (`BEACON_ENABLE_SQL`). Arrow Flight SQL does not need this flag.
 :::
 
+:::tip BeaconDB
+In [BeaconDB](/docs/2.1.0-rc4/beacondb/), crawlers are off by default. Open the database with
+`beacondb.connect("beacon.db", crawlers=True)`. Then run the same statements with `con.execute()`.
+:::
+
 ## CREATE CRAWLER
 
 ```sql

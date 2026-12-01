@@ -1,8 +1,14 @@
 ---
-description: Bring Python data into BeaconDB. Use register() for a session table or a stored table. Use append() to add rows to a managed table.
+description: Beta. Bring Python data into BeaconDB. Use register() for a session table or a stored table. Use append() to add rows to a managed table.
 ---
 
-# Bring data in
+# Bring data in <Badge type="warning" text="beta" />
+
+::: warning Beta. In development
+BeaconDB is in beta. The Python API and the `beacon.db` file format can change in a new release
+without notice. Report problems in the
+[Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
 
 ## Register a frame as a table
 
@@ -24,8 +30,8 @@ table. The table then survives a reopen. It also goes with the file:
 con.register("kept", pd.DataFrame({"x": [1, 2, 3]}), persist=True)
 ```
 
-`persist=True` runs real DDL. A read-only connection refuses it. It does not overwrite an existing
-table. Drop the table first. `register()` always needs `pyarrow`.
+`persist=True` creates a real table. A read-only connection refuses it. It does not overwrite an
+existing table. Drop the table first.
 
 ## Append to an existing table
 
@@ -43,7 +49,7 @@ columns do not match.
 ## Managed tables in SQL
 
 You can create and change the same managed tables with standard SQL. See
-[Managed tables](/docs/2.0.2/beacondb/sql/managed-tables):
+[Managed tables](/docs/2.1.0-rc4/sql/managed-tables):
 
 ```python
 con.execute("CREATE TABLE obs AS SELECT * FROM read_parquet('obs/*.parquet')")

@@ -109,12 +109,22 @@ No. ODV ASCII has no external table form. Read it with `read_odv_ascii()`. Wrap 
 
 ### How do I query files on S3?
 
-Point the server at the bucket when it starts. Set `BEACON_S3_DATASETS=true` and
-`BEACON_S3_BUCKET`. The server takes its credentials from the standard `AWS_*` variables. For a
-public bucket, set `AWS_SKIP_SIGNATURE=true`.
+A super-user registers a table over the bucket. Clients then query the table by name:
 
-A path in a query is relative to the bucket. Write `read_parquet('obs/*.parquet')`. A path with no
-scheme always names the datasets store. See [Query Data on S3](/docs/2.1.0-rc4/guides/query-s3).
+```sql
+CREATE PERSISTENT SECRET obs_store (
+    TYPE S3, KEY_ID '…', SECRET '…', REGION 'eu-west-1', SCOPE 's3://my-bucket'
+);
+
+CREATE EXTERNAL TABLE obs STORED AS PARQUET LOCATION 's3://my-bucket/obs/';
+```
+
+For a public bucket, use `SKIP_SIGNATURE 'true'` in place of the keys. See
+[Query Data on S3](/docs/2.1.0-rc4/guides/query-s3).
+
+A server can also keep its whole datasets store on one bucket. Set `BEACON_S3_DATASETS=true` and
+`BEACON_S3_BUCKET` at startup. A path with no scheme then names that bucket. See
+[Object Storage](/docs/2.1.0-rc4/data-sources/object-storage#point-a-server-at-a-bucket).
 
 ### What does a scheme such as `s3://` in a path do?
 

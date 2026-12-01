@@ -2,7 +2,7 @@
 description: The authentication and role-based access control of Beacon. One super-user, read-only users and roles, grants and denies, anonymous access and OIDC.
 ---
 
-# Authentication & Access Control
+# Authentication & Access Control <Badge type="info" text="server only" />
 
 Beacon has a built-in authentication layer and a **role-based access control
 (RBAC)** layer. Authentication answers one question: *who is this principal, and

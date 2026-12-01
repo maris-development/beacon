@@ -4,6 +4,13 @@ description: Query a whole directory of NetCDF, Zarr or Parquet files as one tab
 
 # Query a File Collection
 
+::: info Applies to: Beacon server and BeaconDB
+This guide is SQL only, so it applies to both. Send the SQL to a server, or run it with
+`con.sql()` in [BeaconDB](/docs/2.1.0-rc4/beacondb/). On a server, a path is relative to the
+datasets store. In BeaconDB, a path is relative to the `datasets` directory of `connect()`, or to
+the current directory.
+:::
+
 Scientific data comes as *many* files, not as one file. This guide makes one queryable table from a
 directory of files.
 

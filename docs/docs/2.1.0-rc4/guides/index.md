@@ -5,15 +5,25 @@ description: Step-by-step guides for Beacon. Query a NetCDF collection, read dat
 # Guides
 
 These guides are short. Each guide solves one problem from start to end. Each guide also links to
-the reference chapters.
+the reference chapters. A note at the top of each guide says if it applies to the Beacon server, to
+BeaconDB or to both.
 
-| Guide | What it covers |
+| Guide | What it covers | Applies to |
+| --- | --- | --- |
+| [Query a File Collection](/docs/2.1.0-rc4/guides/query-a-collection) | Make one table from thousands of NetCDF or Parquet files | Server and BeaconDB |
+| [Query Data on S3](/docs/2.1.0-rc4/guides/query-s3) | Register a table over a bucket for your clients. Public buckets and S3-compatible services | Server and BeaconDB |
+| [Export Query Results](/docs/2.1.0-rc4/guides/export-results) | Write results to Parquet, CSV, NetCDF, GeoParquet or ODV | Server |
+| [Speed Up Slow Queries](/docs/2.1.0-rc4/guides/speed-up-queries) | Diagnose with `EXPLAIN`. Then fix with pushdown, Atlas or a materialized view | Server and BeaconDB |
+| [Write a Plugin](/docs/2.1.0-rc4/guides/write-a-plugin) | Add functions, file formats or table types. Then pack, test and release the plugin | Server |
+
+BeaconDB has its own task pages:
+
+| Page | What it covers |
 | --- | --- |
-| [Query a File Collection](/docs/2.1.0-rc4/guides/query-a-collection) | Make one table from thousands of NetCDF or Parquet files |
-| [Query Data on S3](/docs/2.1.0-rc4/guides/query-s3) | Credentials, public buckets, and fast object storage |
-| [Export Query Results](/docs/2.1.0-rc4/guides/export-results) | Write results to Parquet, CSV, NetCDF, GeoParquet or ODV |
-| [Speed Up Slow Queries](/docs/2.1.0-rc4/guides/speed-up-queries) | Diagnose with `EXPLAIN`. Then fix with pushdown, Atlas or a materialized view |
-| [Write a Plugin](/docs/2.1.0-rc4/guides/write-a-plugin) | Add functions, file formats or table types. Then pack, test and release the plugin |
+| [Read from S3](/docs/2.1.0-rc4/beacondb/s3) | Public and private buckets, and tables that stay in the database file |
+| [Querying](/docs/2.1.0-rc4/beacondb/querying) | Read files, stream large results and write files from Python |
+| [Bring data in](/docs/2.1.0-rc4/beacondb/data-in) | Use a dataframe as a table, and add rows to a managed table |
 
-New to Beacon? Start with the [Quick Start](/docs/2.1.0-rc4/quickstart). Then read
+New to Beacon? Start with the [Quick Start](/docs/2.1.0-rc4/quickstart) for the server, or with
+[Getting started with BeaconDB](/docs/2.1.0-rc4/beacondb/getting-started). Then read
 [How It Works](/docs/2.1.0-rc4/how-it-works).

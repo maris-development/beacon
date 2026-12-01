@@ -3,6 +3,11 @@
 Beacon has an official Python client library. Use it to explore a server and to run queries. You
 build no HTTP request by hand.
 
+::: tip Query without a server
+The SDK connects to a server. To run the engine inside your Python process, use
+[BeaconDB](/docs/2.1.0-rc4/beacondb/) (`pip install beacondb`).
+:::
+
 The SDK documentation is here:
 
 - [Beacon Python SDK docs](https://maris-development.github.io/beacon-py/latest/)
@@ -19,7 +24,7 @@ Import the client:
 from beacon_api import Client
 ```
 
-## Connect to a Beacon node
+## Connect to a Beacon server
 
 Create a client with the base URL of your Beacon server:
 
@@ -61,7 +66,7 @@ for field in schema:
 
 ## Explore datasets (Beacon 1.4.0 and later)
 
-Does your node list datasets? Then you can query the files directly. You create no table first.
+Does your server list datasets? Then you can query the files directly. You create no table first.
 
 ```python
 datasets = client.list_datasets(pattern="**/*.parquet", limit=10)
@@ -188,7 +193,7 @@ query.to_csv("subset.csv")
 ```
 
 ::: tip
-Does your Beacon node support server-side NdNetCDF? That needs Beacon 1.5.0 or later. Then export with `to_nd_netcdf(path, dimension_columns=[...])`.
+Does your Beacon server support server-side NdNetCDF? That needs Beacon 1.5.0 or later. Then export with `to_nd_netcdf(path, dimension_columns=[...])`.
 :::
 
 ## Query with SQL
@@ -208,6 +213,21 @@ sql = client.sql_query(
 df = sql.to_pandas_dataframe()
 sql.to_parquet("slice.parquet")
 ```
+
+## Stream large results
+
+`to_pandas_dataframe()` holds the whole result in memory. For a large result, call
+`execute_streaming()`. It returns a `pyarrow.RecordBatchStreamReader`. The reader gets the batches
+from the server one at a time. It needs Beacon 1.5.0 or later.
+
+```python
+reader = client.sql_query("SELECT * FROM default").execute_streaming()
+
+for batch in reader:   # each batch is a pyarrow.RecordBatch
+    print(batch.num_rows)
+```
+
+A query from the JSON builder has the same method.
 
 ## More SDK docs
 

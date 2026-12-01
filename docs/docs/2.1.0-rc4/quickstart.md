@@ -4,15 +4,27 @@ description: Deploy a Beacon server in one command, then query it. Or query the 
 
 # Quick Start
 
-Beacon is a server. This page does both halves of that: **[deploy one](#deploy-a-server)**, then
+This page is for the Beacon server. It does both halves: **[deploy one](#deploy-a-server)**, then
 **[query it](#query-a-server)**.
+
+::: info Is the server the right choice?
+Use the Beacon server when:
+
+- many users or applications need the same data,
+- you must control who reads which table, or
+- clients connect over the network, from a notebook, a BI tool or a web application.
+
+Do you work alone, with files on your own machine or in your own bucket? Then
+[BeaconDB](/docs/2.1.0-rc4/beacondb/getting-started) is faster to start, because it needs no
+server. See [Server or BeaconDB?](/docs/2.1.0-rc4/server-or-beacondb)
+:::
 
 In a hurry? [Query the public node](#query-the-public-node) needs no setup at all. It is the fastest
 way to see what a Beacon answers with.
 
 ## Deploy a server
 
-One command starts a node and points it at a folder of files:
+One command starts a server and points it at a folder of files:
 
 ```bash
 docker run -d --name beacon -p 5001:5001 \
@@ -46,7 +58,7 @@ Compose, an S3 store, access control and performance.
 
 ## Query a server
 
-Every node answers plain HTTP, so the lowest-common-denominator client is `curl`:
+Every server answers plain HTTP, so the lowest-common-denominator client is `curl`:
 
 ```bash
 curl -X POST http://localhost:5001/api/query \
@@ -138,7 +150,7 @@ curl -X POST https://beacon-wod.maris.nl/api/query \
 
 ### Query more than one server
 
-A Beacon server reads other Beacon servers. `ATTACH` a remote node, then join its tables against
+A Beacon server reads other Beacon servers. `ATTACH` a remote server, then join its tables against
 your own files in one statement:
 
 ```sql

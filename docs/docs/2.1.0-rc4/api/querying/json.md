@@ -63,7 +63,9 @@ An `args` entry is a column name string, or a literal object `{ "value": … }`.
 
 ### Query a registered table
 
-```http
+::: code-group
+
+```http [HTTP]
 POST /api/query
 Content-Type: application/json
 
@@ -74,6 +76,26 @@ Content-Type: application/json
   "output": { "format": "csv" }
 }
 ```
+
+```python [Python SDK]
+from beacon_api import Client
+
+client = Client("https://beacon.example.com")
+
+(
+    client.list_tables()["default"]
+    .query()
+    .add_select_column("time")
+    .add_select_column("temperature")
+    .set_limit(100)
+    .to_csv("result.csv")
+)
+```
+
+:::
+
+The query builder of the [Python SDK](/docs/2.1.0-rc4/connect/python) (`pip install beacon-api`)
+writes this JSON for you.
 
 Use `GET /api/tables` to list the table names. Without a `from` field, Beacon uses the default
 table.

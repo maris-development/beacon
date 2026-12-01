@@ -11,11 +11,25 @@ Use these endpoints to see the available data on a Beacon server. You run no ful
 
 ## System info
 
-```http
+::: code-group
+
+```http [HTTP]
 GET /api/info
 ```
 
+```python [Python SDK]
+from beacon_api import Client
+
+client = Client("https://beacon.example.com")
+info = client.get_server_info()
+```
+
+:::
+
 Returns the Beacon version, a summary of the configuration and the number of registered tables.
+
+The Python tab uses the [Python SDK](/docs/2.1.0-rc4/connect/python) (`pip install beacon-api`).
+The later examples on this page use the same `client`.
 
 ## Datasets
 
@@ -38,9 +52,20 @@ The optional query parameters are:
 | `offset` | The offset of the page |
 | `limit` | The size of the page |
 
-```http
+::: code-group
+
+```http [HTTP]
 GET /api/list-datasets?pattern=argo/**/*.nc&limit=50&offset=0
 ```
+
+```python [Python SDK]
+datasets = client.list_datasets(pattern="argo/**/*.nc", limit=50, offset=0)
+
+for path, dataset in datasets.items():
+    print(path, dataset.get_file_format())
+```
+
+:::
 
 ### Dataset count
 
@@ -83,9 +108,20 @@ Those two fields are internal to the dictionary encoding. You can ignore them.
 
 ### List tables
 
-```http
+::: code-group
+
+```http [HTTP]
 GET /api/tables
 ```
+
+```python [Python SDK]
+tables = client.list_tables()
+
+for name, table in tables.items():
+    print(name, table.get_table_type())
+```
+
+:::
 
 ### Default table
 

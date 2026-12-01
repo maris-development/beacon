@@ -2,12 +2,16 @@
 description: Beta. Write a Beacon plugin with SQL functions, native functions, file formats or table types. Pack it, test it on a local server and release it on GitHub.
 ---
 
-# Write a plugin <Badge type="warning" text="beta" />
+# Write a plugin <Badge type="warning" text="beta" /> <Badge type="info" text="server only" />
 
 ::: warning Beta. In development
 Plugins are in development. The plugin format, the SQL statements and the SDK can change in a
 new release without notice. Do not build production workflows on them yet. Report problems in the
 [Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
+
+::: info Applies to: Beacon server
+Only the server loads plugins. BeaconDB has no plugins.
 :::
 
 A plugin adds functions, file formats or table types to Beacon. This guide shows how to write,

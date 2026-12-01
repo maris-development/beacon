@@ -4,14 +4,14 @@ description: Deploy a Beacon server with Docker, on local disk or on S3 object s
 
 # Getting Started
 
-This guide deploys a Beacon node with Docker. The **[Quick Start](#quick-start)** below is the
+This guide deploys a Beacon server with Docker. The **[Quick Start](#quick-start)** below is the
 fastest path: start the server, add data, then explore it in the admin UI. The **[Local](#local)**
 and **[S3](#s3-compatible-object-storage)** sections show production-shaped Docker Compose setups.
 The **[Kubernetes](#kubernetes)** section deploys Beacon with the Helm chart.
 The [beacon-example repository](https://github.com/maris-development/beacon-example) holds ready-made
 examples with MinIO and sample datasets.
 
-Running a node is four jobs, in this order:
+To run a server, do four jobs in this order:
 
 1. **Deploy** it, on this page.
 2. **[Configure](/docs/2.1.0-rc4/server/configuration)** the ports, the datasets store and the
@@ -79,7 +79,9 @@ Open <http://localhost:5001/admin>. Sign in with the admin user name and passwor
 
 Every request goes to one endpoint. Beacon streams back a file in the format that you ask for:
 
-```bash
+::: code-group
+
+```bash [curl]
 curl -X POST http://localhost:5001/api/query \
   -H "Content-Type: application/json" \
   -d '{
@@ -88,7 +90,20 @@ curl -X POST http://localhost:5001/api/query \
   }'
 ```
 
-The interactive API docs are at <http://localhost:5001/swagger/>.
+```python [Python SDK]
+# pip install beacon-api
+from beacon_api import Client
+
+client = Client("http://localhost:5001")
+df = client.sql_query(
+    'SELECT * FROM read_parquet(["**/*.parquet"]) LIMIT 10'
+).to_pandas_dataframe()
+```
+
+:::
+
+The interactive API docs are at <http://localhost:5001/swagger/>. For the Python client, see the
+[Python SDK](/docs/2.1.0-rc4/connect/python).
 
 ## Local
 
@@ -243,7 +258,7 @@ OIDC, see the [chart README](https://github.com/maris-development/beacon/tree/ma
 
 ## Next steps
 
-**Configure the node**
+**Configure the server**
 
 | | |
 | - | - |
@@ -259,7 +274,7 @@ OIDC, see the [chart README](https://github.com/maris-development/beacon/tree/ma
 | **Save a query** | [Views](/docs/2.1.0-rc4/server/view) · [Materialized Views](/docs/2.1.0-rc4/sql/create-materialized-view) |
 | **Register a large tree on a schedule** | [Crawlers](/docs/2.1.0-rc4/server/crawlers) |
 | **Own the rows yourself** | [Managed Tables](/docs/2.1.0-rc4/sql/managed-tables) |
-| **Reach another node or a database** | [ATTACH](/docs/2.1.0-rc4/data-sources/attach) · [SQL Databases](/docs/2.1.0-rc4/data-sources/sql-databases) |
+| **Reach another server or a database** | [ATTACH](/docs/2.1.0-rc4/data-sources/attach) · [SQL Databases](/docs/2.1.0-rc4/data-sources/sql-databases) |
 
 **Expose it**
 

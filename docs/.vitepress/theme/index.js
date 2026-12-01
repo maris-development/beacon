@@ -3,6 +3,7 @@ import DefaultTheme from 'vitepress/theme'
 import { useRoute } from 'vitepress'
 import QueryFlow from './components/QueryFlow.vue'
 import SystemDiagram from './components/SystemDiagram.vue'
+import EngineDiagram from './components/EngineDiagram.vue'
 import LatestRedirect from './components/LatestRedirect.vue'
 import NotFound from './components/NotFound.vue'
 import PreReleaseNotice from './components/PreReleaseNotice.vue'
@@ -68,6 +69,7 @@ export default {
     enhanceApp({ app }) {
         app.component('QueryFlow', QueryFlow)
         app.component('SystemDiagram', SystemDiagram)
+        app.component('EngineDiagram', EngineDiagram)
         app.component('LatestRedirect', LatestRedirect)
     },
 
