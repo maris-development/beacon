@@ -15,19 +15,7 @@ use crate::dimensions::PhonyDimensions;
 /// A variable that the rules cannot model is left out, with a debug log.
 pub(crate) fn dataset_of(name: &str, file: &Arc<AsyncNetcdfFile>) -> Result<DatasetSchema> {
     let phony = PhonyDimensions::of_file(file);
-    let mut variables: Vec<AsyncVariable<'_>> = file
-        .root()
-        .variables
-        .iter()
-        .filter_map(|info| {
-            let variable = file.variable(&info.path);
-            if variable.is_none() {
-                tracing::debug!(variable = %info.name, "skip a NetCDF variable that the file cannot bind");
-            }
-            variable
-        })
-        .collect();
-    variables.sort_by(|a, b| a.name.cmp(&b.name));
+    let variables = root_variables(file);
 
     let dataset: Arc<str> = Arc::from(name);
     let sizes = dimension_sizes(file, &phony, &variables);
@@ -64,9 +52,27 @@ pub(crate) fn dataset_of(name: &str, file: &Arc<AsyncNetcdfFile>) -> Result<Data
         .with_invented_dimensions(invented))
 }
 
+/// The root variables that the file can bind, sorted by name.
+pub(super) fn root_variables(file: &AsyncNetcdfFile) -> Vec<AsyncVariable<'_>> {
+    let mut variables: Vec<AsyncVariable<'_>> = file
+        .root()
+        .variables
+        .iter()
+        .filter_map(|info| {
+            let variable = file.variable(&info.path);
+            if variable.is_none() {
+                tracing::debug!(variable = %info.name, "skip a NetCDF variable that the file cannot bind");
+            }
+            variable
+        })
+        .collect();
+    variables.sort_by(|a, b| a.name.cmp(&b.name));
+    variables
+}
+
 /// The size of each dimension, in root order: the longest stored length of the
 /// variables on it, or the file size for a dimension that no variable uses.
-fn dimension_sizes(
+pub(super) fn dimension_sizes(
     file: &AsyncNetcdfFile,
     phony: &PhonyDimensions,
     variables: &[AsyncVariable<'_>],
@@ -94,7 +100,7 @@ fn dimension_sizes(
 }
 
 /// The values of `results` that are `Ok`. A debug log names each `Err` and its reason.
-fn modeled<V>(
+pub(super) fn modeled<V>(
     results: impl IntoIterator<Item = (String, std::result::Result<V, String>)>,
 ) -> Vec<V> {
     results
