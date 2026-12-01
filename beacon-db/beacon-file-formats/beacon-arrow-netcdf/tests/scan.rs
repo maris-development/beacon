@@ -955,6 +955,54 @@ async fn a_filter_on_lat_keeps_whole_casts() {
 }
 
 #[tokio::test]
+async fn a_filter_on_a_cast_variable_skips_ragged_chunks() {
+    use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanVisitor};
+
+    // 20 rows in a chunk, so the 418 rows give 21 chunks.
+    let ctx = session(1, 20);
+    register(&ctx, "wod", &test_file(WOD_FILE)).await;
+
+    /// The chunk count of the scan at the bottom of an executed plan.
+    struct ScanRows(Option<usize>);
+    impl ExecutionPlanVisitor for ScanRows {
+        type Error = std::convert::Infallible;
+        fn pre_visit(&mut self, plan: &dyn ExecutionPlan) -> Result<bool, Self::Error> {
+            if plan.name().contains("DataSourceExec") {
+                self.0 = plan.metrics().and_then(|metrics| metrics.output_rows());
+                return Ok(false);
+            }
+            Ok(true)
+        }
+    }
+
+    let chunks_read = async |sql: &str| {
+        let plan = ctx
+            .sql(sql)
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let batches = collect(plan.clone(), ctx.task_ctx()).await.unwrap();
+        let mut visitor = ScanRows(None);
+        datafusion::physical_plan::accept(plan.as_ref(), &mut visitor).unwrap();
+        let chunks = visitor.0.expect("the scan reports its output rows");
+        (chunks, row_count(&batches))
+    };
+
+    let select = r#"SELECT z, "Temperature" FROM wod"#;
+    assert_eq!(chunks_read(select).await, (21, 418));
+
+    // No cast has this latitude, so the scan reads no chunk.
+    let none = format!("{select} WHERE lat > 1000");
+    assert_eq!(chunks_read(&none).await, (0, 0));
+
+    // The first cast holds rows 0..6, so only chunk 0 is read.
+    let first = format!("{select} WHERE wod_unique_cast = 10959615");
+    assert_eq!(chunks_read(&first).await, (1, 6));
+}
+
+#[tokio::test]
 async fn a_collection_with_one_ragged_file_reads_both_files() {
     let dir = tempfile::tempdir().unwrap();
     write_regular_netcdf(dir.path(), "a_regular.nc", 4000);
