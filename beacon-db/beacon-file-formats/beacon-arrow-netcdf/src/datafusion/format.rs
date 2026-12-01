@@ -205,7 +205,7 @@ impl FileFormat for NetcdfFormat {
                         object.location,
                         e.message()
                     );
-                    // A ragged file stays NotImplemented, so a caller can tell it apart.
+                    // An unsupported file stays NotImplemented, so a caller can tell it apart.
                     match e {
                         DataFusionError::NotImplemented(_) => {
                             DataFusionError::NotImplemented(message)
