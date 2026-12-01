@@ -11,17 +11,17 @@ use crate::error::to_datafusion;
 
 /// The statistics of one file for the columns of `schema`.
 ///
-/// A variable of rank 0 or 1 gets its exact minimum and maximum in the type of its field.
+/// A variable that supplies a range gets its exact minimum and maximum in the type of its field.
 /// Each other column is unknown, also a column that the file does not have.
 /// A column is also unknown when the cast to the field type can change a value,
 /// or when its minimum or maximum does not fit in the field type.
-/// The row count is not set. A larger variable is not read, because a full read costs too much.
+/// The row count is not set. Another variable is not read, because a full read costs too much.
 pub async fn file_statistics(dataset: &dyn NdDataset, schema: &Schema) -> Result<Statistics> {
     let mut statistics = Statistics::default();
     for field in schema.fields() {
         let column = match dataset.variable(field.name()) {
             Some(variable)
-                if variable.dimensions().rank() <= 1
+                if variable.supplies_range()
                     && keeps_values(variable.data_type(), field.data_type()) =>
             {
                 column_statistics(variable.as_ref(), field.data_type()).await?
