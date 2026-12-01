@@ -84,7 +84,7 @@ impl IcechunkTable {
             ROOT_GROUP,
             read_dimensions.clone(),
             skip_unbroadcastable,
-            &beacon_datafusion_ext::type_widening::session_widening(session),
+            &beacon_type_widening::session_widening(session),
         )
         .await
         .with_context(|| {

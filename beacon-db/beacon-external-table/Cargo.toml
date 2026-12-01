@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../beacon-type-widening" }
 futures = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

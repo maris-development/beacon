@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::error::ArrowError;
 use atlas::{CollectionSchema, DType};
-use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, LabeledSchema};
+use beacon_type_widening::{ArrowTypeWidening, LabeledSchema};
 use beacon_nd_array::datatypes::NdArrayDataType;
 
 /// The column a per-array attribute is surfaced under: `{array}.{attr}`.
@@ -231,7 +231,7 @@ mod tests {
 
     use crate::test_support;
     use arrow::datatypes::TimeUnit;
-    use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::DefaultArrowTypeWidening;
 
     fn widening() -> Arc<ArrowTypeWidening> {
         ArrowTypeWidening::default_extension()

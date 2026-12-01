@@ -14,8 +14,8 @@ use arrow_schema::{ArrowError, DataType, SchemaRef};
 use super::common::{
     self, Resolved, StatedTypes, finer_unit, incompatible_types, integer_join, wider, zone_join,
 };
-use super::{ArrowTypeWideningStrategy, LabeledSchema, TypeConflict};
 use super::lenient::lenient_cast_adapter_factory;
+use super::{ArrowTypeWideningStrategy, LabeledSchema, TypeConflict};
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 
 /// Merges the schemas of a table with the rules of the [module docs](self).
@@ -694,8 +694,11 @@ mod tests {
     #[test]
     fn the_adapter_widens_a_file_column() {
         let file: arrow::array::ArrayRef = Arc::new(arrow::array::Int32Array::from(vec![1, 2]));
-        let read = crate::type_widening::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
-        let read = read.as_any().downcast_ref::<arrow::array::Int64Array>().unwrap();
+        let read = crate::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
+        let read = read
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap();
         assert_eq!(read.values(), &[1, 2]);
     }
 
@@ -703,8 +706,11 @@ mod tests {
     fn the_adapter_reads_a_value_of_another_family_as_null() {
         let file: arrow::array::ArrayRef =
             Arc::new(arrow::array::StringArray::from(vec!["abc", "7"]));
-        let read = crate::type_widening::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
-        let read = read.as_any().downcast_ref::<arrow::array::Int64Array>().unwrap();
+        let read = crate::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
+        let read = read
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap();
         assert!(arrow::array::Array::is_null(read, 0));
         assert_eq!(read.value(1), 7);
     }

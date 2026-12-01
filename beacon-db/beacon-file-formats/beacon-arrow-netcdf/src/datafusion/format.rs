@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use beacon_datafusion_ext::unique_values::UniqueValuesExec;
 use beacon_nd_execution::exec::nd_scan_plan;
 use beacon_nd_scan::{

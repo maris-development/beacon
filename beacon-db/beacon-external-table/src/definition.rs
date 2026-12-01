@@ -5,9 +5,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use beacon_datafusion_ext::{
     format_options::{format_option, parse_bool_option},
     table_ext::TableDefinition,
-    type_widening::{
-        ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict, strategy_by_name,
-    },
+};
+use beacon_type_widening::{
+    ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict, strategy_by_name,
 };
 use datafusion::{
     arrow::datatypes::SchemaRef,

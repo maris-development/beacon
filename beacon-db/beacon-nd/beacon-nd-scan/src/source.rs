@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use arrow::datatypes::Schema;
-use beacon_datafusion_ext::expr_adapter::scan_adapter_factory;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::scan_adapter_factory;
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use beacon_nd_encoding::encoding::encoded_schema;
 use datafusion::common::not_impl_err;
 use datafusion::config::ConfigOptions;
@@ -275,7 +275,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, FieldRef, Schema};
-    use beacon_datafusion_ext::type_widening::NumpyArrowTypeWidening;
+    use beacon_type_widening::NumpyArrowTypeWidening;
     use beacon_nd_encoding::encoding::{encoded_schema, is_nd_encoded, nd_value_type};
     use datafusion::config::ConfigOptions;
     use datafusion::datasource::listing::PartitionedFile;

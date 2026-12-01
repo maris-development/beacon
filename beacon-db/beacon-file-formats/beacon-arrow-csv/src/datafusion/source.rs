@@ -26,14 +26,14 @@
 //! reads every column as text and leaves the types to the expression adapter
 //! of the scan config, which casts the text and reads a value the type cannot
 //! hold as null. The cost is one string per cell, for a collection under that
-//! setting alone. See [`expr_adapter`](beacon_datafusion_ext::expr_adapter).
+//! setting alone. See [`expr_adapter`](beacon_type_widening::expr_adapter).
 
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{
     ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
 };
 use datafusion::common::config::CsvOptions;

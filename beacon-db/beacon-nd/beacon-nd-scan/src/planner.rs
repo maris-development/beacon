@@ -369,7 +369,7 @@ mod tests {
     use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
     use arrow::record_batch::RecordBatch;
-    use beacon_datafusion_ext::type_widening::{
+    use beacon_type_widening::{
         ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
     };
     use beacon_nd_dataset::{GridSelection, MemoryDataset};

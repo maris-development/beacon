@@ -32,7 +32,7 @@ use crate::sink::PluginFileSink;
 use crate::source::PluginFileSource;
 use beacon_datafusion_ext::nd::encoding::encoded_schema;
 use beacon_nd_execution::exec::{NdBroadcastExec, NdSourceExec};
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 
 /// One configured plugin format: the plugin reader for the options of one table.
 #[derive(Clone)]
@@ -296,7 +296,7 @@ impl FileFormat for PluginFileFormat {
             // A placeholder: `create_physical_plan` builds the source for the kind.
             OutputKind::Flat,
             table_schema,
-            Arc::new(beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening::new()),
+            Arc::new(beacon_type_widening::DefaultArrowTypeWidening::new()),
         ))
     }
 }

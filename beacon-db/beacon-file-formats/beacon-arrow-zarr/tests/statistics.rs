@@ -279,7 +279,7 @@ async fn statistics_over(store: Arc<dyn ObjectStore>) -> (SchemaRef, Statistics)
         "/",
         None,
         false,
-        &beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+        &beacon_type_widening::ArrowTypeWidening::default_extension(),
     )
     .await
     .unwrap();
@@ -492,7 +492,7 @@ async fn a_non_group_object_reports_unknown() {
 #[tokio::test]
 async fn a_store_read_through_the_table_provider_returns_rows() {
     use beacon_datafusion_ext::fast_object::FastObjectTable;
-    use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+    use beacon_type_widening::ArrowTypeWidening;
     use datafusion::catalog::TableProvider;
     use datafusion::datasource::listing::ListingTableUrl;
     use datafusion::execution::SessionStateBuilder;

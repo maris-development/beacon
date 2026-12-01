@@ -18,8 +18,8 @@ use arrow_schema::{ArrowError, DataType, SchemaRef, TimeUnit};
 use super::common::{
     self, Resolved, StatedTypes, finer_unit, incompatible_types, integer_join, wider, zone_join,
 };
-use super::{ArrowTypeWideningStrategy, LabeledSchema, TypeConflict};
 use super::lenient::lenient_cast_adapter_factory;
+use super::{ArrowTypeWideningStrategy, LabeledSchema, TypeConflict};
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 
 /// Merges the schemas of a table with the rules of the [module docs](self).
@@ -241,8 +241,8 @@ mod tests {
     use arrow::compute::can_cast_types;
     use arrow_schema::{Field, FieldRef, Fields, IntervalUnit, Schema};
 
-    use super::super::ArrowTypeWidening;
     use super::*;
+    use crate::ArrowTypeWidening;
 
     fn schema(fields: &[(&str, DataType)]) -> LabeledSchema {
         LabeledSchema::unlabeled(schema_ref(fields))
@@ -992,8 +992,11 @@ mod tests {
     #[test]
     fn the_adapter_widens_a_file_column() {
         let file: arrow::array::ArrayRef = Arc::new(arrow::array::Int32Array::from(vec![1, 2]));
-        let read = crate::type_widening::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
-        let read = read.as_any().downcast_ref::<arrow::array::Int64Array>().unwrap();
+        let read = crate::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
+        let read = read
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap();
         assert_eq!(read.values(), &[1, 2]);
     }
 
@@ -1002,7 +1005,7 @@ mod tests {
         // Numpy promotes a number beside a string, but never beside a binary.
         let file: arrow::array::ArrayRef =
             Arc::new(arrow::array::BinaryArray::from_vec(vec![b"abc", b"7"]));
-        let read = crate::type_widening::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
+        let read = crate::lenient::adapt_column(&STRATEGY, file, DataType::Int64).unwrap();
         assert_eq!(read.data_type(), &DataType::Int64);
         assert_eq!(read.null_count(), 2);
     }
@@ -1010,8 +1013,7 @@ mod tests {
     #[test]
     fn the_adapter_keeps_a_strict_cast_for_a_promoted_pair() {
         // A number beside a string promotes, so a value the cast cannot hold is an error.
-        let file: arrow::array::ArrayRef =
-            Arc::new(arrow::array::StringArray::from(vec!["abc"]));
-        assert!(crate::type_widening::lenient::adapt_column(&STRATEGY, file, DataType::Int64).is_err());
+        let file: arrow::array::ArrayRef = Arc::new(arrow::array::StringArray::from(vec!["abc"]));
+        assert!(crate::lenient::adapt_column(&STRATEGY, file, DataType::Int64).is_err());
     }
 }

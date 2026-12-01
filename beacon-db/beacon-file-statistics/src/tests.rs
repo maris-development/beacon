@@ -9,7 +9,7 @@ use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
 use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, FileFormatRegistry};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+use beacon_type_widening::DefaultArrowTypeWidening;
 use beacon_external_table::statistics_cache::{
     ExternalTableStatisticsProvider, StatisticsRegistration,
 };

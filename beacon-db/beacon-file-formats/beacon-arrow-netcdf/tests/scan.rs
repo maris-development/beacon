@@ -1154,7 +1154,7 @@ fn session_without_pushdown(batch_size: usize) -> SessionContext {
         .with_target_partitions(1)
         .with_batch_size(batch_size)
         .with_extension(
-            beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+            beacon_type_widening::ArrowTypeWidening::default_extension(),
         );
     let state = SessionStateBuilder::new()
         .with_config(config)
