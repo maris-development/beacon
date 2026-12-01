@@ -30,7 +30,7 @@ use beacon_arrow_netcdf::writer::ArrowRecordBatchWriter;
 
 /// A regular gridded file: `analysed_sst` on `[time, lat, lon]`, with `lat` in 2 native chunks.
 pub(crate) const GRIDDED_FILE: &str = "gridded-example.nc";
-/// A ragged file, which the reader refuses.
+/// A CF contiguous ragged file: 47 casts, 418 rows.
 pub(crate) const WOD_FILE: &str = "wod_ctd_1964.nc";
 
 /// The absolute path of a bundled test file.

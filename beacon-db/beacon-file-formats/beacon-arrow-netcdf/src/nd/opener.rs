@@ -11,7 +11,7 @@ use super::dataset::dataset_of;
 use super::ragged::ragged_dataset_of;
 use crate::oxcdf_reader::open_file;
 
-/// Opens a NetCDF file. It reads the header only.
+/// Opens a NetCDF file. It reads the header, and the row sizes of a ragged file.
 #[derive(Debug, Default)]
 pub struct NetcdfOpener;
 

@@ -126,11 +126,15 @@ async fn row_counts(
         let values = variable.read(&Region::full(variable.dimensions())).await?;
         let levels = levels_of(name, variable.name(), values.values())?;
         let stored = sizes.get(&sample).copied().unwrap_or(0);
-        if levels.iter().sum::<usize>() > stored {
+        // A count lost to the decode moves each later cast, so the sum must match exactly.
+        let total = levels
+            .iter()
+            .try_fold(0usize, |total, &count| total.checked_add(count));
+        if total != Some(stored) {
             return Err(invalid(
                 name,
                 format!(
-                    "the row sizes of '{}' sum past the {stored} values of '{sample}'",
+                    "the row sizes of '{}' do not sum to the {stored} values of '{sample}'",
                     variable.name()
                 ),
             ));
@@ -148,6 +152,15 @@ async fn row_counts(
 
 /// The level count of each cast. A null count is 0.
 fn levels_of(name: &str, variable: &str, values: &Arc<dyn Array>) -> Result<Vec<usize>> {
+    if !values.data_type().is_integer() {
+        return Err(invalid(
+            name,
+            format!(
+                "the row-size variable '{variable}' has the type {}, not an integer type",
+                values.data_type()
+            ),
+        ));
+    }
     let wide = arrow::compute::cast(values, &DataType::Int64)?;
     wide.as_primitive::<Int64Type>()
         .iter()

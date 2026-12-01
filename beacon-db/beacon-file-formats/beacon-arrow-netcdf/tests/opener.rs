@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow::array::{Array, Float64Array, Int32Array};
+use arrow::array::{Array, ArrayRef, Float64Array, Int32Array};
 use arrow::datatypes::DataType;
 use beacon_nd_dataset::{validate, ChunkGrid, Error, NdDataset, Region};
 use beacon_nd_scan::NdFileOpener;
@@ -166,6 +166,53 @@ async fn a_negative_row_size_is_an_error() {
         ],
     );
     let error = open(&path).await.unwrap_err();
+    assert!(error.to_string().contains("obs_row_size"), "{error}");
+}
+
+/// A ragged file with the row sizes `row_size` over 3 observations.
+fn write_ragged(path: &Path, row_size: ArrayRef) {
+    write_cf_netcdf(
+        path,
+        &[("casts", Some(2)), ("obs", Some(3))],
+        vec![
+            TestVariable {
+                name: "obs_row_size",
+                dimensions: vec!["casts"],
+                values: row_size,
+                attributes: vec![("sample_dimension", AttributeValue::Str("obs".into()))],
+            },
+            TestVariable {
+                name: "v",
+                dimensions: vec!["obs"],
+                values: Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+                attributes: vec![],
+            },
+        ],
+    );
+}
+
+#[tokio::test]
+async fn row_sizes_that_do_not_sum_to_the_observations_are_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, sizes) in [("short.nc", vec![1, 1]), ("long.nc", vec![2, 2])] {
+        let path = dir.path().join(name);
+        write_ragged(&path, Arc::new(Int32Array::from(sizes)));
+        let error = open(&path).await.unwrap_err();
+        assert!(matches!(error, Error::Invalid { .. }), "{name}: {error:?}");
+        assert!(
+            error.to_string().contains("obs_row_size"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_float_row_size_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("float.nc");
+    write_ragged(&path, Arc::new(Float64Array::from(vec![1.5, 1.5])));
+    let error = open(&path).await.unwrap_err();
+    assert!(matches!(error, Error::Invalid { .. }), "{error:?}");
     assert!(error.to_string().contains("obs_row_size"), "{error}");
 }
 
