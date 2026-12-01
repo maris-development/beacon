@@ -19,7 +19,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, SchemaOptions};
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 
 #[derive(Debug)]
 pub struct ParquetFormatFactory;

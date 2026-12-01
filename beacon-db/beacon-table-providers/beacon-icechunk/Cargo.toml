@@ -9,6 +9,7 @@ rust-version.workspace = true
 beacon-arrow-zarr = { path = "../../beacon-file-formats/beacon-arrow-zarr" }
 beacon-common = { path = "../../beacon-common" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 
 zarrs = { workspace = true }
 zarrs_icechunk = { workspace = true }

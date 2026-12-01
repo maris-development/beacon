@@ -19,5 +19,5 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 arrow = { workspace = true }
-arrow-json = "58"
+arrow-json = "59.2"
 http = "1"

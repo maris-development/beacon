@@ -25,6 +25,7 @@ object_store = { workspace = true }
 tracing = { workspace = true }
 
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 
 [dev-dependencies]
 arrow-ipc = { workspace = true }

@@ -10,7 +10,7 @@ mod common;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::SchemaRef;
 use common::{restartable_runtime, TestRuntime};
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 
 async fn schema(rt: &TestRuntime, table: &str) -> SchemaRef {
     rt.runtime

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use beacon_datafusion_ext::format_ext::{DatasetMetadata, FileFormatFactoryExt, SchemaOptions};
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use beacon_nd_execution::exec::nd_scan_plan;
 use beacon_nd_scan::{NdScanOptions, NdSource, encoded_table_schema, file_schema, open_for_read};
 use datafusion::{
@@ -160,7 +160,7 @@ impl FileFormat for TiffFormat {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         // An index, not a borrowed `ObjectMeta`: `async_trait` rejects a closure
         // argument that holds a reference.
         let schemas: Vec<SchemaRef> = futures::stream::iter(0..objects.len())

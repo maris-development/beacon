@@ -127,7 +127,7 @@ async fn command(ctx: &SessionContext, sql: &str) -> CreateExternalTable {
     let LogicalPlan::Ddl(DdlStatement::CreateExternalTable(cmd)) = plan else {
         panic!("expected CREATE EXTERNAL TABLE");
     };
-    cmd
+    *cmd
 }
 
 fn check_error(installed: &InstalledTableTypes, types: &[PluginTableType]) -> String {
@@ -248,7 +248,7 @@ async fn the_definition_round_trips_and_rebuilds() {
     let sql = "CREATE EXTERNAL TABLE t (a BIGINT) STORED AS greedy LOCATION 'x' OPTIONS ('k' 'v')";
     let cmd = command(&ctx, sql).await;
     let definition: Arc<dyn TableDefinition> =
-        Arc::new(PluginTableDefinition::from_command(&cmd, "greedy"));
+        Arc::new(PluginTableDefinition::from_command(&cmd, "greedy").unwrap());
     let json = serde_json::to_value(&definition).unwrap();
     assert_eq!(json["definition_type"], "plugin_table");
     let restored: Arc<dyn TableDefinition> = serde_json::from_value(json).unwrap();
@@ -356,7 +356,7 @@ impl TableProviderFactory for ReaderFactory {
         state: &dyn Session,
         cmd: &CreateExternalTable,
     ) -> Result<Arc<dyn TableProvider>> {
-        let open = Host::of(state)?.open(&cmd.location)?;
+        let open = Host::of(state)?.open(&cmd.locations[0])?;
         let bytes = open
             .store
             .get(&Path::from(open.path))

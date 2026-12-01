@@ -24,6 +24,8 @@ use datafusion::{
     },
 };
 use futures::stream::{BoxStream, StreamExt};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
 
 /// Rows gathered before a batch is emitted.
 pub const BATCH_ROWS: usize = 8192;
@@ -91,6 +93,14 @@ impl DisplayAs for DatasetsExec {
 }
 
 impl ExecutionPlan for DatasetsExec {
+    // The node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "DatasetsExec"
     }

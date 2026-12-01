@@ -20,6 +20,8 @@ use beacon_ffi_host::Host;
 use beacon_ffi_host::testing::{TestHost, foreign_table};
 
 use super::*;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
 
 #[derive(Debug)]
 enum Mode {
@@ -106,6 +108,14 @@ impl DisplayAs for StoreExec {
 }
 
 impl ExecutionPlan for StoreExec {
+    // The test wrapper reports the expressions of the plan it wraps.
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        self.0.apply_expressions(f)
+    }
+
     fn name(&self) -> &str {
         "StoreExec"
     }
@@ -241,7 +251,7 @@ fn command(sql: &str, options: &[(&str, &str)]) -> CreateExternalTable {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect::<HashMap<_, _>>();
-    cmd
+    *cmd
 }
 
 fn create_command() -> CreateExternalTable {

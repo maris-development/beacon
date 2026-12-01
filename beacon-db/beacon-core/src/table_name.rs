@@ -9,7 +9,7 @@
 //! Every path that rebuilds a reference from a name outside the SQL planner goes
 //! through this module.
 
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use datafusion::sql::sqlparser::ast::ObjectName;
 
 /// The reference for a name that is already a bare value, not SQL text.

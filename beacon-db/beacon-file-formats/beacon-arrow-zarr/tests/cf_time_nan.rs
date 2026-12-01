@@ -82,7 +82,7 @@ async fn a_nan_time_does_not_kill_a_schema_read() {
         "/",
         None,
         false,
-        &beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+        &beacon_type_widening::ArrowTypeWidening::default_extension(),
     )
     .await
     .expect("a store with a NaN time still has a schema");

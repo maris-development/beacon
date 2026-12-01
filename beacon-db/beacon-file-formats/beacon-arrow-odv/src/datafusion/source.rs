@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use beacon_datafusion_ext::expr_adapter::{BatchAdapter, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::{BatchAdapter, scan_adapter_factory};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use datafusion::{
     common::exec_datafusion_err,
     datasource::{
@@ -26,6 +26,9 @@ use arrow::datatypes::SchemaRef;
 use crate::reader::AsyncOdvDecoder;
 
 use super::OdvFormat;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// [`OdvSource`] implements [`FileSource`] for ODV ASCII files.
 ///
@@ -73,6 +76,13 @@ impl OdvSource {
 
 #[async_trait::async_trait]
 impl FileSource for OdvSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.projection.iter().flat_map(|projection| projection.iter()), f)
+    }
+
     /// Creates a [`FileOpener`] for ODV files.
     fn create_file_opener(
         &self,

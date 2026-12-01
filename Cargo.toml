@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["beacon-server/beacon-server", "beacon-server/beacon-server-config", "beacon-server/beacon-mcp", "beacon-server/beacon-dap", "beacon-server/beacon-auth", "beacon-db/beacon-common", "beacon-db/beacon-sql-parser", "beacon-db/beacon-json-query", "beacon-db/beacon-core", "beacon-db/beacon-datafusion-ext", "beacon-db/beacon-remote", "beacon-db/beacon-external-table", "beacon-db/beacon-ffi", "beacon-db/beacon-ffi/beacon-ffi-abi", "beacon-db/beacon-ffi/beacon-ffi-object-store", "beacon-db/beacon-ffi/beacon-ffi-scalar-functions", "beacon-db/beacon-ffi/beacon-ffi-file-format", "beacon-db/beacon-ffi/beacon-ffi-host", "beacon-db/beacon-ffi/beacon-ffi-table-type", "beacon-db/beacon-db-py", "beacon-db/beacon-file-formats/beacon-arrow-atlas", "beacon-db/beacon-file-formats/beacon-arrow-csv", "beacon-db/beacon-file-formats/beacon-arrow-geoparquet", "beacon-db/beacon-file-formats/beacon-arrow-hdf5", "beacon-db/beacon-file-formats/beacon-arrow-ipc", "beacon-db/beacon-file-formats/beacon-arrow-netcdf", "beacon-db/beacon-file-formats/beacon-arrow-odv", "beacon-db/beacon-file-formats/beacon-arrow-parquet", "beacon-db/beacon-file-formats/beacon-arrow-tiff", "beacon-db/beacon-file-formats/beacon-arrow-zarr", "beacon-db/beacon-table-providers/beacon-delta", "beacon-db/beacon-table-providers/beacon-iceberg", "beacon-db/beacon-table-providers/beacon-icechunk", "beacon-db/beacon-table-providers/beacon-erddap", "beacon-db/beacon-table-providers/beacon-lance", "beacon-db/beacon-nd/beacon-nd-array", "beacon-db/beacon-nd/beacon-nd-arrow", "beacon-db/beacon-file-statistics", "beacon-db/beacon-functions", "beacon-db/beacon-nd-encoding", "beacon-db/beacon-nd/beacon-nd-dataset", "beacon-db/beacon-nd/beacon-nd-scan", "beacon-db/beacon-object-store", "beacon-db/beacon-nd-execution", "beacon-db/beacon-plugin/beacon-plugin-formats", "beacon-db/beacon-plugin/beacon-plugin-registry", "beacon-db/beacon-plugin/beacon-plugin-sdk", "beacon-db/beacon-plugin/beacon-plugin-tables", "beacon-db/beacon-redb-store", "beacon-db/beacon-sql-databases"]
+members = ["beacon-server/beacon-server", "beacon-server/beacon-server-config", "beacon-server/beacon-mcp", "beacon-server/beacon-dap", "beacon-server/beacon-auth", "beacon-db/beacon-common", "beacon-db/beacon-sql-parser", "beacon-db/beacon-json-query", "beacon-db/beacon-core", "beacon-db/beacon-datafusion-ext", "beacon-db/beacon-type-widening", "beacon-db/beacon-remote", "beacon-db/beacon-external-table", "beacon-db/beacon-ffi", "beacon-db/beacon-ffi/beacon-ffi-abi", "beacon-db/beacon-ffi/beacon-ffi-object-store", "beacon-db/beacon-ffi/beacon-ffi-scalar-functions", "beacon-db/beacon-ffi/beacon-ffi-file-format", "beacon-db/beacon-ffi/beacon-ffi-host", "beacon-db/beacon-ffi/beacon-ffi-table-type", "beacon-db/beacon-db-py", "beacon-db/beacon-file-formats/beacon-arrow-atlas", "beacon-db/beacon-file-formats/beacon-arrow-csv", "beacon-db/beacon-file-formats/beacon-arrow-geoparquet", "beacon-db/beacon-file-formats/beacon-arrow-hdf5", "beacon-db/beacon-file-formats/beacon-arrow-ipc", "beacon-db/beacon-file-formats/beacon-arrow-netcdf", "beacon-db/beacon-file-formats/beacon-arrow-odv", "beacon-db/beacon-file-formats/beacon-arrow-parquet", "beacon-db/beacon-file-formats/beacon-arrow-tiff", "beacon-db/beacon-file-formats/beacon-arrow-zarr", "beacon-db/beacon-table-providers/beacon-delta", "beacon-db/beacon-table-providers/beacon-iceberg", "beacon-db/beacon-table-providers/beacon-icechunk", "beacon-db/beacon-table-providers/beacon-erddap", "beacon-db/beacon-table-providers/beacon-lance", "beacon-db/beacon-nd/beacon-nd-array", "beacon-db/beacon-nd/beacon-nd-arrow", "beacon-db/beacon-file-statistics", "beacon-db/beacon-functions", "beacon-db/beacon-nd-encoding", "beacon-db/beacon-nd/beacon-nd-dataset", "beacon-db/beacon-nd/beacon-nd-scan", "beacon-db/beacon-object-store", "beacon-db/beacon-nd-execution", "beacon-db/beacon-plugin/beacon-plugin-formats", "beacon-db/beacon-plugin/beacon-plugin-registry", "beacon-db/beacon-plugin/beacon-plugin-sdk", "beacon-db/beacon-plugin/beacon-plugin-tables", "beacon-db/beacon-redb-store", "beacon-db/beacon-sql-databases"]
 
 [workspace.package]
 
@@ -68,39 +68,39 @@ redb = "=4.1.0"
 memmap2 = "=0.9.11"
 
 
-# No crates.io deltalake release is on DataFusion 54. Pin the last DataFusion 54 commit of delta-rs main.
-deltalake = { git = "https://github.com/delta-io/delta-rs.git", rev = "37ee982736b645b4d3f79a5d59e680add229a58c", features = ["datafusion"] }
+deltalake = { version = "=1.1.2", features = ["datafusion"] }
 
-# No crates.io iceberg release is on DataFusion 54. Use the 0.11.0 release candidate until 0.11.0 is published.
-iceberg = { git = "https://github.com/apache/iceberg-rust.git", tag = "v0.11.0-rc.2" }
-iceberg-datafusion = { git = "https://github.com/apache/iceberg-rust.git", tag = "v0.11.0-rc.2" }
-datafusion = "^54.1"
+# The DataFusion integration moved to apache/datafusion-iceberg and has no DataFusion 55 release.
+# Pin its last DataFusion 55 commit and the iceberg-rust rev that commit uses.
+iceberg = { git = "https://github.com/apache/iceberg-rust", rev = "5b82ab99aeaf50bf4f5b3b776ac9cd6380a5f3e3" }
+iceberg-datafusion = { git = "https://github.com/apache/datafusion-iceberg", rev = "aed83d007e6c730e516db003e056dd19165755e0" }
+datafusion = "^55.3"
 
-datafusion-common = "^54.1"
-datafusion-ffi = "^54.1"
-datafusion-proto = { version = "^54.1", default-features = false }
-datafusion-proto-common = "^54.1"
+datafusion-common = "^55.3"
+datafusion-ffi = "^55.3"
+datafusion-proto = { version = "^55.3", default-features = false }
+datafusion-proto-common = "^55.3"
 
 stabby = "72.1.1"
 
 # Opens native plugin libraries.
 libloading = "0.8"
 
-datafusion-datasource = "^54.1"
+datafusion-datasource = "^55.3"
 
-datafusion-datasource-parquet = "^54.1"
+datafusion-datasource-parquet = "^55.3"
 
-datafusion-federation = { version = "=0.5.5", features = ["sql"] }
+datafusion-federation = { version = "=0.5.10", features = ["sql"] }
 
 
-datafusion-table-providers = { version = "=0.12.1", default-features = false }
+datafusion-table-providers = { version = "=0.15.1", default-features = false }
 
-datafusion-spatial = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "92245ff8e2eaad939425993cff7fa9180d471ec1", default-features = false, features = ["df54", "sql"] }
+datafusion-spatial = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "3f6e6dd7838f40a91243dc3282eefd492f0988bc", default-features = false, features = ["df55", "sql"] }
 
-datafusion-spatial-kernels = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "92245ff8e2eaad939425993cff7fa9180d471ec1" }
+datafusion-spatial-kernels = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "3f6e6dd7838f40a91243dc3282eefd492f0988bc" }
 object_store = { version = "0.13.1", features = ["aws", "gcp", "azure", "http"] }
 
-nd-arrow-array = "0.5.0"
+nd-arrow-array = { version = "0.6.0", default-features = false, features = ["arrow-59"] }
 
 # The atlas container embeds array-format files verbatim, so a change to the
 # crate's bytes is a change to the format Beacon reads. Pin it exactly.
@@ -112,29 +112,29 @@ oxcdf-hdf5 = { git = "https://github.com/robinskil/oxcdf.git", tag = "v0.6.1", v
 tonic = "0.14.1"
 
 
-lance = { version = "=11.0.0", default-features = false }
-lance-index = "=11.0.0"
-lance-io = { version = "=11.0.0", default-features = false }
-lance-core = "=11.0.0"
+lance = { version = "=15.0.0", default-features = false }
+lance-index = "=15.0.0"
+lance-io = { version = "=15.0.0", default-features = false }
+lance-core = "=15.0.0"
 
-lance-file = "=11.0.0"
+lance-file = "=15.0.0"
 
-arrow = { version = "^58", features = ["prettyprint"]}
-arrow-schema = { version = "^58", features = ["serde"] }
-arrow-ipc = { version = "^58", features = ["zstd"] }
-arrow-flight = { version = "^58" }
-parquet = { version = "^58", features = ["async"] }
-geoarrow = "^0.8"
-geoarrow-array = "^0.8"
-geoarrow-schema = "^0.8"
-geoparquet = "^0.8"
+arrow = { version = "^59.2", features = ["prettyprint"]}
+arrow-schema = { version = "^59.2", features = ["serde"] }
+arrow-ipc = { version = "^59.2", features = ["zstd"] }
+arrow-flight = { version = "^59.2" }
+parquet = { version = "^59.2", features = ["async"] }
+geoarrow = "^0.9"
+geoarrow-array = "^0.9"
+geoarrow-schema = "^0.9"
+geoparquet = "^0.9"
 
-arrow-csv = "^58"
+arrow-csv = "^59.2"
 async-stream = "0.3.6"
 async-tiff = {version = "0.3.0", default-features = false}
 async_zip = {version = "0.0.18", features = ["deflate", "tokio", "zstd"]}
 axum = {version = "0.8.1", features = ["multipart", "tracing", "ws"]}
-axum-streams = {version = "0.25.0", features = ["arrow"]}
+axum-streams = {version = "0.26.0", features = ["arrow"]}
 bytemuck = {version = "1.25.0", features = ["derive"]}
 byteorder = "1.5.0"
 bytesize = "2"

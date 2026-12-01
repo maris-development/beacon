@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, LabeledSchema};
+use beacon_type_widening::{ArrowTypeWidening, LabeledSchema};
 use beacon_nd_scan::file_schema;
 use zarrs::group::Group;
 use zarrs_storage::AsyncReadableListableStorageTraits;
@@ -30,7 +30,7 @@ use crate::{datafusion::opener::open_leaf, util::recursive_groups};
 /// Each leaf opens as the ND scan opens it, so the schema matches what the scan
 /// reads. The ND open logs each skipped leaf.
 ///
-/// [`session_widening`]: beacon_datafusion_ext::type_widening::session_widening
+/// [`session_widening`]: beacon_type_widening::session_widening
 pub async fn schema_from_group_path(
     storage: Arc<dyn AsyncReadableListableStorageTraits>,
     group_path: &str,

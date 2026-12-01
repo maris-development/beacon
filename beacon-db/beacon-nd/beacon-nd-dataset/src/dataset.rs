@@ -25,6 +25,13 @@ pub trait NdVariable: Send + Sync + Debug {
     fn chunk_shape(&self) -> Option<&[usize]>;
     /// The attributes of the variable.
     fn attributes(&self) -> &Attributes;
+    /// True when statistics can read the full variable for its range.
+    ///
+    /// The default is true for rank 0 and rank 1. A larger variable costs too
+    /// much to read. A format can also refuse a variable of rank 1.
+    fn supplies_range(&self) -> bool {
+        self.dimensions().rank() <= 1
+    }
     /// Read one region of this variable.
     ///
     /// The result has the type of `data_type`, the dimension names of the

@@ -33,6 +33,8 @@ use beacon_nd_encoding::batch::NdRecordBatch;
 
 use super::expr_column::{NdExprColumn, ProjectMetrics};
 use super::{NdBroadcastExec, NdExecutionPlan, SendableNdBatchStream, as_nd_plan};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// Projects a list of element-wise expressions over un-broadcast nd batches,
 /// evaluating each on its footprint sub-grid. Requires an nd-aware child and is
@@ -170,6 +172,13 @@ impl DisplayAs for NdProjectionExec {
 }
 
 impl ExecutionPlan for NdProjectionExec {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.exprs.iter().map(|(expr, _)| expr), f)
+    }
+
     fn name(&self) -> &str {
         "NdProjectionExec"
     }

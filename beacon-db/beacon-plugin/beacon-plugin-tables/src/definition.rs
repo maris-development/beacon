@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::TableDefinition;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::TableProvider;
-use datafusion::common::DFSchema;
+use datafusion::common::{DFSchema, Result};
 use datafusion::logical_expr::CreateExternalTable;
 use datafusion::prelude::SessionContext;
 
@@ -34,16 +35,20 @@ pub struct PluginTableDefinition {
 
 impl PluginTableDefinition {
     /// The definition of `cmd`, for the type `table_type`.
-    pub fn from_command(cmd: &CreateExternalTable, table_type: &str) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `cmd` has more than one location.
+    pub fn from_command(cmd: &CreateExternalTable, table_type: &str) -> Result<Self> {
+        Ok(Self {
             name: cmd.name.to_string(),
             table_type: table_type.to_string(),
-            location: cmd.location.clone(),
+            location: single_location(cmd)?.to_string(),
             options: cmd.options.clone(),
             columns: Arc::clone(cmd.schema.inner()),
             partition_cols: cmd.table_partition_cols.clone(),
             definition: cmd.definition.clone(),
-        }
+        })
     }
 
     /// The command that creates the table again.

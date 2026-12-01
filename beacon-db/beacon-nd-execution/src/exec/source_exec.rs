@@ -21,6 +21,7 @@ use futures::{StreamExt, TryStreamExt};
 use beacon_nd_encoding::encoding::{decode_nd_record_batch_row, logical_schema, nd_batch_count};
 
 use super::{NdBroadcastExec, NdExecutionPlan, SendableNdBatchStream};
+use datafusion::common::tree_node::TreeNodeRecursion;
 
 /// Leaf of the nd pipeline: decodes the `beacon.nd`-encoded `RecordBatch`es
 /// produced by a child plan (typically a `DataSourceExec` whose file opener
@@ -68,6 +69,14 @@ impl DisplayAs for NdSourceExec {
 }
 
 impl ExecutionPlan for NdSourceExec {
+    // The node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "NdSourceExec"
     }

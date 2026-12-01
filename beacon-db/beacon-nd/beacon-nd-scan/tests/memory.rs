@@ -320,7 +320,8 @@ fn a_scan_holds_a_few_chunks_and_not_the_file() {
                 opens: AtomicUsize::new(0),
             });
             let (plan, config) = scan(Arc::clone(&opener));
-            assert_eq!(entries(&config), (time * X * 8 / (10 * MIB)).min(32));
+            let minimum = ConfigOptions::default().optimizer.repartition_file_min_size;
+            assert_eq!(entries(&config), (time * X * 8 / minimum).min(32));
 
             let full = run(plan).await;
             let megabytes = time * X * 8 / MIB;

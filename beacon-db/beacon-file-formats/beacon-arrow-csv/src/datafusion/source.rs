@@ -26,14 +26,14 @@
 //! reads every column as text and leaves the types to the expression adapter
 //! of the scan config, which casts the text and reads a value the type cannot
 //! hold as null. The cost is one string per cell, for a collection under that
-//! setting alone. See [`expr_adapter`](beacon_datafusion_ext::expr_adapter).
+//! setting alone. See [`expr_adapter`](beacon_type_widening::expr_adapter).
 
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{
     ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
 };
 use datafusion::common::config::CsvOptions;
@@ -48,6 +48,9 @@ use datafusion::physical_expr::projection::ProjectionExprs;
 use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
 use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
 use object_store::{GetOptions, GetRange, ObjectStore};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// How many bytes the header probe reads first.
 ///
@@ -123,6 +126,13 @@ impl BeaconCsvSource {
 }
 
 impl FileSource for BeaconCsvSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.projection.source.iter(), f)
+    }
+
     fn create_file_opener(
         &self,
         object_store: Arc<dyn ObjectStore>,

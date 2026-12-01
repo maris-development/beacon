@@ -152,6 +152,7 @@ impl CrawlEngine {
                     Box::new(ExternalTableDefinition {
                         name: name.clone(),
                         location: cand.location(),
+                        extra_locations: Vec::new(),
                         file_type: cand.format.clone(),
                         // Empty schema -> infer now and keep re-inferring on refresh.
                         schema: Arc::new(Schema::empty()),
@@ -162,7 +163,7 @@ impl CrawlEngine {
                         schema_source: beacon_external_table::SchemaSource::Inferred,
                         refresh_policy: beacon_external_table::RefreshPolicy::default(),
                         type_widening: Arc::new(
-                            beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening::new(),
+                            beacon_type_widening::DefaultArrowTypeWidening::new(),
                         ),
                         parallel_schema_inference: false,
                         skip_invalid_files_on_inference: false,

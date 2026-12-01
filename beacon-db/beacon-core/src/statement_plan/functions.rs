@@ -28,6 +28,7 @@ use datafusion::{
     logical_expr::{
         cast,
         execution_props::ExecutionProps,
+        physical_planning_context::PhysicalPlanningContext,
         simplify::{ExprSimplifyResult, SimplifyContext},
         ColumnarValue, DocSection, Documentation, Expr, ExprSchemable, ScalarFunctionArgs,
         ScalarUDF, ScalarUDFImpl, Signature, Volatility,
@@ -157,6 +158,7 @@ impl ScalarUDFImpl for SqlMacroFunction {
             &self.body,
             &DFSchema::try_from(schema)?,
             &ExecutionProps::new(),
+            &PhysicalPlanningContext::default(),
         )?;
         body.evaluate(&batch)
     }

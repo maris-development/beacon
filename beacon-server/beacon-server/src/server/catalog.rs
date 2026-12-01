@@ -36,7 +36,7 @@ pub(crate) async fn list_table_names(
         .collect())
 }
 
-/// A [`TableReference`](datafusion::sql::TableReference) for `table`, qualified
+/// A [`TableReference`](datafusion::common::TableReference) for `table`, qualified
 /// by `schema` and `catalog` when the caller named them.
 ///
 /// The parts are passed to the catalog as-is rather than being interpolated into
@@ -46,8 +46,8 @@ pub(crate) fn table_reference(
     catalog: Option<&str>,
     schema: Option<&str>,
     table: &str,
-) -> datafusion::sql::TableReference {
-    use datafusion::sql::TableReference;
+) -> datafusion::common::TableReference {
+    use datafusion::common::TableReference;
     match (catalog, schema) {
         (Some(catalog), Some(schema)) => {
             TableReference::full(catalog.to_string(), schema.to_string(), table.to_string())
@@ -67,7 +67,7 @@ pub(crate) fn table_reference(
 /// [`dataset_schema`] use.
 pub(crate) async fn table_schema(
     server: &Arc<Server>,
-    table: impl Into<datafusion::sql::TableReference>,
+    table: impl Into<datafusion::common::TableReference>,
     identity: AuthIdentity,
 ) -> anyhow::Result<Option<arrow::datatypes::SchemaRef>> {
     match table_arrow_schema(server, table, identity).await {
@@ -148,7 +148,7 @@ pub(crate) fn default_catalog_and_schema(server: &Arc<Server>) -> (String, Strin
 /// applies the same read authorization the scan would have.
 pub(crate) async fn table_arrow_schema(
     server: &Arc<Server>,
-    table: impl Into<datafusion::sql::TableReference>,
+    table: impl Into<datafusion::common::TableReference>,
     identity: AuthIdentity,
 ) -> anyhow::Result<arrow::datatypes::SchemaRef> {
     server

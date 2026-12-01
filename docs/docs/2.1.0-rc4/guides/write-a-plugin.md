@@ -146,6 +146,7 @@ gives to the reader.
 A table type is a DataFusion `TableProviderFactory` with a name in a `TableType`. Beacon calls
 `create` for each `CREATE EXTERNAL TABLE ... STORED AS <name>` and again at each start.
 
+- `cmd.locations` has exactly one entry. Beacon refuses a plugin table with more than one `LOCATION`.
 - The table code reads the object stores of Beacon. See [Object stores in a table type](#object-stores-in-a-table-type).
 - The SDK runs the table code in a tokio runtime of the plugin.
 - Do not keep the state of one server in a `static`. Several Beacon servers can share a process.
@@ -159,14 +160,14 @@ or `insert_into`. Give it the `LOCATION` text. It gives back the object store an
 use beacon_plugin_sdk::host::Host;
 
 let host = Host::of(state)?;
-let open = host.open(&cmd.location)?;
+let open = host.open(&cmd.locations[0])?;
 let bytes = open.store.get(&Path::from(open.path)).await?.bytes().await?;
 ```
 
 For a location with a glob, or for a DataFusion `ListingTable`, use `listing_url`:
 
 ```rust
-let url = host.listing_url(&cmd.location)?;
+let url = host.listing_url(&cmd.locations[0])?;
 let store = state.runtime_env().object_store(url.object_store())?;
 let files = url.list_all_files(state, store.as_ref(), "").await?;
 ```

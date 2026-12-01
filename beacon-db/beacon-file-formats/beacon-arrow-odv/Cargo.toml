@@ -14,6 +14,7 @@ datafusion = { workspace = true }
 tracing = { workspace = true }
 beacon-common = { path = "../../beacon-common" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 anyhow = { workspace=true}
 async-trait = { workspace=true}
 futures = { workspace=true}

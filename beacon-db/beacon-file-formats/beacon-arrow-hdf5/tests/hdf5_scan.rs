@@ -104,10 +104,12 @@ fn session() -> SessionContext {
         .with_config(
             SessionConfig::new()
                 .with_target_partitions(1)
+                // Beacon tables collect no per-file statistics at plan time.
+                .with_collect_statistics(false)
                 // `FastObjectTable` merges its schemas through this. A session
                 // that skips `RuntimeBuilder` has to register it itself.
                 .with_extension(
-                    beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+                    beacon_type_widening::ArrowTypeWidening::default_extension(),
                 ),
         )
         .with_default_features()
@@ -137,7 +139,7 @@ fn splitting_session(target_partitions: usize) -> SessionContext {
     let config = SessionConfig::new()
         .with_target_partitions(target_partitions)
         .with_extension(
-            beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+            beacon_type_widening::ArrowTypeWidening::default_extension(),
         );
 
     let state = SessionStateBuilder::new()
@@ -362,7 +364,6 @@ async fn a_partitioned_table_is_not_implemented() {
     let options = ListingOptions::new(format)
         // The format finds its own files, as `CREATE EXTERNAL TABLE` leaves it.
         .with_file_extension("")
-        .with_collect_stat(false)
         .with_table_partition_cols(vec![("site".to_string(), arrow::datatypes::DataType::Utf8)]);
 
     let config = ListingTableConfig::new(url)
@@ -836,8 +837,7 @@ async fn a_table_without_unification_still_reads() {
         )
         .unwrap();
     let options = datafusion::datasource::listing::ListingOptions::new(format)
-        .with_file_extension("")
-        .with_collect_stat(false);
+        .with_file_extension("");
     let config = datafusion::datasource::listing::ListingTableConfig::new(url)
         .with_listing_options(options)
         .infer_schema(&ctx.state())

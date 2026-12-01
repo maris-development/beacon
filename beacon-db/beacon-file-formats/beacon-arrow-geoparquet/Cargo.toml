@@ -25,6 +25,7 @@ tracing = { workspace = true }
 
 beacon-common = { path = "../../beacon-common" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 
 [dev-dependencies]
 # The spatial UDFs, to build the predicates the box reader has to recognise.

@@ -30,7 +30,7 @@ use beacon_arrow_netcdf::writer::ArrowRecordBatchWriter;
 
 /// A regular gridded file: `analysed_sst` on `[time, lat, lon]`, with `lat` in 2 native chunks.
 pub(crate) const GRIDDED_FILE: &str = "gridded-example.nc";
-/// A ragged file, which the reader refuses.
+/// A CF contiguous ragged file: 47 casts, 418 rows.
 pub(crate) const WOD_FILE: &str = "wod_ctd_1964.nc";
 
 /// The absolute path of a bundled test file.
@@ -234,9 +234,11 @@ pub(crate) fn session(target_partitions: usize, batch_size: usize) -> SessionCon
     let config = SessionConfig::new()
         .with_target_partitions(target_partitions)
         .with_batch_size(batch_size)
+        // Beacon tables collect no per-file statistics at plan time.
+        .with_collect_statistics(false)
         // `FastObjectTable` merges its schemas through this.
         .with_extension(
-            beacon_datafusion_ext::type_widening::ArrowTypeWidening::default_extension(),
+            beacon_type_widening::ArrowTypeWidening::default_extension(),
         );
     let state = SessionStateBuilder::new()
         .with_config(config)

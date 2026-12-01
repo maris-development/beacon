@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use beacon_datafusion_ext::unique_values::UniqueValuesExec;
 use beacon_nd_execution::exec::nd_scan_plan;
 use beacon_nd_scan::{
@@ -192,7 +192,7 @@ impl FileFormat for NetcdfFormat {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         // An index, not a borrowed `ObjectMeta`: `async_trait` rejects a closure
         // argument that holds a reference.
         let schemas: Vec<SchemaRef> = futures::stream::iter(0..objects.len())
@@ -205,7 +205,7 @@ impl FileFormat for NetcdfFormat {
                         object.location,
                         e.message()
                     );
-                    // A ragged file stays NotImplemented, so a caller can tell it apart.
+                    // An unsupported file stays NotImplemented, so a caller can tell it apart.
                     match e {
                         DataFusionError::NotImplemented(_) => {
                             DataFusionError::NotImplemented(message)

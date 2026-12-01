@@ -25,6 +25,8 @@ use lance_io::object_store::{
     DEFAULT_LOCAL_IO_PARALLELISM,
 };
 use object_store::DynObjectStore;
+
+use crate::store_014::Store014;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
@@ -65,7 +67,7 @@ impl ObjectStoreProvider for BeaconTablesProvider {
         // Lance sizes its I/O queue from this value; a capacity of 1 deadlocks it.
         // The store is local, so the Lance local default applies, not the CPU count.
         Ok(ObjectStore::new(
-            self.inner.clone(),
+            Arc::new(Store014::new(self.inner.clone())),
             base_path,
             None,  // block_size
             None,  // wrapper

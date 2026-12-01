@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use beacon_common::FileStatsConfig;
 use beacon_datafusion_ext::listing_factory::DefaultStore;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, TypeConflict};
+use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
 use datafusion::scalar::ScalarValue;
 use tokio::runtime::Handle;
 
@@ -128,7 +128,7 @@ pub struct OpenOptions {
     /// writability guarantee, not (yet) multi-process concurrent access.
     pub read_only: bool,
     /// A merge rule of the embedder's own, such as
-    /// [`NumpyArrowTypeWidening`](beacon_datafusion_ext::type_widening::NumpyArrowTypeWidening).
+    /// [`NumpyArrowTypeWidening`](beacon_type_widening::NumpyArrowTypeWidening).
     /// It replaces the default rule and [`Self::type_conflict`]. `None` takes the
     /// default rule with that setting.
     pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,

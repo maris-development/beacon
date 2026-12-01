@@ -27,14 +27,16 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use object_store::{ObjectMeta, ObjectStore};
 use tokio_util::sync::CancellationToken;
 
-use beacon_datafusion_ext::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 
 use crate::{
     error::external,
     metrics::AtlasScanMetrics,
     scan::{CollectionQueues, ScanSpec},
 };
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// DataFusion [`FileSource`] for Atlas collections.
 #[derive(Debug, Clone)]
@@ -135,6 +137,13 @@ const PROJECTION_REQUIRED: &str = "Atlas scan needs a column list. SELECT * and 
     SELECT * is allowed on an external table with declared columns.";
 
 impl FileSource for AtlasSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.predicate.iter().chain(self.projection.source.iter().map(|p| &p.expr)), f)
+    }
+
     /// The opener of one partition: the atlas opener, wrapped so every batch
     /// is mapped onto the scan's schema, then projected. It checks the column
     /// list again, for a projection pushed down after planning.
@@ -289,7 +298,7 @@ mod tests {
     use arrow::array::{Array, ArrayRef, RecordBatch};
     use arrow::datatypes::SchemaRef;
     use beacon_datafusion_ext::nd::{decode_nd_record_batch, encoded_schema};
-    use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
+    use beacon_type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
     use beacon_nd_execution::NdRecordBatchExt;
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::expressions::{BinaryExpr, Column as ColumnExpr, Literal};

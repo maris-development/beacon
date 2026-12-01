@@ -236,6 +236,8 @@ async fn a_file_split_across_partitions_returns_each_row_once() {
     // Four partitions, and any file at all is large enough to divide.
     let config = SessionConfig::new()
         .with_target_partitions(4)
+        // An exact row count of 8 would keep the file in one partition.
+        .with_collect_statistics(false)
         .set_usize("datafusion.optimizer.repartition_file_min_size", 1);
     let ctx = SessionContext::new_with_config(config);
 

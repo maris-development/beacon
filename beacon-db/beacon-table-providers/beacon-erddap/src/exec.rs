@@ -18,6 +18,8 @@ use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
 
 use crate::client::ErddapClient;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
 
 /// Runs one ERDDAP request per partition and decodes the parquet response.
 #[derive(Debug)]
@@ -70,6 +72,14 @@ impl DisplayAs for ErddapExec {
 }
 
 impl ExecutionPlan for ErddapExec {
+    // ERDDAP applies the pushed filters, so the node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "ErddapExec"
     }

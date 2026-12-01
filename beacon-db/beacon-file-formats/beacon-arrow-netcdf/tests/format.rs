@@ -39,6 +39,39 @@ async fn a_format_with_statistics_on_computes_ranges() {
     );
 }
 
+/// A ragged file ranges its cast variables, and not its observation variables.
+#[tokio::test]
+async fn a_ragged_file_ranges_only_its_cast_variables() {
+    let ctx = one_partition_session();
+    let state = ctx.state();
+    let (store, object) = local_object(&test_file(WOD_FILE)).await;
+
+    let format = format().with_enable_statistics(true);
+    let schema = format
+        .infer_schema(&state, &store, std::slice::from_ref(&object))
+        .await
+        .expect("a schema");
+    let statistics = format
+        .infer_stats(&state, &store, Arc::clone(&schema), &object)
+        .await
+        .unwrap();
+
+    let ranged = |name: &str| {
+        let index = schema.index_of(name).unwrap();
+        statistics.column_statistics[index]
+            .min_value
+            .get_value()
+            .is_some()
+    };
+    assert!(ranged("lat"), "a cast variable has a range");
+    assert!(ranged("lon"), "a cast variable has a range");
+    assert!(
+        !ranged("Temperature"),
+        "an observation variable has no range"
+    );
+    assert!(!ranged("z"), "an observation variable has no range");
+}
+
 /// A format with statistics off computes nothing.
 #[tokio::test]
 async fn a_format_with_statistics_off_computes_nothing() {
@@ -285,7 +318,6 @@ async fn a_partitioned_table_is_refused() {
 
     let options = ListingOptions::new(Arc::new(format()))
         .with_file_extension("")
-        .with_collect_stat(false)
         .with_table_partition_cols(vec![("year".to_string(), arrow::datatypes::DataType::Utf8)]);
     let ctx = one_partition_session();
     let url = ListingTableUrl::parse(dir.path().to_string_lossy()).unwrap();

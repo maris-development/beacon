@@ -18,8 +18,8 @@ pub use beacon_arrow_netcdf::datafusion::NetcdfConfig;
 pub use beacon_arrow_zarr::ZarrConfig;
 pub use beacon_common::CrawlerConfig;
 pub use beacon_common::FileStatsConfig;
-pub use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, TypeConflict};
-use beacon_datafusion_ext::type_widening::{DefaultArrowTypeWidening, strategy_by_name};
+pub use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
+use beacon_type_widening::{DefaultArrowTypeWidening, strategy_by_name};
 
 #[derive(Debug, Clone)]
 pub struct Config {

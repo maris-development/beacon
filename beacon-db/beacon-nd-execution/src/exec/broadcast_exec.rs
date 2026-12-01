@@ -19,6 +19,7 @@ use datafusion::physical_plan::{
 };
 
 use super::{as_nd_plan, materialize_nd_stream};
+use datafusion::common::tree_node::TreeNodeRecursion;
 
 /// Boundary between the nd pipeline and the rest of the plan: pulls nd
 /// batches from its child and emits flat, fully-broadcast `RecordBatch`es.
@@ -60,6 +61,14 @@ impl DisplayAs for NdBroadcastExec {
 }
 
 impl ExecutionPlan for NdBroadcastExec {
+    // The node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
     fn name(&self) -> &str {
         "NdBroadcastExec"
     }

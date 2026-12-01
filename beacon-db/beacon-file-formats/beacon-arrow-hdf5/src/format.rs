@@ -11,7 +11,7 @@ use beacon_arrow_netcdf::datafusion::{NetCDFFormatFactory, NetcdfFormat};
 use beacon_datafusion_ext::format_ext::{DatasetMetadata, FileFormatFactoryExt, SchemaOptions};
 use beacon_datafusion_ext::format_options::format_option;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 use beacon_nd_dataset::GridSelection;
 use beacon_nd_execution::exec::nd_scan_plan;
 use beacon_nd_scan::{
@@ -422,7 +422,7 @@ impl FileFormat for Hdf5Format {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         // An index, not a borrowed `ObjectMeta`: `async_trait` rejects a closure
         // argument that holds a reference.
         let schemas: Vec<SchemaRef> = futures::stream::iter(0..objects.len())

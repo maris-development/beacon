@@ -69,6 +69,33 @@ async fn external_table_over_a_single_file_persists_across_restart() {
     );
 }
 
+/// An external table over several locations keeps all of them after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_table_over_several_locations_persists_across_restart() {
+    let rt = common::restartable_runtime("persist-external-locations", |b| b).await;
+    write_file(&rt.datasets_dir().join("north/a.csv"), "v
+1
+2
+");
+    write_file(&rt.datasets_dir().join("south/b.csv"), "v
+3
+");
+
+    rt.sql("CREATE EXTERNAL TABLE obs STORED AS CSV LOCATION ('north/', 'south/')")
+        .await;
+    assert_eq!(
+        common::scalar_i64(&rt.sql("SELECT count(*) FROM obs").await),
+        3
+    );
+
+    let rt = rt.restart().await;
+    assert_eq!(
+        common::scalar_i64(&rt.sql("SELECT count(*) FROM obs").await),
+        3,
+        "the restored table should read both locations"
+    );
+}
+
 /// A dropped external table must stay dropped — the persisted definition is
 /// removed, not merely deregistered from the live catalog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

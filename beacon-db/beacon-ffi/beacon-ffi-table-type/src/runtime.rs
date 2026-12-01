@@ -1,6 +1,6 @@
 //! The plugin runtime, and the wrappers that run table code inside it.
 //!
-//! `datafusion-ffi` 54.1 enters the runtime of a table only for record batch streams.
+//! `datafusion-ffi` 55.3 enters the runtime of a table only for record batch streams.
 //! It catches no panics. The wrappers here enter the plugin runtime for each poll of
 //! `create`, `scan` and `insert_into`, and turn a panic into an error.
 
@@ -31,6 +31,8 @@ use beacon_ffi_abi::panic_message;
 
 use super::session::{HostBinding, HostSession};
 use beacon_ffi_host::HostApi;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::PhysicalExpr;
 
 /// The runtime and the codec session of one export of table types.
 ///
@@ -274,6 +276,14 @@ impl DisplayAs for PanicSafePlan {
 }
 
 impl ExecutionPlan for PanicSafePlan {
+    // The wrapper reports the expressions of the plugin plan.
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        self.inner.apply_expressions(f)
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
