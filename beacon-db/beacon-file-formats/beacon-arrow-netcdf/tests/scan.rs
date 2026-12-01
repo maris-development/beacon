@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::AsArray;
-use arrow::datatypes::{Float64Type, Int64Type};
+use arrow::datatypes::{Float32Type, Float64Type, Int32Type, Int64Type};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
@@ -146,7 +146,7 @@ async fn register_mixed(
     register_with(ctx, "mixed", path, format).await
 }
 
-/// `WOD_FILE` is ragged, so no dimension list fits it. Without
+/// `WOD_FILE` has only the `row` dimension, so the list does not fit it. Without
 /// `skip_unbroadcastable` it fails the table. With it, the file is skipped
 /// and the gridded file next to it is read whole.
 #[tokio::test]
@@ -168,9 +168,9 @@ async fn the_skip_option_reads_past_a_file_the_dimension_list_does_not_fit() {
     };
     let error = register_mixed(&ctx, strict, dir.path())
         .await
-        .expect_err("the ragged file fits no list")
+        .expect_err("the list does not fit the ragged file")
         .to_string();
-    assert!(error.contains("ragged"), "{error}");
+    assert!(error.contains(WOD_FILE), "{error}");
 
     let lenient = NetcdfOptions {
         read_dimensions: dims,
@@ -879,49 +879,94 @@ async fn a_scan_with_no_file_column_is_an_error() {
     );
 }
 
-#[tokio::test]
-async fn a_ragged_file_is_refused_at_schema_and_at_scan() {
-    let ctx = session(1, 1000);
-    let error = register_with(&ctx, "inferred", &test_file(WOD_FILE), format())
-        .await
-        .expect_err("a ragged file has no schema");
-    assert!(
-        matches!(error.find_root(), DataFusionError::NotImplemented(_)),
-        "{error}"
-    );
-    let text = error.to_string();
-    assert!(text.contains("ragged") && text.contains(WOD_FILE), "{text}");
+/// The rows of `sql` over `WOD_FILE`, registered as `wod`, in the session `ctx`.
+async fn wod_rows(ctx: &SessionContext, sql: &str) -> Vec<arrow::record_batch::RecordBatch> {
+    if !ctx.table_exist("wod").unwrap() {
+        register(ctx, "wod", &test_file(WOD_FILE)).await;
+    }
+    ctx.sql(sql).await.unwrap().collect().await.unwrap()
+}
 
-    // A table with a given schema skips inference, so the scan gives the error.
-    let schema = Arc::new(arrow::datatypes::Schema::new(vec![
-        arrow::datatypes::Field::new("z", arrow::datatypes::DataType::Float32, true),
-    ]));
-    let options = ListingOptions::new(Arc::new(format()))
-        .with_file_extension("")
-        .with_collect_stat(false);
-    let url = ListingTableUrl::parse(test_file(WOD_FILE).to_string_lossy()).unwrap();
-    let config = ListingTableConfig::new(url)
-        .with_listing_options(options)
-        .with_schema(schema);
-    ctx.register_table("ragged", Arc::new(ListingTable::try_new(config).unwrap()))
-        .unwrap();
-    let error = error_of(&ctx, "SELECT z FROM ragged").await;
-    let text = error.to_string();
-    assert!(text.contains("ragged") && text.contains(WOD_FILE), "{text}");
+fn row_count(batches: &[arrow::record_batch::RecordBatch]) -> usize {
+    batches.iter().map(|batch| batch.num_rows()).sum()
 }
 
 #[tokio::test]
-async fn a_collection_with_one_ragged_file_names_that_file() {
+async fn a_ragged_file_reads_one_row_per_level() {
+    let ctx = one_partition_session();
+    let batches = wod_rows(&ctx, "SELECT z FROM wod").await;
+    assert_eq!(row_count(&batches), 418);
+}
+
+#[tokio::test]
+async fn cast_46_has_null_salinity() {
+    let ctx = one_partition_session();
+    let sql = r#"SELECT wod_unique_cast, z, "Salinity" FROM wod WHERE "Salinity" IS NULL"#;
+    let batches = wod_rows(&ctx, sql).await;
+    assert_eq!(row_count(&batches), 2);
+    for batch in &batches {
+        let casts = batch.column(0).as_primitive::<Int32Type>();
+        assert!(casts.iter().all(|cast| cast == Some(9923509)), "{casts:?}");
+        assert_eq!(batch.column(1).null_count(), 0);
+        assert_eq!(batch.column(2).null_count(), batch.num_rows());
+    }
+}
+
+#[tokio::test]
+async fn the_cast_values_repeat() {
+    let ctx = one_partition_session();
+    let sql = "SELECT lat FROM wod WHERE wod_unique_cast = 10959615";
+    let batches = wod_rows(&ctx, sql).await;
+    assert_eq!(row_count(&batches), 6);
+    for batch in &batches {
+        let lat = batch.column(0).as_primitive::<Float32Type>();
+        assert!(lat.iter().all(|lat| lat == Some(58.016666)), "{lat:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_cast_only_projection_repeats_each_cast() {
+    let ctx = one_partition_session();
+    assert_eq!(row_count(&wod_rows(&ctx, "SELECT lat FROM wod").await), 418);
+    assert_eq!(
+        row_count(&wod_rows(&ctx, "SELECT lat FROM wod LIMIT 10").await),
+        10
+    );
+}
+
+#[tokio::test]
+async fn a_small_batch_size_returns_the_same_rows() {
+    let sql = r#"SELECT wod_unique_cast, z, "Temperature", "Salinity" FROM wod
+        ORDER BY wod_unique_cast, z"#;
+    let expected = wod_rows(&session(1, 8192), sql).await;
+    let got = wod_rows(&session(4, 7), sql).await;
+    assert_eq!(
+        arrow::compute::concat_batches(&got[0].schema(), &got).unwrap(),
+        arrow::compute::concat_batches(&expected[0].schema(), &expected).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_filter_on_lat_keeps_whole_casts() {
+    let ctx = one_partition_session();
+    let batches = wod_rows(&ctx, "SELECT lat FROM wod WHERE lat > 62").await;
+    // 45 casts have lat > 62, with 410 levels in all.
+    assert_eq!(row_count(&batches), 410);
+}
+
+#[tokio::test]
+async fn a_collection_with_one_ragged_file_reads_both_files() {
     let dir = tempfile::tempdir().unwrap();
     write_regular_netcdf(dir.path(), "a_regular.nc", 4000);
     std::fs::copy(test_file(WOD_FILE), dir.path().join(WOD_FILE)).unwrap();
     let ctx = session(1, 1000);
+    register(&ctx, "mixed", dir.path()).await;
 
-    let error = register_with(&ctx, "mixed", dir.path(), format())
-        .await
-        .expect_err("the ragged file fails the schema");
-
-    assert!(error.to_string().contains(WOD_FILE), "{error}");
+    let sql = r#"SELECT count("V0"), count(z) FROM mixed"#;
+    let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+    let counts = &batches[0];
+    assert_eq!(counts.column(0).as_primitive::<Int64Type>().value(0), 4000);
+    assert_eq!(counts.column(1).as_primitive::<Int64Type>().value(0), 418);
 }
 
 #[tokio::test]
@@ -1153,9 +1198,7 @@ fn session_without_pushdown(batch_size: usize) -> SessionContext {
     let config = SessionConfig::new()
         .with_target_partitions(1)
         .with_batch_size(batch_size)
-        .with_extension(
-            beacon_type_widening::ArrowTypeWidening::default_extension(),
-        );
+        .with_extension(beacon_type_widening::ArrowTypeWidening::default_extension());
     let state = SessionStateBuilder::new()
         .with_config(config)
         .with_default_features()
