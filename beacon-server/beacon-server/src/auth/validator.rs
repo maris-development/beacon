@@ -113,6 +113,10 @@ impl PlanValidator for RoleValidator {
                 &ConcreteTarget::Path(path.to_string()),
             )
     }
+
+    fn allows_url_schemes(&self) -> bool {
+        self.identity.is_super_user
+    }
 }
 
 /// The [`CpuBudget`] of a query that `identity` runs.

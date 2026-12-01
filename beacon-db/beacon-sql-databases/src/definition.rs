@@ -14,7 +14,7 @@ use arrow::datatypes::{Schema, SchemaRef};
 use beacon_datafusion_ext::secrets::SecretStore;
 use datafusion::catalog::TableProvider;
 use datafusion::prelude::SessionContext;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use datafusion_federation::sql::{SQLTable, SQLTableSource};
 use datafusion_federation::FederatedTableProviderAdaptor;
 use secrecy::SecretString;

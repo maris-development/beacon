@@ -390,7 +390,7 @@ fn update_mutation(projection: &datafusion::logical_expr::Projection) -> Option<
 }
 
 fn replace_contents_plan(
-    table: datafusion::sql::TableReference,
+    table: datafusion::common::TableReference,
     input: LogicalPlan,
     mutation: Option<Mutation>,
 ) -> LogicalPlan {

@@ -35,6 +35,8 @@ use crate::materialize::NdArrowArrayExt;
 
 use super::expr_column::{NdExprColumn, ProjectMetrics};
 use super::{NdBroadcastExec, NdExecutionPlan, SendableNdBatchStream, as_nd_plan};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// Per-partition counters recorded while filtering.
 struct FilterMetrics {
@@ -177,6 +179,13 @@ impl DisplayAs for NdFilterExec {
 }
 
 impl ExecutionPlan for NdFilterExec {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(&self.predicates, f)
+    }
+
     fn name(&self) -> &str {
         "NdFilterExec"
     }

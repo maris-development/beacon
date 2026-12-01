@@ -76,7 +76,7 @@ impl TableFunctionImpl for ReadArrowFunc {
         let mut listing_urls = vec![];
         for path in &glob_paths {
             tracing::debug!("read_arrow processing path: {}", path);
-            listing_urls.push(listing_factory.parse_listing_table_url(&state, path)?);
+            listing_urls.push(listing_factory.parse_read_url(&state, path)?);
         }
 
         let file_format = ArrowFormat::default();

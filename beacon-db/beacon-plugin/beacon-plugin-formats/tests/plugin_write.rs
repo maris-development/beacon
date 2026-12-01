@@ -9,7 +9,7 @@ use arrow::array::{AsArray, RecordBatch};
 use arrow::datatypes::{Int64Type, UInt64Type};
 use beacon_datafusion_ext::format_ext::new_file_format_registry_handle;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+use beacon_type_widening::ArrowTypeWidening;
 use beacon_plugin_formats::{PluginFileFormatFactory, install_formats, uninstall_formats};
 use beacon_plugin_sdk::file_format::SortKey;
 use datafusion::error::Result;
@@ -183,7 +183,8 @@ async fn ten_rows_to_a_directory(fx: &Fixture) -> usize {
 
 fn small_batches() -> SessionConfig {
     let mut config = SessionConfig::new().with_batch_size(2);
-    config.options_mut().execution.minimum_parallel_output_files = 4;
+    config.options_mut().execution.minimum_parallel_output_files =
+        datafusion::common::config::ConfigNonZeroUsize::try_new(4).unwrap();
     config
 }
 

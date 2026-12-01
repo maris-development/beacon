@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use beacon_plugin_sdk::file_format::{FormatReader, WriteRequest};
 use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::common::config::ConfigNonZeroUsize;
 use datafusion::common::runtime::{JoinSet, SpawnedTask};
 use datafusion::datasource::file_format::write::demux::DemuxedStreamReceiver;
 use datafusion::datasource::file_format::write::get_writer_schema;
@@ -62,8 +63,9 @@ impl DisplayAs for PluginFileSink {
 fn one_file_per_output(context: &TaskContext) -> TaskContext {
     let mut config = context.session_config().clone();
     let execution = &mut config.options_mut().execution;
-    execution.minimum_parallel_output_files = 1;
-    execution.soft_max_rows_per_output_file = usize::MAX;
+    execution.minimum_parallel_output_files = ConfigNonZeroUsize::try_new(1).expect("1 is not 0");
+    execution.soft_max_rows_per_output_file =
+        ConfigNonZeroUsize::try_new(usize::MAX).expect("usize::MAX is not 0");
     TaskContext::new(
         context.task_id(),
         context.session_id(),

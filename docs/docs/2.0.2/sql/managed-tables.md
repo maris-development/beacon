@@ -28,6 +28,17 @@ It also supports scalar secondary indexes: btree, bitmap and full text. The tabl
 definitions live in the single-file `db://` store of Beacon (`beacon.db`), next to the `table.json`
 of each table. The location of your datasets does not matter. S3 applies to the dataset store only.
 
+Lance is the only engine. A managed table cannot live on S3. `CREATE TABLE` with an `ENGINE`
+option fails with an error. `SET beacon.table_engine` also fails.
+
+::: warning Iceberg managed tables
+Beacon 1.8.0 could keep a managed table in Apache Iceberg format, on local disk or on S3. Beacon 2.0
+and later cannot. Copy each Iceberg managed table to Lance with
+[`CREATE TABLE AS SELECT`](#create-table-as-select). See
+[Upgrade from 1.8.0](/docs/2.0.2/upgrade#iceberg-managed-tables). To read an existing Iceberg table,
+use an [Iceberg external table](/docs/2.0.2/formats/iceberg).
+:::
+
 ## `CREATE TABLE`
 
 Define the columns:
@@ -86,8 +97,7 @@ DELETE FROM measurements WHERE value IS NULL;
 DELETE FROM measurements;        -- empties the table
 ```
 
-On a **Lance** table this is a native delete with deletion vectors. Beacon does not rewrite the whole
-table. On an **Iceberg** table it is copy-on-write.
+This is a native delete with deletion vectors. Beacon does not rewrite the whole table.
 
 ## `UPDATE`
 
@@ -99,8 +109,8 @@ UPDATE measurements SET name = 'unknown' WHERE name IS NULL;
 UPDATE measurements SET value = value * 1.0;   -- every row
 ```
 
-On a **Lance** table Beacon rewrites only the affected fragments. On **Iceberg** it is copy-on-write.
-Beacon does not support `UPDATE ... FROM` or a join in an `UPDATE`.
+Beacon rewrites only the affected fragments. Beacon does not support `UPDATE ... FROM` or a join in
+an `UPDATE`.
 
 ## `ALTER TABLE`
 
@@ -121,16 +131,9 @@ ALTER TABLE measurements DROP COLUMN quality_flag;
 ALTER TABLE measurements ALTER COLUMN id TYPE BIGINT;
 ```
 
-On a **Lance** table Beacon applies a schema change directly. It does not rebuild the table. On an
-**Iceberg** table Beacon allows safe type promotions only: `INT` to `BIGINT`, `FLOAT` to `DOUBLE`,
-and a higher decimal precision at the same scale. Beacon rejects a narrower type and an incompatible
-change.
+Beacon applies a schema change directly. It does not rebuild the table.
 
 ## Indexes
-
-::: info Lance engine only
-Secondary indexes are a Lance feature. An Iceberg table does not support them.
-:::
 
 Create a scalar index on a column to make filters faster. Queries then use the index automatically.
 You change no query.
@@ -160,10 +163,6 @@ DROP INDEX value_idx ON measurements;
 ```
 
 ## `COMPACT TABLE`
-
-::: info Lance engine only
-Compaction is a Lance feature. An Iceberg table does not support it.
-:::
 
 Every write makes a new version of the table. An `INSERT` adds new fragments. A `DELETE` keeps the
 rows on disk and adds a deletion file. Many small writes make many small fragments. A scan of the
@@ -224,15 +223,12 @@ DROP TABLE IF EXISTS measurements;
 
 ## Notes and limitations
 
-- **Storage**: a Lance table lives on the local file system, in the tables directory. An Iceberg
-  table lives in the internal storage area of Beacon, next to the datasets, on local disk or on S3.
+- **Storage**: a managed table lives in `beacon.db` on the local file system. It cannot live on S3.
   You configure nothing.
-- **Lance write model**: `INSERT` streams directly into the table. `DELETE` and `UPDATE` are native,
+- **Write model**: `INSERT` streams directly into the table. `DELETE` and `UPDATE` are native,
   through deletion vectors and fragment rewrites. `ALTER` needs no rebuild. Each write commits a new
   dataset version. A reader always sees a consistent snapshot. Nothing shrinks on its own. Run
   `COMPACT TABLE` to merge the fragments and to release the space.
-- **Iceberg write model**: `DELETE` and `UPDATE` are copy-on-write. `ALTER` rebuilds the table. Use
-  Iceberg for a table of moderate size with few schema changes, not for frequent row changes.
 - **Scope**: `ALTER` supports `ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN` and `ALTER COLUMN TYPE` on
   one table. A new column is nullable. The indexes are scalar only. Beacon does not yet expose vector
   or ANN indexes.
@@ -244,5 +240,5 @@ SHOW TABLES;
 
 DESCRIBE measurements;
 
-SHOW INDEXES ON measurements;   -- Lance tables
+SHOW INDEXES ON measurements;
 ```

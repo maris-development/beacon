@@ -8,21 +8,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
+use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
 use beacon_remote::{unresolved_schema, RemoteTableDefinition};
 use beacon_sql_databases::{EncryptedSecret, SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
     catalog::TableProviderFactory,
+    common::TableReference,
     datasource::ViewTable,
     execution::{SendableRecordBatchStream, TaskContext},
     logical_expr::{dml::InsertOp, CreateExternalTable, LogicalPlan},
     physical_plan::{execute_stream, ExecutionPlan},
     prelude::SessionContext,
-    sql::{
-        sqlparser::ast::{
-            AlterColumnOperation, AlterTableOperation, ColumnDef as SqlColumnDef, Ident as SqlIdent,
-        },
-        TableReference,
+    sql::sqlparser::ast::{
+        AlterColumnOperation, AlterTableOperation, ColumnDef as SqlColumnDef, Ident as SqlIdent,
     },
 };
 
@@ -363,7 +362,7 @@ async fn create_remote_table(
             .cloned()
     };
 
-    let (url, remote_table) = parse_remote_location(&cmd.location, option("tls"))?;
+    let (url, remote_table) = parse_remote_location(single_location(cmd)?, option("tls"))?;
 
     // Honor an explicit column list if given; otherwise fetch the schema from the
     // remote when the provider is built.
@@ -436,7 +435,7 @@ async fn create_delta_table(
 ) -> anyhow::Result<()> {
     let definition = beacon_delta::DeltaTableDefinition {
         name: cmd.name.to_string(),
-        location: cmd.location.clone(),
+        location: single_location(cmd)?.to_string(),
         options: cmd.options.clone(),
         definition: cmd.definition.clone(),
     };
@@ -458,7 +457,7 @@ async fn create_iceberg_table(
 ) -> anyhow::Result<()> {
     let definition = beacon_iceberg::IcebergTableDefinition {
         name: cmd.name.to_string(),
-        location: cmd.location.clone(),
+        location: single_location(cmd)?.to_string(),
         options: cmd.options.clone(),
         definition: cmd.definition.clone(),
     };
@@ -480,7 +479,7 @@ async fn create_icechunk_table(
 ) -> anyhow::Result<()> {
     let definition = beacon_icechunk::IcechunkTableDefinition {
         name: cmd.name.to_string(),
-        location: cmd.location.clone(),
+        location: single_location(cmd)?.to_string(),
         options: cmd.options.clone(),
         definition: cmd.definition.clone(),
     };
@@ -505,7 +504,7 @@ async fn create_erddap_table(
     );
     let definition = beacon_erddap::ErddapTableDefinition {
         name: cmd.name.to_string(),
-        location: cmd.location.clone(),
+        location: single_location(cmd)?.to_string(),
         options: cmd.options.clone(),
         definition: cmd.definition.clone(),
         resolved: None,
@@ -544,7 +543,7 @@ async fn create_sql_db_table(
         }
     }
 
-    let remote_table = cmd.location.clone();
+    let remote_table = single_location(cmd)?.to_string();
     anyhow::ensure!(
         !remote_table.is_empty(),
         "{} table LOCATION must be the remote table name, e.g. 'public.orders'",
@@ -1294,7 +1293,7 @@ mod column_type_tests {
         use datafusion::sql::planner::ContextProvider;
         let provider = super::AlterTypeContextProvider::default();
         assert!(provider
-            .get_table_source(datafusion::sql::TableReference::bare("t"))
+            .get_table_source(datafusion::common::TableReference::bare("t"))
             .is_err());
         assert!(arrow_type("c INT").is_ok());
     }

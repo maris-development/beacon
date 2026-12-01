@@ -8,7 +8,7 @@ use arrow::util::pretty::pretty_format_batches;
 use beacon_common::table_function::BeaconTableFunctionImpl;
 use beacon_datafusion_ext::format_ext::new_file_format_registry_handle;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+use beacon_type_widening::ArrowTypeWidening;
 use beacon_plugin_formats::{
     PluginFileFormatFactory, check_formats, install_formats, options_from_args, uninstall_formats,
 };

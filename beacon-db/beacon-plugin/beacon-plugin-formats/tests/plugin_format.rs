@@ -7,7 +7,7 @@ use arrow::array::{AsArray, RecordBatch};
 use arrow::datatypes::{DataType, Int64Type};
 use arrow::util::pretty::pretty_format_batches;
 use beacon_datafusion_ext::format_ext::new_file_format_registry_handle;
-use beacon_datafusion_ext::type_widening::ArrowTypeWidening;
+use beacon_type_widening::ArrowTypeWidening;
 use beacon_plugin_formats::{PluginFileFormatFactory, plugin_options};
 use beacon_plugin_sdk::file_format::FormatFactory;
 use datafusion::datasource::file_format::FileFormatFactory;

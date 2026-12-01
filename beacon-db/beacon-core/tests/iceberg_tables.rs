@@ -156,11 +156,11 @@ async fn external_iceberg_table_reads_joins_and_pushes_down() {
         .await;
     let plan_text = common::column_strings(&plan, 1).join("\n");
     assert!(
-        plan_text.contains("IcebergTableScan"),
+        plan_text.contains("format=iceberg"),
         "the plan should scan Iceberg directly:\n{plan_text}"
     );
     assert!(
-        plan_text.contains("predicate:[") && plan_text.contains("id"),
+        plan_text.contains("predicate=id > 2"),
         "the filter should be pushed into the Iceberg scan:\n{plan_text}"
     );
 

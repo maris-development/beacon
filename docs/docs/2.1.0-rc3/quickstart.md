@@ -35,8 +35,8 @@ the credentials above. It lists the datasets it found and gives you a query edit
 
 ::: info Paths are relative to the datasets root
 That mounted `./datasets` directory **is** the root, so a file at `./datasets/obs/a.parquet` is
-`obs/a.parquet` in a query. Do not repeat `datasets/` in the path, and do not write an `s3://`
-scheme: the server resolves everything against its own store. See
+`obs/a.parquet` in a query. Do not repeat `datasets/` in the path. A path with no scheme always
+names this store. See
 [Object Storage](/docs/2.1.0-rc3/data-sources/object-storage).
 :::
 

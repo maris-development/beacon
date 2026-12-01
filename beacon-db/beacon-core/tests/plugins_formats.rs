@@ -7,7 +7,7 @@ use arrow::record_batch::RecordBatch;
 use arrow::util::pretty::pretty_format_batches;
 use bytes::Bytes;
 use common::plugins::example_plugin;
-use common::{restartable_runtime, scalar_i64, write_file, TestRuntime};
+use common::{restartable_runtime, scalar_i64, unprivileged, write_file, TestRuntime};
 
 async fn runtime_with_plugin(tag: &str) -> TestRuntime {
     let rt = restartable_runtime(tag, |b| b).await;
@@ -211,4 +211,23 @@ async fn copy_to_read_only_plugin_format_fails() {
     )
     .await;
     assert!(error.contains("cannot write"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_read_by_scheme_is_refused_for_other_callers() {
+    let rt = runtime_with_plugin("formats-read-scheme").await;
+    let error = match rt
+        .try_sql_as(
+            "SELECT * FROM read_exflat(['s3://probe/a.exf'])",
+            unprivileged(),
+        )
+        .await
+    {
+        Ok(_) => panic!("a read by scheme must fail"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(
+        error.contains("only a super-user can read by URL scheme"),
+        "{error}"
+    );
 }

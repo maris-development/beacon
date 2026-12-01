@@ -146,6 +146,7 @@ gives to the reader.
 A table type is a DataFusion `TableProviderFactory` with a name in a `TableType`. Beacon calls
 `create` for each `CREATE EXTERNAL TABLE ... STORED AS <name>` and again at each start.
 
+- `cmd.locations` has exactly one entry. Beacon refuses a plugin table with more than one `LOCATION`.
 - The table code reads the object stores of Beacon. See [Object stores in a table type](#object-stores-in-a-table-type).
 - The SDK runs the table code in a tokio runtime of the plugin.
 - Do not keep the state of one server in a `static`. Several Beacon servers can share a process.
@@ -159,14 +160,14 @@ or `insert_into`. Give it the `LOCATION` text. It gives back the object store an
 use beacon_plugin_sdk::host::Host;
 
 let host = Host::of(state)?;
-let open = host.open(&cmd.location)?;
+let open = host.open(&cmd.locations[0])?;
 let bytes = open.store.get(&Path::from(open.path)).await?.bytes().await?;
 ```
 
 For a location with a glob, or for a DataFusion `ListingTable`, use `listing_url`:
 
 ```rust
-let url = host.listing_url(&cmd.location)?;
+let url = host.listing_url(&cmd.locations[0])?;
 let store = state.runtime_env().object_store(url.object_store())?;
 let files = url.list_all_files(state, store.as_ref(), "").await?;
 ```
@@ -180,8 +181,9 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
 | --- | --- | --- |
 | `obs/part_*.lance` | `datasets:///` | `obs/part_*.lance` |
 | `datasets://obs/part_*.lance` | `datasets:///` | `obs/part_*.lance` |
+| `/obs/part_*.lance` | `datasets:///` | `obs/part_*.lance` |
 | `s3://bucket/obs/a.parquet` | `s3://bucket/` | `obs/a.parquet` |
-| `/data/obs/a.parquet` | none | `/data/obs/a.parquet` |
+| `file:///obs/a.parquet` | `file:///` | `obs/a.parquet` |
 
 - `datasets://` is the URL of the datasets store. The plugin reads this store with the
   credentials of Beacon, also when the store is an S3 bucket.
@@ -190,9 +192,16 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
 - The session of `create`, `scan` and `insert_into` holds the same stores. The task context of
   `execute` holds them too. `runtime_env().object_store(url)` thus works in DataFusion code.
 - Do not parse `datasets://obs/a` as a URL. A URL parser reads `obs` as the host.
-- The rule accepts each scheme and each absolute local path. The built-in table types refuse those
-  when Beacon has a datasets store. Refuse in your plugin the locations that your users must not
-  read.
+- This is the rule of the built-in table types, except Delta, Iceberg and Icechunk. See
+  [Paths and schemes](/docs/2.1.0-rc3/data-sources/object-storage#paths-and-schemes). A path with
+  no scheme or an absolute path is a path in the datasets store. A scheme gives its own store, with
+  the [storage secrets](/docs/2.1.0-rc3/sql/secrets#storage-secrets) of Beacon.
+- On a server, `file:///` is the local datasets directory. A `file://` path does not leave it.
+- With a local datasets store, an absolute local path resolves in the local datasets directory.
+  This applies to an absolute path in `COPY ... TO` and to an absolute folder that the plugin gives
+  to `ListingTableUrl::parse`. Use `host.listing_url` to resolve a folder.
+- Never use a filter value as a URL or as a location. A caller with the table grant controls the
+  filters. Only a super-user controls `LOCATION` and `OPTIONS`.
 - A glob in `listing_url` follows the DataFusion rule: `*` stays in one folder.
 - `host.datasets_base_url()` gives the location of the datasets store, such as
   `file:///beacon/data/datasets/` or `s3://bucket/`. Use it for a reader that opens a path or URL

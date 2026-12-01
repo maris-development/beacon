@@ -14,7 +14,6 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 indexmap = { workspace = true }
-ndarray = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
 
@@ -29,8 +28,10 @@ oxcdf-hdf5 = { workspace = true }
 # the HDF5 identity (names, `.h5`/`.hdf5` extensions, `STORED AS {h5,hdf5}`, `read_hdf5`).
 beacon-arrow-netcdf = { path = "../beacon-arrow-netcdf" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-type-widening = { path = "../../beacon-type-widening" }
 beacon-nd-execution = { path = "../../beacon-nd-execution" }
-beacon-nd-array = { path = "../beacon-nd-array" }
+beacon-nd-dataset = { path = "../../beacon-nd/beacon-nd-dataset" }
+beacon-nd-scan = { path = "../../beacon-nd/beacon-nd-scan" }
 beacon-common = { path = "../../beacon-common" }
 
 [dev-dependencies]

@@ -96,7 +96,7 @@ impl TableFunctionImpl for ReadZarrFunc {
         let mut listing_urls = vec![];
         for path in &glob_paths {
             tracing::debug!("read_zarr processing path: {}", path);
-            listing_urls.push(listing_factory.parse_listing_table_url(&state, path)?);
+            listing_urls.push(listing_factory.parse_read_url(&state, path)?);
         }
 
         // Optional third argument: skip a group that does not fit the list.
@@ -109,7 +109,7 @@ impl TableFunctionImpl for ReadZarrFunc {
         )?
         .unwrap_or(false);
 
-        // Predicate pushdown is handled automatically by the shared engine, so
+        // Predicate pushdown is handled automatically by the ND scan, so
         // no manual statistics/column selection is needed.
         let read_dimensions = (!dimensions.is_empty()).then_some(dimensions);
         let file_format =

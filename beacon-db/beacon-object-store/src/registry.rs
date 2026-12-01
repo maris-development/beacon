@@ -29,6 +29,18 @@ use crate::secrets::{Secret, SecretStore};
 pub struct LazyObjectStoreRegistry {
     inner: DefaultObjectStoreRegistry,
     secrets: Arc<SecretStore>,
+    local_files: LocalFiles,
+}
+
+/// What a `file://` URL reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalFiles {
+    /// The whole disk, through the built-in `file://` store.
+    WholeDisk,
+    /// Only the store that [`LazyObjectStoreRegistry::with_local_files`] registered.
+    Scoped,
+    /// Nothing.
+    Absent,
 }
 
 impl LazyObjectStoreRegistry {
@@ -40,13 +52,50 @@ impl LazyObjectStoreRegistry {
         Self {
             inner: DefaultObjectStoreRegistry::new(),
             secrets,
+            local_files: LocalFiles::WholeDisk,
         }
+    }
+
+    /// Sets the store that `file://` reaches, in place of the whole disk.
+    ///
+    /// `Some(store)` registers `store` as `file://`. `None` removes `file://`, so each
+    /// `file://` URL fails. After this call the registry never builds a `file` store.
+    pub fn with_local_files(mut self, local: Option<Arc<dyn ObjectStore>>) -> Self {
+        let file_url = Url::parse("file://").expect("a valid file URL");
+        self.local_files = match local {
+            Some(store) => {
+                self.inner.register_store(&file_url, store);
+                LocalFiles::Scoped
+            }
+            None => {
+                // The built-in store can be absent already; the result is the same.
+                let _ = self.inner.deregister_store(&file_url);
+                LocalFiles::Absent
+            }
+        };
+        self
     }
 
     /// The secret store this registry consults; mutate it to add/remove
     /// credentials at runtime.
     pub fn secrets(&self) -> &Arc<SecretStore> {
         &self.secrets
+    }
+}
+
+impl LazyObjectStoreRegistry {
+    /// The error for a `file://` URL that the registry cannot give, or `None` when it builds one.
+    fn file_scheme_refusal(&self) -> Option<datafusion::error::DataFusionError> {
+        match self.local_files {
+            LocalFiles::WholeDisk => None,
+            LocalFiles::Scoped => Some(exec_datafusion_err!(
+                "file:// reads only the local datasets directory"
+            )),
+            LocalFiles::Absent => Some(exec_datafusion_err!(
+                "local paths are not available: this runtime has no local datasets directory; \
+                 use a path with no scheme"
+            )),
+        }
     }
 }
 
@@ -72,6 +121,12 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
         // previously-materialized remote store).
         if let Ok(store) = self.inner.get_store(url) {
             return Ok(store);
+        }
+
+        if url.scheme() == "file"
+            && let Some(refusal) = self.file_scheme_refusal()
+        {
+            return Err(refusal);
         }
 
         // Miss: lazily build for a supported remote scheme, using the best
@@ -240,6 +295,48 @@ mod tests {
             registry
                 .get_store(&Url::parse("file:///tmp/x").unwrap())
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn no_local_files_refuses_every_file_url() {
+        let registry =
+            LazyObjectStoreRegistry::new(Arc::new(SecretStore::new())).with_local_files(None);
+
+        for url in [
+            "file://localhost/etc/passwd",
+            "file:///etc",
+            "file://otherhost/etc",
+        ] {
+            let err = registry.get_store(&Url::parse(url).unwrap()).unwrap_err();
+            assert!(
+                err.to_string().contains(
+                    "local paths are not available: this runtime has no local datasets \
+                     directory; use a path with no scheme"
+                ),
+                "{url}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_files_reach_only_the_scoped_store() {
+        let scoped: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let registry = LazyObjectStoreRegistry::new(Arc::new(SecretStore::new()))
+            .with_local_files(Some(scoped.clone()));
+
+        let hit = registry
+            .get_store(&Url::parse("file:///obs/a.csv").unwrap())
+            .unwrap();
+        assert!(Arc::ptr_eq(&hit, &scoped));
+
+        let err = registry
+            .get_store(&Url::parse("file://otherhost/etc/passwd").unwrap())
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("file:// reads only the local datasets directory"),
+            "{err}"
         );
     }
 

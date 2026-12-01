@@ -6,7 +6,7 @@
 //!
 //! `ListingTable` takes one schema. The files behind a `read_*` need not agree
 //! on a column's width, so each URL's schema is inferred and the session's
-//! [`ArrowTypeWidening`](crate::type_widening::ArrowTypeWidening) strategy
+//! [`ArrowTypeWidening`](beacon_type_widening::ArrowTypeWidening) strategy
 //! merges them into the one the table reports. Inference goes through
 //! [`schema::infer_url_schemas`].
 //!

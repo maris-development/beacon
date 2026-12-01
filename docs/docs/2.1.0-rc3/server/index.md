@@ -32,7 +32,7 @@ Before this, [deploy the node](/docs/2.1.0-rc3/getting-started) and
   Beacon merges the schemas. You query the files as one table. See
   [External Tables](/docs/2.1.0-rc3/data-sources/external-tables).
 - **Managed tables**: tables that Beacon owns. You change them with `INSERT`, `UPDATE` and
-  `DELETE`. The Lance engine holds them by default. Iceberg is the other option. See
+  `DELETE`. Lance holds them. See
   [Managed Tables](/docs/2.1.0-rc3/sql/managed-tables).
 - **Views**: a saved query that behaves like a table. See
   [Views](/docs/2.1.0-rc3/server/view).

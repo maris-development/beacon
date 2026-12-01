@@ -9,7 +9,7 @@ use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
 use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, FileFormatRegistry};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+use beacon_type_widening::DefaultArrowTypeWidening;
 use beacon_external_table::statistics_cache::{
     ExternalTableStatisticsProvider, StatisticsRegistration,
 };
@@ -391,6 +391,7 @@ fn external_definition() -> ExternalTableDefinition {
     ExternalTableDefinition {
         name: "obs".to_string(),
         location: "memory:///data/".to_string(),
+        extra_locations: Vec::new(),
         file_type: "parquet".to_string(),
         schema: file_schema("TEMP", "DEPTH"),
         schema_source: SchemaSource::Declared,

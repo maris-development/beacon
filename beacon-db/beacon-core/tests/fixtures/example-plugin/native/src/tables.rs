@@ -1,4 +1,4 @@
-//! Table types: `exkv` keeps CSV files in a local folder, `expanic` panics in `create`,
+//! Table types: `exkv` keeps CSV files in a Beacon object store, `expanic` panics in `create`,
 //! and `exstore` reads text files from a Beacon object store.
 
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use beacon_plugin_sdk::datafusion::common::{Result, plan_err};
 use beacon_plugin_sdk::datafusion::datasource::TableType as DfTableType;
 use beacon_plugin_sdk::datafusion::datasource::file_format::csv::CsvFormat;
 use beacon_plugin_sdk::datafusion::datasource::listing::{
-    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+    ListingOptions, ListingTable, ListingTableConfig,
 };
 use beacon_plugin_sdk::datafusion::logical_expr::dml::InsertOp;
 use beacon_plugin_sdk::datafusion::logical_expr::{
@@ -80,19 +80,27 @@ impl TableProviderFactory for KvFactory {
             return plan_err!("exkv tables need a column list");
         }
         // `tokio::fs` proves that `create` runs inside the plugin runtime.
-        tokio::fs::create_dir_all(&cmd.location).await?;
-        let mut folder = cmd.location.clone();
+        tokio::fs::try_exists(std::env::temp_dir()).await?;
+        let mut folder = location(cmd)?.to_string();
         if !folder.ends_with('/') && !folder.ends_with('\\') {
             folder.push('/');
         }
-        let url = ListingTableUrl::parse(&folder)?;
+        // Beacon resolves the folder, so the table reads and writes in its store.
+        let url = Host::of(state)?.listing_url(&folder)?;
         let format = CsvFormat::default().with_has_header(false);
         let options = ListingOptions::new(Arc::new(format)).with_file_extension(".csv");
         let config = ListingTableConfig::new(url)
             .with_listing_options(options)
             .with_schema(Arc::clone(cmd.schema.inner()));
-        let _ = state;
         Ok(Arc::new(KvTable(Arc::new(ListingTable::try_new(config)?))))
+    }
+}
+
+/// The one `LOCATION` of `cmd`. These table types read one folder or file.
+fn location(cmd: &CreateExternalTable) -> Result<&str> {
+    match cmd.locations.as_slice() {
+        [location] => Ok(location),
+        _ => plan_err!("{} needs one LOCATION", cmd.name),
     }
 }
 
@@ -198,9 +206,10 @@ impl TableProviderFactory for StoreFactory {
         cmd: &CreateExternalTable,
     ) -> Result<Arc<dyn TableProvider>> {
         // The read fails the statement when the file is not in the store.
-        store_rows(state, &cmd.location).await?;
+        let location = location(cmd)?;
+        store_rows(state, location).await?;
         Ok(Arc::new(StoreTable {
-            location: cmd.location.clone(),
+            location: location.to_string(),
             schema: store_schema(),
         }))
     }

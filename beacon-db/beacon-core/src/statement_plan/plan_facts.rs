@@ -13,6 +13,7 @@ use beacon_datafusion_ext::{
 };
 use beacon_external_table::ExternalTable;
 use datafusion::{
+    common::TableReference,
     catalog::TableProvider,
     common::tree_node::TreeNodeRecursion,
     datasource::{
@@ -22,7 +23,6 @@ use datafusion::{
     functions_table::generate_series::GenerateSeriesTable,
     logical_expr::{LogicalPlan, TableScan},
     prelude::SessionContext,
-    sql::TableReference,
 };
 use futures::TryStreamExt;
 use object_store::path::Path as ObjectPath;

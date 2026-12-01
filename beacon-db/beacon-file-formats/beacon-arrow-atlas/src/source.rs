@@ -27,14 +27,16 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use object_store::{ObjectMeta, ObjectStore};
 use tokio_util::sync::CancellationToken;
 
-use beacon_datafusion_ext::scan_adapt::AdaptingOpener;
-use beacon_datafusion_ext::type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 
 use crate::{
     error::external,
     metrics::AtlasScanMetrics,
     scan::{CollectionQueues, ScanSpec},
 };
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// DataFusion [`FileSource`] for Atlas collections.
 #[derive(Debug, Clone)]
@@ -53,7 +55,8 @@ pub struct AtlasSource {
     /// The scan's walk over its collections, shared by every partition.
     queues: Arc<CollectionQueues>,
     /// The rule that merged the table schema. It decides which casts read
-    /// null. The format sets it from the session when it plans.
+    /// null when the scan config holds no adapter. The format sets it from the
+    /// session when it plans.
     type_widening: Arc<dyn ArrowTypeWideningStrategy>,
     /// The query's token. The format sets it from the session when it plans;
     /// until then it is one that never fires.
@@ -134,6 +137,13 @@ const PROJECTION_REQUIRED: &str = "Atlas scan needs a column list. SELECT * and 
     SELECT * is allowed on an external table with declared columns.";
 
 impl FileSource for AtlasSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.predicate.iter().chain(self.projection.source.iter().map(|p| &p.expr)), f)
+    }
+
     /// The opener of one partition: the atlas opener, wrapped so every batch
     /// is mapped onto the scan's schema, then projected. It checks the column
     /// list again, for a projection pushed down after planning.
@@ -163,7 +173,8 @@ impl FileSource for AtlasSource {
             queues: Arc::clone(&self.queues),
             joined: Arc::new(AtomicBool::new(false)),
         });
-        let adapting = AdaptingOpener::wrap(raw, read_schema, Arc::clone(&self.type_widening));
+        let factory = scan_adapter_factory(base_config, self.type_widening.as_ref());
+        let adapting = ExprAdapterOpener::wrap(raw, read_schema, factory);
         ProjectionOpener::try_new(self.projection.clone(), adapting, file_schema)
     }
 
@@ -287,7 +298,7 @@ mod tests {
     use arrow::array::{Array, ArrayRef, RecordBatch};
     use arrow::datatypes::SchemaRef;
     use beacon_datafusion_ext::nd::{decode_nd_record_batch, encoded_schema};
-    use beacon_datafusion_ext::type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
+    use beacon_type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening};
     use beacon_nd_execution::NdRecordBatchExt;
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::expressions::{BinaryExpr, Column as ColumnExpr, Literal};
@@ -342,10 +353,10 @@ mod tests {
             queues: Arc::new(CollectionQueues::new()),
             joined: Arc::new(AtomicBool::new(false)),
         });
-        let opener = AdaptingOpener::wrap(
+        let opener = ExprAdapterOpener::wrap(
             raw,
             Arc::clone(&schema),
-            Arc::new(DefaultArrowTypeWidening::new()),
+            DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
         );
         Fixture {
             opener,

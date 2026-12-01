@@ -61,9 +61,10 @@ pub async fn create_plugin_table(
     let Some((plugin, table_type)) = installed.find(&cmd.file_type) else {
         return Ok(None);
     };
+    let definition = PluginTableDefinition::from_command(cmd, table_type.name())?;
     let inner = table_type.factory().create(state, cmd).await?;
     Ok(Some(Arc::new(PluginTable {
-        definition: PluginTableDefinition::from_command(cmd, table_type.name()),
+        definition,
         plugin,
         installed: table_type.installed_flag(),
         inner,

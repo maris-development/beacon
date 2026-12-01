@@ -179,7 +179,7 @@ impl FromFormat {
             })?;
         let mut listing_table_urls = Vec::with_capacity(paths.len());
         for path in paths {
-            let url = listing_factory.parse_listing_table_url(&state, path)?;
+            let url = listing_factory.parse_read_url(&state, path)?;
             listing_table_urls.push(url);
         }
         Ok(listing_table_urls)

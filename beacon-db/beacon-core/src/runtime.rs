@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use crate::metrics::MetricsTracker;
 use arrow::{array::AsArray, datatypes::UInt64Type};
 use beacon_datafusion_ext::consts::TMP_STORE_URL_OBJECT_URL;
+use beacon_datafusion_ext::read_access::scope_url_schemes;
 use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 
@@ -102,13 +103,13 @@ impl Runtime {
     /// Returns an error when the catalog or the schema of `table` does not exist.
     pub fn table_exists(
         &self,
-        table: impl Into<datafusion::sql::TableReference>,
+        table: impl Into<datafusion::common::TableReference>,
     ) -> anyhow::Result<bool> {
         Ok(self.session_ctx.table_exist(table.into())?)
     }
 
     /// The facts of `table` that a [`PlanValidator`] checks, with each spelling of its name.
-    pub fn table_facts(&self, table: impl Into<datafusion::sql::TableReference>) -> TableFacts {
+    pub fn table_facts(&self, table: impl Into<datafusion::common::TableReference>) -> TableFacts {
         TableFacts::new(table.into(), &self.session_ctx)
     }
 
@@ -173,7 +174,9 @@ impl Runtime {
             params,
         } = query;
 
-        let mut plan = self.lower_query(inner).await?;
+        let mut plan = self
+            .lower_query(inner, validator.allows_url_schemes())
+            .await?;
         // Bind positional parameters into the placeholders the planner produced. Done before
         // validation/authorization so those see the concrete plan, and only when parameters
         // were supplied — `with_param_values` errors if a plan has no placeholders but values
@@ -348,10 +351,10 @@ impl Runtime {
     /// when the table does not resolve.
     pub async fn table_arrow_schema(
         &self,
-        table: impl Into<datafusion::sql::TableReference>,
+        table: impl Into<datafusion::common::TableReference>,
         validator: &dyn PlanValidator,
     ) -> anyhow::Result<arrow::datatypes::SchemaRef> {
-        let table: datafusion::sql::TableReference = table.into();
+        let table: datafusion::common::TableReference = table.into();
         validator.check_table(&TableFacts::new(table.clone(), &self.session_ctx))?;
 
         let provider = self
@@ -419,7 +422,7 @@ impl Runtime {
             };
             let mask: arrow::array::BooleanArray = (0..batch.num_rows())
                 .map(|row| {
-                    let reference = datafusion::sql::TableReference::partial(
+                    let reference = datafusion::common::TableReference::partial(
                         schemas.value(row),
                         names.value(row),
                     );
@@ -497,7 +500,9 @@ impl Runtime {
         validator: &dyn PlanValidator,
     ) -> anyhow::Result<String> {
         // `output` (file format) is meaningless here: only the query body is planned.
-        let plan = self.lower_query(query.inner).await?;
+        let plan = self
+            .lower_query(query.inner, validator.allows_url_schemes())
+            .await?;
         let facts = PlanFacts::new(&plan, &self.session_ctx);
         facts.verify_unprivileged()?;
         validator.validate(&facts).await?;
@@ -547,7 +552,9 @@ impl Runtime {
         validator: &dyn PlanValidator,
         cpu_meter: Arc<QueryCpuMeter>,
     ) -> anyhow::Result<String> {
-        let plan = self.lower_query(query.inner).await?;
+        let plan = self
+            .lower_query(query.inner, validator.allows_url_schemes())
+            .await?;
         validator
             .validate(&PlanFacts::new(&plan, &self.session_ctx))
             .await?;
@@ -574,21 +581,29 @@ impl Runtime {
     /// Lower the body of a client query (JSON or SQL) to a `LogicalPlan` without
     /// executing or validating it (permission checks and output formatting happen
     /// in `run_query` on the lowered plan).
+    ///
+    /// `allow_url_schemes` applies to each `read_*` call that planning runs: when it is
+    /// `false`, a path with a URL scheme fails before any store lookup.
     async fn lower_query(
         &self,
         inner: crate::query::InnerQuery,
+        allow_url_schemes: bool,
     ) -> anyhow::Result<datafusion::logical_expr::LogicalPlan> {
-        match inner {
-            crate::query::InnerQuery::Sql(sql) => self.lower_sql(&sql).await,
-            crate::query::InnerQuery::Json(body) => {
-                let settings = crate::settings::SqlSettings::from_session(&self.session_ctx);
-                let options = crate::query::JsonQueryOptions {
-                    default_table: settings.default_table,
-                    enable_pushdown_projection: settings.enable_pushdown_projection,
-                };
-                crate::query::compile_json_query(body, self.session_ctx.as_ref(), &options).await
+        scope_url_schemes(allow_url_schemes, async {
+            match inner {
+                crate::query::InnerQuery::Sql(sql) => self.lower_sql(&sql).await,
+                crate::query::InnerQuery::Json(body) => {
+                    let settings = crate::settings::SqlSettings::from_session(&self.session_ctx);
+                    let options = crate::query::JsonQueryOptions {
+                        default_table: settings.default_table,
+                        enable_pushdown_projection: settings.enable_pushdown_projection,
+                    };
+                    crate::query::compile_json_query(body, self.session_ctx.as_ref(), &options)
+                        .await
+                }
             }
-        }
+        })
+        .await
     }
 
     /// Lower a SQL statement (SELECT, DDL/DML, or a beacon custom statement) to a

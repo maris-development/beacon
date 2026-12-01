@@ -58,6 +58,16 @@ pub trait PlanValidator: Send + Sync {
 
     /// Whether the caller can read the file at `path`, relative to the datasets root.
     fn can_read_path(&self, path: &str) -> bool;
+
+    /// Whether the caller can give a `read_*` function a path with a URL scheme, such as `s3://`.
+    ///
+    /// The engine reads it before it plans a query. With a datasets store, a path with no scheme,
+    /// or with `datasets://`, is always permitted. With no datasets store, a path with no scheme
+    /// is a local path and is permitted, but `datasets://` is a scheme like others and is refused.
+    /// The default refuses schemes.
+    fn allows_url_schemes(&self) -> bool {
+        false
+    }
 }
 
 /// The validator that permits everything, with no limits.
@@ -98,6 +108,10 @@ impl PlanValidator for AllowAll {
     fn can_read_path(&self, _path: &str) -> bool {
         true
     }
+
+    fn allows_url_schemes(&self) -> bool {
+        true
+    }
 }
 
 /// [`AllowAll`] as the shared trait object that the query methods take.
@@ -105,6 +119,44 @@ impl PlanValidator for AllowAll {
 /// `Arc` is a reference-counted pointer. `AllowAll` has no data, so this call does not allocate.
 pub fn allow_all() -> Arc<dyn PlanValidator> {
     Arc::new(AllowAll)
+}
+
+/// A validator that gives the decisions of `inner`, except [`PlanValidator::allows_url_schemes`].
+///
+/// A caller that plans a query as one identity and reads by URL scheme as another uses it, for
+/// example a listing that runs as the system for the request of a user.
+pub struct WithUrlSchemes {
+    /// The validator that makes all other decisions.
+    pub inner: Arc<dyn PlanValidator>,
+    /// The value of [`PlanValidator::allows_url_schemes`].
+    pub allowed: bool,
+}
+
+#[async_trait::async_trait]
+impl PlanValidator for WithUrlSchemes {
+    fn caller(&self) -> &str {
+        self.inner.caller()
+    }
+
+    fn limits(&self) -> QueryLimits {
+        self.inner.limits()
+    }
+
+    async fn validate(&self, facts: &PlanFacts<'_>) -> anyhow::Result<()> {
+        self.inner.validate(facts).await
+    }
+
+    fn check_table(&self, table: &TableFacts) -> anyhow::Result<()> {
+        self.inner.check_table(table)
+    }
+
+    fn can_read_path(&self, path: &str) -> bool {
+        self.inner.can_read_path(path)
+    }
+
+    fn allows_url_schemes(&self) -> bool {
+        self.allowed
+    }
 }
 
 /// A test validator that permits only a statement that a caller without privileges can run.
@@ -133,6 +185,10 @@ impl PlanValidator for Unprivileged {
     fn can_read_path(&self, _path: &str) -> bool {
         true
     }
+
+    fn allows_url_schemes(&self) -> bool {
+        false
+    }
 }
 
 /// [`Unprivileged`] as the shared trait object that the query methods take.
@@ -143,7 +199,7 @@ pub(crate) fn unprivileged() -> Arc<dyn PlanValidator> {
 
 #[cfg(test)]
 mod tests {
-    use datafusion::{prelude::SessionContext, sql::TableReference};
+    use datafusion::{common::TableReference, prelude::SessionContext};
 
     use super::*;
 
@@ -171,5 +227,32 @@ mod tests {
         assert!(AllowAll.can_read_path("any/path.nc"));
         assert_eq!(AllowAll.limits(), QueryLimits::default());
         assert_eq!(AllowAll.caller(), ALLOW_ALL_CALLER);
+    }
+
+    #[tokio::test]
+    async fn with_url_schemes_changes_only_the_scheme_decision() {
+        let ctx = SessionContext::new();
+        let plan = ctx
+            .state()
+            .create_logical_plan("CREATE TABLE t (a INT)")
+            .await
+            .unwrap();
+        let facts = PlanFacts::new(&plan, &ctx);
+        let validator = WithUrlSchemes {
+            inner: allow_all(),
+            allowed: false,
+        };
+
+        assert!(!validator.allows_url_schemes());
+        assert!(validator.validate(&facts).await.is_ok());
+        assert!(validator.can_read_path("any/path.nc"));
+        assert_eq!(validator.caller(), ALLOW_ALL_CALLER);
+
+        let refused = WithUrlSchemes {
+            inner: unprivileged(),
+            allowed: true,
+        };
+        assert!(refused.allows_url_schemes());
+        assert!(refused.validate(&facts).await.is_err());
     }
 }

@@ -5,9 +5,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use beacon_datafusion_ext::{
     format_options::{format_option, parse_bool_option},
     table_ext::TableDefinition,
-    type_widening::{
-        ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict, strategy_by_name,
-    },
+};
+use beacon_type_widening::{
+    ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict, strategy_by_name,
 };
 use datafusion::{
     arrow::datatypes::SchemaRef,
@@ -28,6 +28,10 @@ pub struct ExternalTableDefinition {
     pub name: String,
     /// The data location, relative to the object store base URL. It can hold a glob.
     pub location: String,
+    /// The locations after the first, when `LOCATION` names more than one path.
+    /// Older Beacon versions read only `location`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_locations: Vec<String>,
     /// The file format identifier, for example `parquet`, `csv` or `netcdf`.
     pub file_type: String,
     /// The table file schema: declared, or the last inference. *An empty schema indicates no inference yet (backwards compat 2.0.x).*
@@ -130,6 +134,11 @@ pub enum RefreshPolicy {
 }
 
 impl ExternalTableDefinition {
+    /// All data locations: `location`, then `extra_locations`.
+    pub fn locations(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.location.as_str()).chain(self.extra_locations.iter().map(String::as_str))
+    }
+
     /// The format options without the Beacon markers.
     ///
     /// A marker such as the crawler owner tag (`__crawler__`) is not a DataFusion
@@ -282,6 +291,7 @@ mod tests {
         ExternalTableDefinition {
             name: "obs".to_string(),
             location: "obs/**/*.parquet".to_string(),
+            extra_locations: Vec::new(),
             file_type: "parquet".to_string(),
             schema: Arc::new(Schema::empty()),
             definition: None,
@@ -344,6 +354,22 @@ mod tests {
         assert_eq!(
             format!("{:?}", definition.type_widening),
             "DefaultArrowTypeWidening { on_conflict: Fail }"
+        );
+        assert_eq!(definition.locations().collect::<Vec<_>>(), ["argo/*.nc"]);
+    }
+
+    #[test]
+    fn stores_the_extra_locations_only_when_there_are_some() {
+        let one = serde_json::to_value(definition()).unwrap();
+        assert!(one.get("extra_locations").is_none(), "{one}");
+
+        let mut original = definition();
+        original.extra_locations = vec!["more/".to_string()];
+        let json = serde_json::to_value(&original).unwrap();
+        let restored: ExternalTableDefinition = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            restored.locations().collect::<Vec<_>>(),
+            ["obs/**/*.parquet", "more/"]
         );
     }
 

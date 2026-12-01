@@ -13,6 +13,8 @@ use ::axum::{
 };
 use crate::server::Server;
 use beacon_auth::Credential;
+use beacon_core::plan_validator::PlanValidator;
+use beacon_datafusion_ext::read_access::scope_url_schemes;
 
 use crate::auth::{parse_basic_auth_credentials, parse_bearer_token};
 
@@ -71,7 +73,19 @@ pub(super) async fn resolve_identity(
         .extensions_mut()
         .insert(server.validator(identity.clone()));
     request.extensions_mut().insert(identity);
-    Ok(next.run(request).await)
+    Ok(scope_url_schemes_of_caller(request, next).await)
+}
+
+/// Runs the request with the URL scheme permission of the validator in its extensions.
+///
+/// A request with no validator runs with schemes refused, so the server fails closed. The
+/// identity middlewares call it again after they store the validator of the caller.
+pub(super) async fn scope_url_schemes_of_caller(request: Request, next: Next) -> Response {
+    let allowed = request
+        .extensions()
+        .get::<Arc<dyn PlanValidator>>()
+        .is_some_and(|validator| validator.allows_url_schemes());
+    scope_url_schemes(allowed, next.run(request)).await
 }
 
 /// Stores the validator of the caller for a read-only transport, such as MCP.
@@ -88,7 +102,7 @@ pub(super) async fn resolve_read_only_caller(
     identity.is_super_user = false;
 
     request.extensions_mut().insert(server.validator(identity));
-    Ok(next.run(request).await)
+    Ok(scope_url_schemes_of_caller(request, next).await)
 }
 
 /// Axum middleware that rejects requests without valid super-user credentials (admin routes).
@@ -150,6 +164,55 @@ mod tests {
             Credential::Bearer(token) => assert_eq!(token, "a.b.c"),
             other => panic!("expected bearer credential, got {other:?}"),
         }
+    }
+
+    /// What `url_schemes_allowed` gives inside a handler, for a request with `validator`.
+    async fn handler_sees(validator: Option<Arc<dyn PlanValidator>>) -> bool {
+        use ::axum::{body::Body, routing::get, Router};
+        use beacon_datafusion_ext::read_access::url_schemes_allowed;
+        use tower::ServiceExt;
+
+        let router = Router::new()
+            .route("/", get(|| async { url_schemes_allowed().to_string() }))
+            .layer(::axum::middleware::from_fn(scope_url_schemes_of_caller))
+            .layer(::axum::middleware::from_fn(
+                move |mut request: Request, next: Next| {
+                    let validator = validator.clone();
+                    async move {
+                        if let Some(validator) = validator {
+                            request.extensions_mut().insert(validator);
+                        }
+                        next.run(request).await
+                    }
+                },
+            ));
+        let request = ::axum::http::Request::get("/").body(Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let body = ::axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        body.as_ref() == b"true"
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_validator_refuses_url_schemes() {
+        assert!(!handler_sees(None).await);
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_request_refuses_url_schemes_and_a_super_user_permits_them() {
+        use beacon_auth::{AuthContext, AuthIdentity, BasicAuthProvider};
+
+        let auth = Arc::new(AuthContext::new(Arc::new(BasicAuthProvider::new())));
+        let validator = |identity: AuthIdentity| -> Arc<dyn PlanValidator> {
+            Arc::new(crate::auth::RoleValidator::new(
+                auth.clone(),
+                identity,
+                false,
+            ))
+        };
+        assert!(!handler_sees(Some(validator(AuthIdentity::empty()))).await);
+        assert!(handler_sees(Some(validator(AuthIdentity::system()))).await);
     }
 
     #[test]

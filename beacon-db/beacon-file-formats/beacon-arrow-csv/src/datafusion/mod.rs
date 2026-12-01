@@ -20,7 +20,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, SchemaOptions};
-use beacon_datafusion_ext::type_widening::{label_by_object, session_widening};
+use beacon_type_widening::{label_by_object, session_widening};
 
 pub const DEFAULT_CSV_EXTENSION: &str = "csv";
 pub const DEFAULT_TSV_EXTENSION: &str = "tsv";
@@ -226,7 +226,7 @@ impl FileFormat for CsvFormat {
 
         let table_schema = TableSchema::new(
             Arc::clone(conf.file_schema()),
-            conf.table_partition_cols().clone(),
+            conf.table_partition_cols().to_vec(),
         );
         // The listing table built the source, so it already carries any
         // projection the optimizer pushed down. Keep it and restate the options.

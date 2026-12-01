@@ -145,6 +145,10 @@ pub fn setup_router(
     }
 
     let router = router
+        // A request refuses URL schemes until an identity middleware stores its validator.
+        .layer(::axum::middleware::from_fn(
+            crate::axum::auth::scope_url_schemes_of_caller,
+        ))
         // An error message names the path it failed on; keep the server's layout private.
         .layer(::axum::middleware::from_fn_with_state(
             Arc::new(crate::axum::redact::PathRedactor::from_config(&config)),

@@ -17,13 +17,16 @@ use object_store::ObjectStore;
 
 use crate::nd::{NdCountOpener, NdPartitionOpener};
 use crate::opener::{ContextOpener, PluginFileOpener, filters_for};
-use beacon_datafusion_ext::scan_adapt::AdaptingOpener;
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
+use beacon_type_widening::ArrowTypeWideningStrategy;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::physical_plan::apply_expression_roots;
 
 /// Reads the files of a plugin format: one plugin `open` call per file.
 ///
-/// The batches of the plugin go through [`AdaptingOpener`] (cast, null fill, column
-/// order) and `ProjectionOpener` (projection, partition values).
+/// The batches of the plugin go through [`ExprAdapterOpener`] (cast, null fill,
+/// column order) with the expression adapter of the scan config, and then
+/// `ProjectionOpener` (projection, partition values).
 ///
 /// For an nd format, the table schema is `beacon.nd`-encoded. The plugin gets the
 /// element types, [`NdCountOpener`] reads the grid size for a scan of no file column,
@@ -86,6 +89,13 @@ impl std::fmt::Debug for PluginFileSource {
 }
 
 impl FileSource for PluginFileSource {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        apply_expression_roots(self.predicate.iter().chain(self.projection.source.iter().map(|p| &p.expr)), f)
+    }
+
     fn create_file_opener(
         &self,
         object_store: Arc<dyn ObjectStore>,
@@ -122,7 +132,8 @@ impl FileSource for PluginFileSource {
                 schema: read_schema,
             })
         } else {
-            AdaptingOpener::wrap(plugin, read_schema, Arc::clone(&self.strategy))
+            let factory = scan_adapter_factory(base_config, self.strategy.as_ref());
+            ExprAdapterOpener::wrap(plugin, read_schema, factory)
         };
         let mut opener = ProjectionOpener::try_new(self.projection.clone(), adapted, file_schema)?;
         if nd {

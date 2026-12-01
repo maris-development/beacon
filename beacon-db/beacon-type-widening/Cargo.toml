@@ -1,0 +1,20 @@
+[package]
+name = "beacon-type-widening"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+description = "Merges the schemas of a collection and adapts each file to the merged schema"
+
+[dependencies]
+arrow = { workspace = true }
+arrow-schema = { workspace = true }
+datafusion = { workspace = true }
+futures = { workspace = true }
+object_store = { workspace = true }
+serde = { workspace = true }
+typetag = { workspace = true }
+
+beacon-nd-encoding = { path = "../beacon-nd-encoding" }
+
+[dev-dependencies]
+tokio = { workspace = true }

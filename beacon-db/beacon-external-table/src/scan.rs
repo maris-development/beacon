@@ -6,7 +6,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use beacon_datafusion_ext::type_widening::ArrowTypeWideningStrategy;
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use datafusion::{
     arrow::datatypes::{Field, FieldRef, Schema, SchemaRef},
     catalog::{Session, TableProvider},
@@ -40,8 +40,7 @@ pub(crate) type ScanStatistics<'a> = (&'a dyn ExternalTableStatisticsProvider, &
 /// Plans a scan of `table` and prunes its files with the provider of `statistics`.
 ///
 /// The scan config gets the adapter of `type_widening`, the strategy of the
-/// table. Only a format that reads the `PhysicalExprAdapterFactory` of its
-/// config uses it, which is Parquet.
+/// table. Every format reads the `PhysicalExprAdapterFactory` of its config.
 ///
 /// `errors` decides what a file that the scan cannot read does: it fails the
 /// scan with the table, the file type and the file, or it ends and the scan
@@ -101,7 +100,7 @@ pub(crate) async fn scan_with_statistics(
         return empty();
     }
 
-    let groups = FileGroup::new(files).split_files(options.target_partitions);
+    let groups = FileGroup::new(files).split_files(session.config().target_partitions());
     let output_ordering = table.try_create_output_ordering(session.execution_props(), &groups)?;
     let config = FileScanConfigBuilder::new(store_url, file_source(options, &table_schema))
         .with_file_groups(groups)
@@ -160,7 +159,13 @@ async fn list_files(
         .await
     }))
     .await?;
-    Ok(listings.into_iter().flatten().collect())
+    // Locations can overlap, for example a folder and a file in it. Read each file once.
+    let mut seen = HashSet::new();
+    Ok(listings
+        .into_iter()
+        .flatten()
+        .filter(|file| seen.insert(file.object_meta.location.clone()))
+        .collect())
 }
 
 /// The file source of the format, over the file schema and the partition columns.
@@ -312,7 +317,7 @@ pub(crate) mod tests {
     };
     use futures::future::BoxFuture;
 
-    use beacon_datafusion_ext::type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::DefaultArrowTypeWidening;
 
     use super::*;
     use crate::{
