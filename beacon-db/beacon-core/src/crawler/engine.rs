@@ -152,6 +152,7 @@ impl CrawlEngine {
                     Box::new(ExternalTableDefinition {
                         name: name.clone(),
                         location: cand.location(),
+                        extra_locations: Vec::new(),
                         file_type: cand.format.clone(),
                         // Empty schema -> infer now and keep re-inferring on refresh.
                         schema: Arc::new(Schema::empty()),

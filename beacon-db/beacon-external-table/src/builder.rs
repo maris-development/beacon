@@ -3,7 +3,6 @@
 use std::{collections::HashMap, collections::HashSet, sync::Arc};
 
 use beacon_datafusion_ext::{
-    create_external::single_location,
     format_ext::try_file_format_factory_ext, listing_factory::ListingFactory,
 };
 use datafusion::{
@@ -80,9 +79,13 @@ impl ExternalTableBuilder {
     ///
     /// Returns an error when the type widening options name no strategy or no conflict rule.
     pub fn from_create(cmd: &CreateExternalTable) -> Result<Self> {
+        let Some((location, extra_locations)) = cmd.locations.split_first() else {
+            return plan_err!("CREATE EXTERNAL TABLE {} has no LOCATION", cmd.name);
+        };
         let definition = ExternalTableDefinition {
             name: cmd.name.to_string(),
-            location: single_location(cmd)?.to_string(),
+            location: location.clone(),
+            extra_locations: extra_locations.to_vec(),
             file_type: cmd.file_type.clone(),
             schema: Arc::clone(cmd.schema.inner()),
             // A statement with no columns asks Beacon to infer them.
@@ -215,9 +218,26 @@ impl ExternalTableBuilder {
             .ok_or_else(|| {
                 config_datafusion_err!("the listing factory is not registered on the session")
             })?;
-        let url = listing_factory
-            .parse_listing_table_url(session, &definition.location)?
-            .with_table_ref(TableReference::from(definition.name.as_str()));
+        let urls = definition
+            .locations()
+            .map(|location| {
+                Ok(listing_factory
+                    .parse_listing_table_url(session, location)?
+                    .with_table_ref(TableReference::from(definition.name.as_str())))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // A listing table reads all its paths through one object store.
+        if let Some(other) = urls
+            .iter()
+            .find(|url| url.object_store() != urls[0].object_store())
+        {
+            return plan_err!(
+                "the locations of table {} must use one object store, but '{}' and '{}' differ",
+                definition.name,
+                urls[0],
+                other
+            );
+        }
 
         let format = self.file_format(state, &file_type, declared)?;
 
@@ -227,17 +247,21 @@ impl ExternalTableBuilder {
             .with_table_partition_cols(partition_cols)
             .with_file_sort_order(self.order_exprs.clone());
 
-        options.validate_partitions(session, &url).await?;
+        for url in &urls {
+            options.validate_partitions(session, url).await?;
+        }
 
         // An inferred table lists with the same glob on each refresh.
-        let url = if declared {
-            url
+        let urls = if declared {
+            urls
         } else {
-            with_default_glob(url, &options, &file_type)?
+            urls.into_iter()
+                .map(|url| with_default_glob(url, &options, &file_type))
+                .collect::<Result<Vec<_>>>()?
         };
 
         Ok(ExternalTableSpec {
-            url,
+            urls,
             options,
             constraints: self.constraints.clone(),
             column_defaults: self.column_defaults.clone(),
@@ -324,6 +348,7 @@ mod tests {
         ExternalTableDefinition {
             name: "obs".to_string(),
             location: format!("{}/", dir.display()),
+            extra_locations: Vec::new(),
             file_type: "csv".to_string(),
             schema: Arc::new(Schema::new(vec![Field::new(
                 "temp",

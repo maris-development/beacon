@@ -50,6 +50,62 @@ async fn csv_external_table_over_a_single_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn csv_external_table_over_several_locations() {
+    let rt = runtime("ext-csv-locations").await;
+    write_file(&rt.datasets_dir().join("north/a.csv"), "v,name
+1,a
+2,b
+");
+    write_file(&rt.datasets_dir().join("south/b.csv"), "v,name
+3,c
+");
+    write_file(&rt.datasets_dir().join("west/c.csv"), "v,name
+4,d
+");
+
+    rt.sql("CREATE EXTERNAL TABLE obs STORED AS CSV LOCATION ('north/', 'south/b.csv')")
+        .await;
+
+    assert_eq!(
+        scalar_i64(&rt.sql("SELECT count(*) FROM obs").await),
+        3,
+        "the table should read the folder and the file, and not the other folder"
+    );
+    assert_eq!(
+        scalar_i64(&rt.sql("SELECT v FROM obs WHERE name = 'c'").await),
+        3
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_locations_read_each_file_once() {
+    let rt = runtime("ext-csv-overlap").await;
+    write_file(&rt.datasets_dir().join("obs/a.csv"), "v,name
+1,a
+2,b
+");
+
+    rt.sql("CREATE EXTERNAL TABLE obs STORED AS CSV LOCATION ('obs/', 'obs/a.csv')")
+        .await;
+
+    assert_eq!(scalar_i64(&rt.sql("SELECT count(*) FROM obs").await), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delta_table_refuses_several_locations() {
+    let rt = runtime("ext-delta-locations").await;
+
+    let error = rt
+        .try_sql("CREATE EXTERNAL TABLE lake STORED AS DELTA LOCATION ('a/', 'b/')")
+        .await
+        .expect_err("a Delta table has one location");
+    assert!(
+        format!("{error:#}").contains("accepts one LOCATION"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn parquet_external_table_reads_the_fixture() {
     let rt = runtime("ext-parquet").await;
     std::fs::create_dir_all(rt.datasets_dir().join("pq")).unwrap();

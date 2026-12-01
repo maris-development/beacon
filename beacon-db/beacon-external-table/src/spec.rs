@@ -28,8 +28,9 @@ pub(crate) type PartitionCols = Vec<(String, DataType)>;
 /// A refresh builds a new listing table from this spec and that definition.
 #[derive(Clone, Debug)]
 pub struct ExternalTableSpec {
-    /// The table location. It carries the table name, which scopes the runtime list cache.
-    pub url: ListingTableUrl,
+    /// The table locations, at least one, all on one object store. Each carries the table
+    /// name, which scopes the runtime list cache.
+    pub urls: Vec<ListingTableUrl>,
     /// The format, the partition columns and the sort order.
     pub options: ListingOptions,
     pub constraints: Constraints,
@@ -38,6 +39,11 @@ pub struct ExternalTableSpec {
 }
 
 impl ExternalTableSpec {
+    /// The first location. It names the object store of all locations.
+    pub fn first_url(&self) -> &ListingTableUrl {
+        &self.urls[0]
+    }
+
     /// Builds a listing table for `definition` and returns it with the schema to store.
     ///
     /// With `infer`, the file schema comes from the current files. Without it,
@@ -77,7 +83,7 @@ impl ExternalTableSpec {
 
     /// Builds a listing table with `file_schema` over the files of the location.
     fn listing_table(&self, session: &dyn Session, file_schema: SchemaRef) -> Result<ListingTable> {
-        let config = ListingTableConfig::new(self.url.clone())
+        let config = ListingTableConfig::new_with_multi_paths(self.urls.clone())
             .with_listing_options(self.options.clone())
             .with_schema(file_schema);
 
@@ -117,7 +123,7 @@ impl ExternalTableSpec {
     ) -> Result<SchemaRef> {
         let objects = self.list_objects(session).await?;
         if objects.is_empty() {
-            tracing::warn!(url = %self.url, "no files to infer the external table schema from; using an empty schema");
+            tracing::warn!(urls = ?self.urls, "no files to infer the external table schema from; using an empty schema");
             return Ok(Arc::new(Schema::empty()));
         }
         let units = self.schema_units(session, &objects);
@@ -152,18 +158,23 @@ impl ExternalTableSpec {
             .map_err(|error| arrow_datafusion_err!(error))
     }
 
-    /// The non-empty objects at the location, in path order.
+    /// The non-empty objects at the locations, in path order.
     async fn list_objects(&self, session: &dyn Session) -> Result<Vec<ObjectMeta>> {
-        let store = session.runtime_env().object_store(&self.url)?;
-        let mut objects: Vec<ObjectMeta> = self
-            .url
-            .list_all_files(session, store.as_ref(), &self.options.file_extension)
-            .await?
-            // An empty file holds no schema, and a format can fail on it.
-            .try_filter(|object| futures::future::ready(object.size > 0))
-            .try_collect()
-            .await?;
+        let store = session.runtime_env().object_store(self.first_url())?;
+        let mut objects: Vec<ObjectMeta> = Vec::new();
+        for url in &self.urls {
+            let listed: Vec<ObjectMeta> = url
+                .list_all_files(session, store.as_ref(), &self.options.file_extension)
+                .await?
+                // An empty file holds no schema, and a format can fail on it.
+                .try_filter(|object| futures::future::ready(object.size > 0))
+                .try_collect()
+                .await?;
+            objects.extend(listed);
+        }
         objects.sort_by(|a, b| a.location.cmp(&b.location));
+        // Locations can overlap, for example a folder and a file in it.
+        objects.dedup_by(|a, b| a.location == b.location);
         Ok(objects)
     }
 
@@ -183,7 +194,7 @@ impl ExternalTableSpec {
         session: &dyn Session,
         sources: Vec<ObjectMeta>,
     ) -> Result<Vec<Result<LabeledSchema>>> {
-        let store = session.runtime_env().object_store(&self.url)?;
+        let store = session.runtime_env().object_store(self.first_url())?;
         Ok(futures::stream::iter(sources)
             .map(|object| {
                 let store = Arc::clone(&store);
@@ -204,7 +215,7 @@ impl ExternalTableSpec {
         state: Arc<SessionState>,
         sources: Vec<ObjectMeta>,
     ) -> Result<Vec<Result<LabeledSchema>>> {
-        let store = state.runtime_env().object_store(&self.url)?;
+        let store = state.runtime_env().object_store(self.first_url())?;
         let width = inference_width(state.as_ref());
         Ok(futures::stream::iter(sources)
             .map(|object| {
@@ -416,7 +427,7 @@ mod tests {
         let format =
             datafusion::datasource::file_format::csv::CsvFormat::default().with_has_header(true);
         ExternalTableSpec {
-            url: ListingTableUrl::parse(format!("{}/", dir.display())).unwrap(),
+            urls: vec![ListingTableUrl::parse(format!("{}/", dir.display())).unwrap()],
             options: ListingOptions::new(Arc::new(format)).with_file_extension(".csv"),
             constraints: Constraints::default(),
             column_defaults: HashMap::new(),

@@ -159,7 +159,13 @@ async fn list_files(
         .await
     }))
     .await?;
-    Ok(listings.into_iter().flatten().collect())
+    // Locations can overlap, for example a folder and a file in it. Read each file once.
+    let mut seen = HashSet::new();
+    Ok(listings
+        .into_iter()
+        .flatten()
+        .filter(|file| seen.insert(file.object_meta.location.clone()))
+        .collect())
 }
 
 /// The file source of the format, over the file schema and the partition columns.

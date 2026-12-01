@@ -391,6 +391,7 @@ fn external_definition() -> ExternalTableDefinition {
     ExternalTableDefinition {
         name: "obs".to_string(),
         location: "memory:///data/".to_string(),
+        extra_locations: Vec::new(),
         file_type: "parquet".to_string(),
         schema: file_schema("TEMP", "DEPTH"),
         schema_source: SchemaSource::Declared,

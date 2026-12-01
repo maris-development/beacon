@@ -57,7 +57,7 @@ impl fmt::Debug for ExternalTable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExternalTable")
             .field("definition", &self.state.read().definition)
-            .field("url", &self.spec.url)
+            .field("urls", &self.spec.urls)
             .finish_non_exhaustive()
     }
 }
@@ -127,7 +127,7 @@ impl ExternalTable {
     pub async fn refresh(&self, session: &dyn Session) -> anyhow::Result<()> {
         // Drop the cached file list of this table, so that the build lists the current files.
         if let Some(cache) = session.runtime_env().cache_manager.get_list_files_cache() {
-            if let Some(table_ref) = self.spec.url.get_table_ref() {
+            if let Some(table_ref) = self.spec.first_url().get_table_ref() {
                 cache.drop_table_entries(table_ref)?;
             }
         }
@@ -171,7 +171,7 @@ impl ExternalTable {
             .collect();
         Ok(StatisticsRegistration {
             table: definition.name.clone(),
-            store_url: self.spec.url.object_store(),
+            store_url: self.spec.first_url().object_store(),
             urls: current.table.table_paths().clone(),
             file_type: definition.file_type.to_lowercase(),
             format_options: definition.format_options(),
