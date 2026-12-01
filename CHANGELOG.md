@@ -48,14 +48,14 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   file. Beacon writes a warning for each file that it skips. `type_widening` and
   `type_widening_on_conflict` set the schema merge rule of one table. `parallel_schema_inference`
   infers the file schemas on parallel tasks. A scan error names the table, the file type and the
-  file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc3/sql/create-external-table.md).
+  file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc4/sql/create-external-table.md).
 - **Tables over other buckets.** A `LOCATION` with a scheme, such as `s3://other-bucket/obs/`,
   `gs://`, `az://` or `https://`, reads that store, for each table type except Delta and Iceberg,
   and for plugins. An Icechunk table takes its credentials from the environment, not from a storage
   secret. Icechunk refuses `https://` when Beacon has a datasets store. A path with no scheme and
   an absolute path name the datasets store. On a server,
   `file://` names the local datasets directory, also when the datasets store is S3. See
-  [Object Storage](docs/docs/2.1.0-rc3/data-sources/object-storage.md).
+  [Object Storage](docs/docs/2.1.0-rc4/data-sources/object-storage.md).
 - **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
   one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
   `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret applies to the stores that
@@ -63,7 +63,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   new secret with the same name. A restart applies the change to all stores. Beacon forgets a plain secret when
   the server stops. A table over another bucket therefore needs `CREATE PERSISTENT SECRET` or the
   environment. Only a super-user can run `CREATE SECRET`. See
-  [Secrets](docs/docs/2.1.0-rc3/sql/secrets.md).
+  [Secrets](docs/docs/2.1.0-rc4/sql/secrets.md).
 
 ### Changed
 
@@ -161,7 +161,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `table_statistics('<table>')` shows the statistics to the super-user. `DROP TABLE` deletes them.
   `BEACON_FILE_STATS_MAX_REFRESHES`, 2 by default, limits the tables that refresh at the same time.
   The `enable_statistics` option of a NetCDF, HDF5 or Zarr table now has effect. See
-  [File statistics](docs/docs/2.1.0-rc3/internals/file-statistics.md).
+  [File statistics](docs/docs/2.1.0-rc4/internals/file-statistics.md).
 - **Plugin functions get literal arguments as scalars.** A native plugin function gets each literal
   argument as `ColumnarValue::Scalar`, not as an array with one copy per row. So a function can
   require a constant argument, or prepare a constant one time per batch. The plugin SDK ABI is now
