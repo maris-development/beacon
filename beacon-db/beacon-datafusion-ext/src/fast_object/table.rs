@@ -63,10 +63,7 @@ impl FastObjectTable {
         let options = ListingOptions::new(format)
             // The format finds its own files. A suffix here must also match the
             // marker of a directory format.
-            .with_file_extension("")
-            .with_target_partitions(state.config_options().execution.target_partitions)
-            // Per-file statistics at plan time cost minutes over a large collection.
-            .with_collect_stat(false);
+            .with_file_extension("");
 
         // One schema per URL, each named after its URL.
         let schemas = super::schema::infer_url_schemas(state, &options, &urls).await?;
@@ -183,6 +180,18 @@ impl TableProvider for FastObjectTable {
         // `WITH ORDER` table promises. The split of groups by statistics, which
         // keeps that order. The expression adapter. The predicate that a format
         // pushes into its own reader.
+        // Per-file statistics at plan time cost minutes over a large collection.
+        if state.config().collect_statistics()
+            && let Some(session) = state.as_any().downcast_ref::<SessionState>()
+        {
+            let mut session = session.clone();
+            session
+                .config_mut()
+                .options_mut()
+                .execution
+                .collect_statistics = false;
+            return self.inner.scan(&session, projection, filters, limit).await;
+        }
         self.inner.scan(state, projection, filters, limit).await
     }
 

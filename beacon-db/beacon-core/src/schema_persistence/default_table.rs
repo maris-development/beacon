@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use datafusion::{
+    common::TableReference,
     catalog::{Session, TableProvider},
     datasource::{empty::EmptyTable, TableType},
     error::Result as DataFusionResult,
     logical_expr::Expr,
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
-    sql::TableReference,
 };
 
 /// An empty, column-less table that holds the configured default-table name

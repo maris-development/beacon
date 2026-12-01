@@ -422,7 +422,7 @@ impl FileFormat for Hdf5Format {
             .config_options()
             .execution
             .meta_fetch_concurrency
-            .max(1);
+            .get();
         // An index, not a borrowed `ObjectMeta`: `async_trait` rejects a closure
         // argument that holds a reference.
         let schemas: Vec<SchemaRef> = futures::stream::iter(0..objects.len())

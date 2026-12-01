@@ -1152,8 +1152,7 @@ async fn the_scan_reads_from_an_object_store() {
 
     let url = ListingTableUrl::parse("memory:///bucket/data.nc").unwrap();
     let options = ListingOptions::new(Arc::new(format()))
-        .with_file_extension("")
-        .with_collect_stat(false);
+        .with_file_extension("");
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
         .infer_schema(&ctx.state())

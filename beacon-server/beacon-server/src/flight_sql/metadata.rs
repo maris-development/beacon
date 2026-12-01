@@ -94,7 +94,7 @@ impl FlightSqlMetadata {
         for (catalog_name, schema_name, table_name) in tables {
             // The three parts go to the catalog as-is, so no quoting is needed —
             // the reference is never re-parsed as SQL.
-            let table_ref = datafusion::sql::TableReference::full(
+            let table_ref = datafusion::common::TableReference::full(
                 catalog_name.clone(),
                 schema_name.clone(),
                 table_name.clone(),

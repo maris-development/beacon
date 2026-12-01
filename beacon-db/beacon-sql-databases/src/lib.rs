@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use datafusion::catalog::TableProvider;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use datafusion_federation::sql::SQLTableSource;
 use datafusion_federation::FederatedTableProviderAdaptor;
 use secrecy::SecretString;

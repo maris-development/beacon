@@ -11,7 +11,7 @@ mod common;
 
 use beacon_core::plan_validator::AllowAll;
 use common::{restartable_runtime, Unprivileged};
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 
 /// The provider's schema matches what a scan of the same table reports.
 #[tokio::test(flavor = "multi_thread")]

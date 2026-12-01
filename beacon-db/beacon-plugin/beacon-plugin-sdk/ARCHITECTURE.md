@@ -274,7 +274,7 @@ flowchart TB
 
 Each wrapper has two tasks:
 
-1. **Enter the plugin runtime.** `datafusion-ffi` 54.1 enters the runtime of a table only for record batch streams. The wrappers enter it for each poll of `create`, `scan` and `insert_into`.
+1. **Enter the plugin runtime.** `datafusion-ffi` 55.3 enters the runtime of a table only for record batch streams. The wrappers enter it for each poll of `create`, `scan` and `insert_into`.
 2. **Catch panics.** `datafusion-ffi` catches none. A panic becomes a query error.
 
 One `PluginContext` exists for each export call. Each Beacon instance in a process thus has its own plugin runtime and its own host. The SDK keeps no `static` for this.

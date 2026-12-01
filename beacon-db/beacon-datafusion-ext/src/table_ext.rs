@@ -344,7 +344,6 @@ impl TableDefinition for MaterializedViewDefinition {
 
         let options = ListingOptions::new(file_format)
             .with_file_extension("")
-            .with_session_config_options(session_state.config())
             .with_table_partition_cols(vec![]);
 
         options

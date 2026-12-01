@@ -329,7 +329,7 @@ impl FileFormat for AtlasFormat {
         let encoded = Arc::new(beacon_datafusion_ext::nd::encoded_schema(
             conf.file_schema(),
         ));
-        let table_schema = TableSchema::new(encoded, conf.table_partition_cols().clone());
+        let table_schema = TableSchema::new(encoded, conf.table_partition_cols().to_vec());
         // Preserve a projection already pushed into the incoming source.
         let projection = conf.file_source().projection().cloned();
 
@@ -402,6 +402,7 @@ mod scan_tests {
         // The collections sit in subdirectories, which a listing skips by default.
         let config = SessionConfig::new()
             .with_target_partitions(partitions)
+            .with_collect_statistics(false)
             .set_bool(
                 "datafusion.execution.listing_table_ignore_subdirectory",
                 false,
@@ -409,8 +410,7 @@ mod scan_tests {
         let ctx = SessionContext::new_with_config(config);
         let url = ListingTableUrl::parse(format!("{}/", dir.display())).unwrap();
         let options = ListingOptions::new(format)
-            .with_file_extension(ATLAS_MARKER)
-            .with_collect_stat(false);
+            .with_file_extension(ATLAS_MARKER);
         let mut config = ListingTableConfig::new(url)
             .with_listing_options(options)
             .infer_schema(&ctx.state())

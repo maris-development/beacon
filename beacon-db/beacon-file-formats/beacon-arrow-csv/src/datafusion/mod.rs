@@ -226,7 +226,7 @@ impl FileFormat for CsvFormat {
 
         let table_schema = TableSchema::new(
             Arc::clone(conf.file_schema()),
-            conf.table_partition_cols().clone(),
+            conf.table_partition_cols().to_vec(),
         );
         // The listing table built the source, so it already carries any
         // projection the optimizer pushed down. Keep it and restate the options.

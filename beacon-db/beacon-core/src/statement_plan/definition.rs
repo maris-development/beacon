@@ -70,10 +70,15 @@ pub(crate) fn render_create_external_table(statement: &CreateExternalTable) -> S
         sql.push_str(&format!(" OPTIONS ({})", options.join(", ")));
     }
 
-    sql.push_str(&format!(
-        " LOCATION {}",
-        quote_literal(&mask_url_password(&statement.location))
-    ));
+    let locations: Vec<String> = statement
+        .locations
+        .iter()
+        .map(|location| quote_literal(&mask_url_password(location)))
+        .collect();
+    match locations.as_slice() {
+        [location] => sql.push_str(&format!(" LOCATION {location}")),
+        locations => sql.push_str(&format!(" LOCATION ({})", locations.join(", "))),
+    }
     sql
 }
 

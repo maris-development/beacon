@@ -305,6 +305,7 @@ mod tests {
         let base = ExternalTableDefinition {
             name: "base_table".to_string(),
             location: "dataset/base_table/*.parquet".to_string(),
+            extra_locations: Vec::new(),
             file_type: "parquet".to_string(),
             schema: Arc::new(Schema::empty()),
             definition: None,

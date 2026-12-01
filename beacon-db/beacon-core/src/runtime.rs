@@ -103,13 +103,13 @@ impl Runtime {
     /// Returns an error when the catalog or the schema of `table` does not exist.
     pub fn table_exists(
         &self,
-        table: impl Into<datafusion::sql::TableReference>,
+        table: impl Into<datafusion::common::TableReference>,
     ) -> anyhow::Result<bool> {
         Ok(self.session_ctx.table_exist(table.into())?)
     }
 
     /// The facts of `table` that a [`PlanValidator`] checks, with each spelling of its name.
-    pub fn table_facts(&self, table: impl Into<datafusion::sql::TableReference>) -> TableFacts {
+    pub fn table_facts(&self, table: impl Into<datafusion::common::TableReference>) -> TableFacts {
         TableFacts::new(table.into(), &self.session_ctx)
     }
 
@@ -351,10 +351,10 @@ impl Runtime {
     /// when the table does not resolve.
     pub async fn table_arrow_schema(
         &self,
-        table: impl Into<datafusion::sql::TableReference>,
+        table: impl Into<datafusion::common::TableReference>,
         validator: &dyn PlanValidator,
     ) -> anyhow::Result<arrow::datatypes::SchemaRef> {
-        let table: datafusion::sql::TableReference = table.into();
+        let table: datafusion::common::TableReference = table.into();
         validator.check_table(&TableFacts::new(table.clone(), &self.session_ctx))?;
 
         let provider = self
@@ -422,7 +422,7 @@ impl Runtime {
             };
             let mask: arrow::array::BooleanArray = (0..batch.num_rows())
                 .map(|row| {
-                    let reference = datafusion::sql::TableReference::partial(
+                    let reference = datafusion::common::TableReference::partial(
                         schemas.value(row),
                         names.value(row),
                     );

@@ -240,8 +240,7 @@ async fn a_split_file_reads_its_header_for_every_part() {
     let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
     let format = Arc::new(CsvFormat::new(b',', 1000));
     let options = ListingOptions::new(format)
-        .with_file_extension(".csv")
-        .with_target_partitions(4);
+        .with_file_extension(".csv");
     let schema = options
         .infer_schema(&ctx.state(), &url)
         .await

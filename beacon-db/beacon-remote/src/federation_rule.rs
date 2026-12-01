@@ -242,7 +242,7 @@ mod tests {
     use datafusion::optimizer::optimize_projections::OptimizeProjections;
     use datafusion::physical_plan::PhysicalExpr;
     use datafusion::prelude::SessionContext;
-    use datafusion::sql::TableReference;
+    use datafusion::common::TableReference;
     use datafusion::sql::unparser::dialect::{DefaultDialect, Dialect};
     use datafusion_federation::sql::{
         RemoteTable, SQLExecutor, SQLFederationProvider, SQLTableSource,

@@ -298,8 +298,7 @@ async fn the_file_container_reads_the_merged_type() {
     let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
     let format = Arc::new(ArrowFormat::default());
     let options = ListingOptions::new(format)
-        .with_file_extension(".arrow")
-        .with_target_partitions(4);
+        .with_file_extension(".arrow");
     let schema = options
         .infer_schema(&ctx.state(), &url)
         .await

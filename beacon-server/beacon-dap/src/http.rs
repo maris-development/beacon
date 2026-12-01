@@ -10,7 +10,7 @@ use axum::{Extension, Router};
 use beacon_core::query::output::OutputFormat;
 use beacon_core::runtime::Runtime;
 use beacon_core::plan_validator::PlanValidator;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 
 use crate::compile;
 use crate::constraint;

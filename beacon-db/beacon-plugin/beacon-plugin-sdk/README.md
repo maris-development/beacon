@@ -230,7 +230,7 @@ impl TableProviderFactory for Sensors {
         _state: &dyn Session,
         cmd: &CreateExternalTable,
     ) -> Result<Arc<dyn TableProvider>> {
-        let _url = &cmd.location;
+        let _url = &cmd.locations[0];
         let _token = table_option(cmd, "token");
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Float64, true)]));
         Ok(Arc::new(MemTable::try_new(schema, vec![vec![]])?))
@@ -254,6 +254,7 @@ INSERT INTO readings VALUES (1.5);
 ```
 
 - `cmd` has the table name, `LOCATION`, `OPTIONS`, the column list and `PARTITIONED BY`.
+- `cmd.locations` has exactly one entry. Beacon refuses a plugin table with more than one `LOCATION`.
 - DataFusion prefixes an option key without a `.` with `format.`. `table_option` reads both forms.
 - `SELECT` calls `scan`. `INSERT INTO` calls `insert_into`. The DataFusion default of `insert_into` refuses the write.
 - `DELETE` and `UPDATE` are not available on plugin tables.
@@ -278,7 +279,7 @@ use beacon_plugin_sdk::object_store::store::path::Path;
 
 async fn open(state: &dyn Session, cmd: &CreateExternalTable) -> Result<Arc<dyn TableProvider>> {
     let host = Host::of(state)?;
-    let open = host.open(&cmd.location)?;
+    let open = host.open(&cmd.locations[0])?;
     let _bytes = open.store.get(&Path::from(open.path)).await?.bytes().await?;
     todo!("build the table from the bytes")
 }

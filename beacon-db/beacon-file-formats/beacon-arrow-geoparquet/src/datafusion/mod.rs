@@ -207,7 +207,7 @@ impl FileFormat for GeoParquetFormat {
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
         let table_schema = TableSchema::new(
             conf.file_schema().clone(),
-            conf.table_partition_cols().clone(),
+            conf.table_partition_cols().to_vec(),
         );
         // Preserve a projection that the scan pushed down into the incoming
         // source — rebuilding the source below would otherwise drop it.

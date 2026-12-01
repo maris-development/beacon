@@ -19,7 +19,7 @@ use anyhow::Context;
 use arrow::datatypes::{Field, Fields, Schema, SchemaRef};
 use beacon_datafusion_ext::consts::DEFAULT_DB_STORE_URL_OBJECT_URL;
 use datafusion::prelude::SessionContext;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 

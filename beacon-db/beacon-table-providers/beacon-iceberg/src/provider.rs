@@ -268,13 +268,11 @@ pub async fn open_iceberg_table(
     let provider = match snapshot_id {
         Some(snapshot_id) => {
             IcebergStaticTableProvider::try_new_from_table_snapshot(table, snapshot_id)
-                .await
                 .with_context(|| {
                     format!("failed to open snapshot {snapshot_id} of Iceberg table {location:?}")
                 })?
         }
         None => IcebergStaticTableProvider::try_new_from_table(table)
-            .await
             .with_context(|| {
                 format!("failed to build a provider for Iceberg table {location:?}")
             })?,

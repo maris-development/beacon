@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow::datatypes::{Schema, SchemaRef};
 use datafusion::catalog::TableProvider;
 use datafusion::prelude::SessionContext;
-use datafusion::sql::TableReference;
+use datafusion::common::TableReference;
 use datafusion_federation::FederatedTableProviderAdaptor;
 use datafusion_federation::sql::{
     LogicalOptimizer, RemoteTableRef, SQLFederationProvider, SQLTable, SQLTableSource,

@@ -5,8 +5,10 @@ use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use datafusion::{
+    catalog::Session,
     error::Result,
-    execution::context::{QueryPlanner, SessionState},
+    execution::context::QueryPlanner,
+    logical_expr::physical_planning_context::PhysicalPlanningContext,
     logical_expr::{dml::InsertOp, DdlStatement, LogicalPlan, UserDefinedLogicalNode, WriteOp},
     physical_plan::ExecutionPlan,
     physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner},
@@ -55,7 +57,7 @@ impl QueryPlanner for BeaconQueryPlanner {
     async fn create_physical_plan(
         &self,
         logical_plan: &LogicalPlan,
-        session_state: &SessionState,
+        session_state: &dyn Session,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let default = self.default_planner();
         let session = self.session.clone();
@@ -70,7 +72,7 @@ impl QueryPlanner for BeaconQueryPlanner {
             )),
 
             LogicalPlan::Ddl(DdlStatement::CreateExternalTable(cmd)) => Ok(Arc::new(
-                physical::CreateExternalTableExec::new(cmd.clone(), session),
+                physical::CreateExternalTableExec::new(cmd.as_ref().clone(), session),
             )),
 
             LogicalPlan::Ddl(DdlStatement::CreateView(view)) => {
@@ -151,7 +153,8 @@ impl ExtensionPlanner for BeaconExtensionPlanner {
         node: &dyn UserDefinedLogicalNode,
         _logical_inputs: &[&LogicalPlan],
         physical_inputs: &[Arc<dyn ExecutionPlan>],
-        _session_state: &SessionState,
+        _session_state: &dyn Session,
+        _planning_ctx: &PhysicalPlanningContext,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         let any = node.as_any();
         let session = self.session.clone();
