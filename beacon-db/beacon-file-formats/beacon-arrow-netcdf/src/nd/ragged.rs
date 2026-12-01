@@ -273,6 +273,11 @@ impl NdVariable for RaggedVariable {
         &self.info.attributes
     }
 
+    fn supplies_range(&self) -> bool {
+        // Like a gridded data variable, an observation variable costs a full read.
+        !matches!(self.kind, Kind::Observation(_))
+    }
+
     async fn read(&self, region: &Region) -> Result<NdArrowArray> {
         region.check(self.name(), self.dimensions())?;
         let (start, len) = (region.start()[0], region.shape()[0]);
