@@ -1,17 +1,35 @@
 ---
-description: A Beacon server reads its datasets from one store, a local directory or one S3-compatible bucket. A path with no scheme names that store. A super-user can name other buckets with a URL scheme.
+description: A Beacon server reads a datasets store, a local directory or one S3-compatible bucket. A super-user can also register tables over other buckets. Clients then query those tables by name.
 ---
 
 # Object Storage (S3)
 
-A Beacon server reads its datasets from **one datasets store**. That store is either:
+A Beacon server reads object storage in two ways:
 
-- a **local directory**, or
-- a **single S3-compatible bucket**.
+- **The datasets store.** This is a local directory or one S3-compatible bucket. You choose it at
+  startup. A path with no scheme always names it, and each client can read it by path.
+- **Tables over other buckets.** A super-user registers an external table with a URL scheme, such
+  as `LOCATION 's3://other-bucket/obs/'`. Clients then query the table by name. One server can
+  thus serve tables from many buckets.
 
-You choose which at startup. A path with no scheme always names the datasets store. A super-user can
-also name another bucket with a URL scheme, such as `s3://other-bucket/obs/`. See
-[Paths and schemes](#paths-and-schemes).
+| | Super-user | Other clients |
+| --- | --- | --- |
+| Read the datasets store by path | Yes | Yes. Path grants apply when enforcement is on. |
+| Read another bucket by URL, such as `read_parquet('s3://…')` | Yes | No |
+| Register a table over another bucket | Yes | No |
+| Query a table over another bucket | Yes | Yes. The table grant is sufficient. |
+
+A client thus never names a bucket and never holds its credentials. See
+[Paths and schemes](#paths-and-schemes) for the rules and
+[Read another bucket](#read-another-bucket) for the procedure.
+
+To serve data on S3, you do not need a datasets store on a bucket. A table over the bucket is
+sufficient. The guide [Query Data on S3](/docs/2.1.0-rc4/guides/query-s3) gives the steps.
+
+:::tip BeaconDB
+BeaconDB has no users. Each query can thus read a bucket by URL. See
+[Read from S3](/docs/2.1.0-rc4/beacondb/s3).
+:::
 
 ## Queries do not name the store
 
@@ -142,6 +160,55 @@ LOCATION 's3://other-bucket/obs/';
 ```
 
 A caller with a grant on `other_obs` reads the table. The caller needs no grant on the bucket.
+
+A super-user can also read the bucket directly, for example to examine the files before the table
+exists:
+
+```sql
+SELECT * FROM read_parquet('s3://other-bucket/obs/*.parquet') LIMIT 10;
+```
+
+### Serve many buckets
+
+Create one secret for each bucket, with the bucket as its `SCOPE`. Then create the tables. Clients
+query and join the tables by name. They do not know that the data is in different buckets:
+
+```sql
+CREATE PERSISTENT SECRET argo_store (
+    TYPE S3, KEY_ID '…', SECRET '…', REGION 'eu-west-1', SCOPE 's3://argo-archive'
+);
+CREATE PERSISTENT SECRET model_store (
+    TYPE S3, KEY_ID '…', SECRET '…', REGION 'us-east-1', SCOPE 's3://model-output'
+);
+
+CREATE EXTERNAL TABLE argo   STORED AS PARQUET LOCATION 's3://argo-archive/profiles/';
+CREATE EXTERNAL TABLE model  STORED AS PARQUET LOCATION 's3://model-output/run-2026/';
+```
+
+```sql
+-- A client query. It names tables, not buckets.
+SELECT a.platform, a.temperature, m.temperature AS model_temperature
+FROM argo a
+JOIN model m ON a.cell_id = m.cell_id;
+```
+
+### A public bucket
+
+A public bucket needs no keys. `SKIP_SIGNATURE 'true'` sends anonymous requests. This example
+registers the bathymetry of the public [Overture Maps](https://docs.overturemaps.org/) release:
+
+```sql
+CREATE PERSISTENT SECRET overture (
+    TYPE S3, SKIP_SIGNATURE 'true', REGION 'us-west-2', SCOPE 's3://overturemaps-us-west-2'
+);
+
+-- Overture deletes a release after about 60 days. Use a current release name.
+CREATE EXTERNAL TABLE bathymetry
+STORED AS GEOPARQUET
+LOCATION 's3://overturemaps-us-west-2/release/2026-11-18.0/theme=base/type=bathymetry/*.parquet';
+```
+
+### Notes
 
 - A bucket without a secret uses the `AWS_*` environment of the server.
 - Beacon does not find the region of a bucket. Give `REGION` in the secret of a bucket in another

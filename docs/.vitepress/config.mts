@@ -53,8 +53,8 @@ const structuredData = [
 export default defineConfig({
   markdown: {
     theme: {
-      dark: 'dark-plus',
-      light: 'light-plus',
+      dark: 'github-dark-dimmed',
+      light: 'github-light',
     }
   },
   head: [
@@ -149,11 +149,6 @@ export default defineConfig({
             link: '/docs/2.0.2/introduction',
             activeMatch: '/docs/2.0.2/'
           },
-          {
-            text: '1.8.0',
-            link: '/docs/1.8.0/introduction',
-            activeMatch: '/docs/1.8.0/introduction'
-          },
         ]
       },
       {
@@ -170,12 +165,14 @@ export default defineConfig({
 
     sidebar: {
       '/docs/2.1.0-rc4/': [
+        // Three layers: shared engine (Data, Scientific Data, SQL Reference), server, BeaconDB.
         {
-          text: 'Overview',
+          text: 'Get Started',
           items: [
             { text: 'Introduction', link: '/docs/2.1.0-rc4/introduction' },
+            { text: 'Server or BeaconDB?', link: '/docs/2.1.0-rc4/server-or-beacondb' },
             {
-              text: 'Quick Start',
+              text: 'Quick Start: Server',
               link: '/docs/2.1.0-rc4/quickstart',
               collapsed: true,
               items: [
@@ -183,48 +180,26 @@ export default defineConfig({
                 { text: 'Query a server', link: '/docs/2.1.0-rc4/quickstart#query-a-server' },
               ]
             },
+            { text: 'Quick Start: BeaconDB', link: '/docs/2.1.0-rc4/beacondb/getting-started' },
             { text: 'Concepts', link: '/docs/2.1.0-rc4/concepts' },
             { text: 'FAQ', link: '/docs/2.1.0-rc4/faq' },
           ]
         },
         {
-          text: 'Deploy & Operate',
+          text: 'Guides',
           collapsed: false,
           items: [
-            {
-              text: 'Getting Started',
-              link: '/docs/2.1.0-rc4/getting-started',
-              collapsed: true,
-              items: [
-                { text: 'Quick Start', link: '/docs/2.1.0-rc4/getting-started#quick-start' },
-                { text: 'Local', link: '/docs/2.1.0-rc4/getting-started#local' },
-                { text: 'S3 / Object Storage', link: '/docs/2.1.0-rc4/getting-started#s3-compatible-object-storage' },
-                { text: 'Kubernetes', link: '/docs/2.1.0-rc4/getting-started#kubernetes' },
-              ]
-            },
-            { text: 'Configuration', link: '/docs/2.1.0-rc4/server/configuration' },
-            { text: 'Access Control', link: '/docs/2.1.0-rc4/security/access-control' },
-            {
-              text: 'Performance Tuning',
-              link: '/docs/2.1.0-rc4/server/performance-tuning',
-              collapsed: true,
-              items: [
-                { text: 'Query engine', link: '/docs/2.1.0-rc4/server/performance-tuning#beacon-query-engine-settings' },
-                { text: 'File statistics', link: '/docs/2.1.0-rc4/internals/file-statistics' },
-                { text: 'NetCDF and HDF5', link: '/docs/2.1.0-rc4/server/performance-tuning#netcdf-and-hdf5-reader' },
-                { text: 'Zarr', link: '/docs/2.1.0-rc4/server/performance-tuning#zarr-predicate-pushdown' },
-                { text: 'Atlas', link: '/docs/2.1.0-rc4/server/performance-tuning#atlas-tuning' },
-              ]
-            },
-            { text: 'Storage internals', link: '/docs/2.1.0-rc4/internals/storage' },
-            { text: 'Troubleshooting', link: '/docs/2.1.0-rc4/troubleshooting' },
+            { text: 'Overview', link: '/docs/2.1.0-rc4/guides/' },
+            { text: 'Query a File Collection', link: '/docs/2.1.0-rc4/guides/query-a-collection' },
+            { text: 'Query Data on S3', link: '/docs/2.1.0-rc4/guides/query-s3' },
+            { text: 'Export Query Results', link: '/docs/2.1.0-rc4/guides/export-results' },
+            { text: 'Speed Up Slow Queries', link: '/docs/2.1.0-rc4/guides/speed-up-queries' },
           ]
         },
         {
-          text: 'Server Setup',
+          text: 'Data',
           collapsed: false,
           items: [
-            { text: 'Overview', link: '/docs/2.1.0-rc4/server/' },
             {
               text: 'Datasets & Formats',
               link: '/docs/2.1.0-rc4/server/datasets',
@@ -272,7 +247,16 @@ export default defineConfig({
                 { text: 'Secrets', link: '/docs/2.1.0-rc4/sql/secrets' },
               ]
             },
-            { text: 'Plugins (beta)', link: '/docs/2.1.0-rc4/server/plugins' },
+          ]
+        },
+        {
+          text: 'Scientific Data',
+          collapsed: true,
+          items: [
+            { text: 'How It Works', link: '/docs/2.1.0-rc4/how-it-works' },
+            { text: 'Arrays to tables', link: '/docs/2.1.0-rc4/arrays-to-tables' },
+            { text: 'CF decoding', link: '/docs/2.1.0-rc4/cf-decoding' },
+            { text: 'Coming from xarray', link: '/docs/2.1.0-rc4/coming-from-xarray' },
           ]
         },
         {
@@ -303,50 +287,86 @@ export default defineConfig({
           ]
         },
         {
-          text: 'REST API',
-          collapsed: true,
+          text: 'Beacon Server',
+          collapsed: false,
           items: [
-            { text: 'Overview', link: '/docs/2.1.0-rc4/api/' },
-            { text: 'Querying', link: '/docs/2.1.0-rc4/api/querying/' },
-            { text: 'SQL Queries', link: '/docs/2.1.0-rc4/api/querying/sql' },
-            { text: 'JSON Queries', link: '/docs/2.1.0-rc4/api/querying/json' },
-            { text: 'Examples', link: '/docs/2.1.0-rc4/api/querying/examples' },
-            { text: 'Exploring the catalog', link: '/docs/2.1.0-rc4/api/exploring-data' },
-          ]
-        },
-        {
-          text: 'Connect',
-          collapsed: true,
-          items: [
-            { text: 'Python SDK', link: '/docs/2.1.0-rc4/connect/python' },
-            { text: 'TypeScript SDK', link: '/docs/2.1.0-rc4/connect/typescript' },
-            { text: 'CLI', link: '/docs/2.1.0-rc4/connect/cli' },
-            { text: 'Web Admin UI', link: '/docs/2.1.0-rc4/connect/web-admin-ui' },
-            { text: 'DataGrip / JDBC', link: '/docs/2.1.0-rc4/connect/datagrip' },
-            { text: 'Python ADBC', link: '/docs/2.1.0-rc4/connect/python-adbc' },
-            { text: 'MCP server (beta)', link: '/docs/2.1.0-rc4/connect/mcp' },
-          ]
-        },
-        {
-          text: 'Scientific Data',
-          collapsed: true,
-          items: [
-            { text: 'How It Works', link: '/docs/2.1.0-rc4/how-it-works' },
-            { text: 'Arrays to tables', link: '/docs/2.1.0-rc4/arrays-to-tables' },
-            { text: 'CF decoding', link: '/docs/2.1.0-rc4/cf-decoding' },
-            { text: 'Coming from xarray', link: '/docs/2.1.0-rc4/coming-from-xarray' },
             {
-              text: 'Guides',
-              link: '/docs/2.1.0-rc4/guides/',
+              text: 'Deploy',
+              link: '/docs/2.1.0-rc4/getting-started',
               collapsed: true,
               items: [
-                { text: 'Query a File Collection', link: '/docs/2.1.0-rc4/guides/query-a-collection' },
-                { text: 'Query Data on S3', link: '/docs/2.1.0-rc4/guides/query-s3' },
-                { text: 'Export Query Results', link: '/docs/2.1.0-rc4/guides/export-results' },
-                { text: 'Speed Up Slow Queries', link: '/docs/2.1.0-rc4/guides/speed-up-queries' },
-                { text: 'Write a Plugin (beta)', link: '/docs/2.1.0-rc4/guides/write-a-plugin' },
+                { text: 'Docker', link: '/docs/2.1.0-rc4/getting-started#quick-start' },
+                { text: 'Local', link: '/docs/2.1.0-rc4/getting-started#local' },
+                { text: 'S3 / Object Storage', link: '/docs/2.1.0-rc4/getting-started#s3-compatible-object-storage' },
+                { text: 'Kubernetes', link: '/docs/2.1.0-rc4/getting-started#kubernetes' },
               ]
             },
+            { text: 'Configuration', link: '/docs/2.1.0-rc4/server/configuration' },
+            { text: 'Server Setup', link: '/docs/2.1.0-rc4/server/' },
+            { text: 'Access Control', link: '/docs/2.1.0-rc4/security/access-control' },
+            {
+              text: 'Performance Tuning',
+              link: '/docs/2.1.0-rc4/server/performance-tuning',
+              collapsed: true,
+              items: [
+                { text: 'Query engine', link: '/docs/2.1.0-rc4/server/performance-tuning#beacon-query-engine-settings' },
+                { text: 'File statistics', link: '/docs/2.1.0-rc4/internals/file-statistics' },
+                { text: 'NetCDF and HDF5', link: '/docs/2.1.0-rc4/server/performance-tuning#netcdf-and-hdf5-reader' },
+                { text: 'Zarr', link: '/docs/2.1.0-rc4/server/performance-tuning#zarr-predicate-pushdown' },
+                { text: 'Atlas', link: '/docs/2.1.0-rc4/server/performance-tuning#atlas-tuning' },
+              ]
+            },
+            { text: 'Storage internals', link: '/docs/2.1.0-rc4/internals/storage' },
+            { text: 'Troubleshooting', link: '/docs/2.1.0-rc4/troubleshooting' },
+            {
+              text: 'Plugins (beta)',
+              link: '/docs/2.1.0-rc4/server/plugins',
+              collapsed: true,
+              items: [
+                { text: 'Write a Plugin', link: '/docs/2.1.0-rc4/guides/write-a-plugin' },
+              ]
+            },
+            {
+              text: 'REST API',
+              link: '/docs/2.1.0-rc4/api/',
+              collapsed: true,
+              items: [
+                { text: 'Querying', link: '/docs/2.1.0-rc4/api/querying/' },
+                { text: 'SQL Queries', link: '/docs/2.1.0-rc4/api/querying/sql' },
+                { text: 'JSON Queries', link: '/docs/2.1.0-rc4/api/querying/json' },
+                { text: 'Examples', link: '/docs/2.1.0-rc4/api/querying/examples' },
+                { text: 'Exploring the catalog', link: '/docs/2.1.0-rc4/api/exploring-data' },
+              ]
+            },
+            {
+              text: 'Connect',
+              collapsed: true,
+              items: [
+                { text: 'Python SDK', link: '/docs/2.1.0-rc4/connect/python' },
+                { text: 'TypeScript SDK', link: '/docs/2.1.0-rc4/connect/typescript' },
+                { text: 'CLI', link: '/docs/2.1.0-rc4/connect/cli' },
+                { text: 'Web Admin UI', link: '/docs/2.1.0-rc4/connect/web-admin-ui' },
+                { text: 'DataGrip / JDBC', link: '/docs/2.1.0-rc4/connect/datagrip' },
+                { text: 'Python ADBC', link: '/docs/2.1.0-rc4/connect/python-adbc' },
+              ]
+            },
+            { text: 'MCP Server (beta)', link: '/docs/2.1.0-rc4/connect/mcp' },
+          ]
+        },
+        {
+          text: 'BeaconDB (beta)',
+          collapsed: true,
+          items: [
+            { text: 'Overview', link: '/docs/2.1.0-rc4/beacondb/' },
+            { text: 'Getting started', link: '/docs/2.1.0-rc4/beacondb/getting-started' },
+            { text: 'Querying', link: '/docs/2.1.0-rc4/beacondb/querying' },
+            { text: 'Bring data in', link: '/docs/2.1.0-rc4/beacondb/data-in' },
+            { text: 'Read from S3', link: '/docs/2.1.0-rc4/beacondb/s3' },
+            { text: 'Remote catalogs', link: '/docs/2.1.0-rc4/beacondb/remote-catalogs' },
+            { text: 'Secrets', link: '/docs/2.1.0-rc4/beacondb/secrets' },
+            { text: 'SQLAlchemy', link: '/docs/2.1.0-rc4/beacondb/sqlalchemy' },
+            { text: 'API reference', link: '/docs/2.1.0-rc4/beacondb/api-reference' },
+            { text: 'Building from source', link: '/docs/2.1.0-rc4/beacondb/building' },
           ]
         },
       ],
@@ -527,494 +547,6 @@ export default defineConfig({
           ]
         },
       ],
-      '/docs/1.8.0/': [
-        {
-          text: 'Introduction',
-          link: '/docs/1.8.0/introduction',
-        },
-        {
-          text: 'Getting Started',
-          link: '/docs/1.8.0/getting-started',
-          collapsed: false,
-          items: [
-            {
-              text: 'Quick Start',
-              link: '/docs/1.8.0/getting-started#quick-start',
-            },
-            {
-              text: 'Local',
-              link: '/docs/1.8.0/getting-started#local',
-            },
-            {
-              text: 'S3 / Object Storage',
-              link: '/docs/1.8.0/getting-started#s3-compatible-object-storage',
-            }
-          ]
-        },
-        {
-          text: 'Data Lakehouse Setup',
-          link: '/docs/1.8.0/data-lake',
-          collapsed: false,
-          items: [
-            {
-              text: 'Supported Formats',
-              link: '/docs/1.8.0/data-lake/datasets',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Parquet',
-                  link: '/docs/1.8.0/data-lake/datasets#parquet'
-                },
-                {
-                  text: 'GeoParquet',
-                  link: '/docs/1.8.0/data-lake/geoparquet'
-                },
-                {
-                  text: 'NetCDF',
-                  link: '/docs/1.8.0/data-lake/datasets#netcdf'
-                },
-                {
-                  text: 'Zarr',
-                  link: '/docs/1.8.0/data-lake/datasets#zarr'
-                },
-                {
-                  text: 'Arrow IPC',
-                  link: '/docs/1.8.0/data-lake/datasets#arrow-ipc'
-                },
-                {
-                  text: 'ODV ASCII',
-                  link: '/docs/1.8.0/data-lake/datasets#odv-ascii'
-                },
-                {
-                  text: 'CSV',
-                  link: '/docs/1.8.0/data-lake/datasets#csv'
-                },
-                {
-                  text: 'GeoTIFF',
-                  link: '/docs/1.8.0/data-lake/datasets#geotiff--cloud-optimized-geotiff'
-                },
-                {
-                  text: 'Atlas',
-                  link: '/docs/1.8.0/data-lake/datasets#atlas'
-                },
-                {
-                  text: 'Beacon Binary Format',
-                  link: '/docs/1.8.0/data-lake/datasets#beacon-binary-format-bbf'
-                },
-              ]
-            },
-            {
-              text: 'SQL Tables & Views',
-              collapsed: true,
-              items: [
-                {
-                  text: 'External Tables',
-                  link: '/docs/1.8.0/data-lake/external-tables',
-                  collapsed: true,
-                  items: [
-                    { text: 'Parquet', link: '/docs/1.8.0/data-lake/external-tables#parquet' },
-                    { text: 'GeoParquet', link: '/docs/1.8.0/data-lake/external-tables#geoparquet' },
-                    { text: 'NetCDF', link: '/docs/1.8.0/data-lake/external-tables#netcdf' },
-                    { text: 'Zarr', link: '/docs/1.8.0/data-lake/external-tables#zarr' },
-                    { text: 'Atlas', link: '/docs/1.8.0/data-lake/external-tables#atlas' },
-                    { text: 'CSV', link: '/docs/1.8.0/data-lake/external-tables#csv' },
-                    { text: 'Arrow IPC', link: '/docs/1.8.0/data-lake/external-tables#arrow-ipc' },
-                    { text: 'ODV ASCII', link: '/docs/1.8.0/data-lake/external-tables#odv-ascii' },
-                    { text: 'GeoTIFF / COG', link: '/docs/1.8.0/data-lake/external-tables#geotiff-cog' },
-                    { text: 'Delta Lake', link: '/docs/1.8.0/data-lake/external-tables#delta-lake' },
-                  ]
-                },
-                {
-                  text: 'Crawlers',
-                  link: '/docs/1.8.0/data-lake/crawlers',
-                  collapsed: true,
-                  items: [
-                    { text: 'CREATE CRAWLER', link: '/docs/1.8.0/data-lake/crawlers#create-crawler' },
-                    { text: 'RUN / SHOW / DROP', link: '/docs/1.8.0/data-lake/crawlers#run-crawler' },
-                    { text: 'Partition detection', link: '/docs/1.8.0/data-lake/crawlers#partition-detection' },
-                    { text: 'Triggers', link: '/docs/1.8.0/data-lake/crawlers#triggers' },
-                    { text: 'Configuration', link: '/docs/1.8.0/data-lake/crawlers#configuration' },
-                    { text: 'Limitations', link: '/docs/1.8.0/data-lake/crawlers#supported-formats-and-limitations' },
-                  ]
-                },
-                {
-                  text: 'Managed Tables',
-                  link: '/docs/1.8.0/sql/managed-tables',
-                },
-                {
-                  text: 'Views',
-                  link: '/docs/1.8.0/data-lake/view',
-                },
-                {
-                  text: 'Delta Lake',
-                  link: '/docs/1.8.0/data-lake/delta-lake',
-                  collapsed: true,
-                  items: [
-                    { text: 'Defining a Delta table', link: '/docs/1.8.0/data-lake/delta-lake#defining-a-delta-external-table' },
-                    { text: 'Time travel', link: '/docs/1.8.0/data-lake/delta-lake#options-time-travel' },
-                    { text: 'Writing (INSERT INTO)', link: '/docs/1.8.0/data-lake/delta-lake#writing-insert-into' },
-                    { text: 'Limitations', link: '/docs/1.8.0/data-lake/delta-lake#limitations' },
-                  ]
-                },
-                {
-                  text: 'Remote Tables (Federation)',
-                  link: '/docs/1.8.0/data-lake/remote-tables',
-                  collapsed: true,
-                  items: [
-                    { text: 'Defining a remote table', link: '/docs/1.8.0/data-lake/remote-tables#defining-a-remote-table' },
-                    { text: 'How pushdown works', link: '/docs/1.8.0/data-lake/remote-tables#how-pushdown-works' },
-                    { text: 'Schema handling', link: '/docs/1.8.0/data-lake/remote-tables#schema-handling' },
-                    { text: 'Limitations', link: '/docs/1.8.0/data-lake/remote-tables#limitations' },
-                  ]
-                },
-                {
-                  text: 'SQL Databases (Postgres / MySQL)',
-                  link: '/docs/1.8.0/data-lake/sql-databases',
-                  collapsed: true,
-                  items: [
-                    { text: 'Credentials', link: '/docs/1.8.0/data-lake/sql-databases#credentials' },
-                    { text: 'Defining a database table', link: '/docs/1.8.0/data-lake/sql-databases#defining-a-sql-database-table' },
-                    { text: 'How pushdown works', link: '/docs/1.8.0/data-lake/sql-databases#how-pushdown-works' },
-                    { text: 'Limitations', link: '/docs/1.8.0/data-lake/sql-databases#limitations' },
-                  ]
-                }
-              ]
-            },
-            {
-              text: 'Configuration',
-              link: '/docs/1.8.0/data-lake/configuration',
-            },
-            {
-              text: 'Access Control',
-              link: '/docs/1.8.0/security/access-control',
-              collapsed: true,
-              items: [
-                { text: 'Enforcement', link: '/docs/1.8.0/security/access-control#enforcement' },
-                { text: 'Roles & privileges', link: '/docs/1.8.0/security/access-control#roles-privileges-and-targets' },
-                { text: 'OIDC (SSO)', link: '/docs/1.8.0/security/access-control#oidc-single-sign-on' },
-                { text: 'Configuration', link: '/docs/1.8.0/security/access-control#configuration-reference' },
-              ]
-            },
-            {
-              text: 'Performance Tuning',
-              link: '/docs/1.8.0/data-lake/performance-tuning',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Settings',
-                  link: '/docs/1.8.0/data-lake/performance-tuning#beacon-query-engine-settings'
-                },
-                {
-                  text: 'NetCDF',
-                  link: '/docs/1.8.0/data-lake/performance-tuning#netcdf-tuning'
-                },
-                {
-                  text: 'Zarr',
-                  link: '/docs/1.8.0/data-lake/performance-tuning#zarr-predicate-pushdown'
-                },
-                {
-                  text: 'Atlas',
-                  link: '/docs/1.8.0/data-lake/performance-tuning#atlas-tuning'
-                }
-              ]
-            },
-            // The folder is pinned to the v1.8.0 tag, so pages added after that release are not here.
-          ]
-        },
-        {
-          text: 'SQL Guide',
-          link: '/docs/1.8.0/sql/',
-          collapsed: true,
-          items: [
-            {
-              text: 'Introduction',
-              link: '/docs/1.8.0/sql/',
-            },
-            {
-              text: 'Querying',
-              collapsed: true,
-              items: [
-                {
-                  text: 'SELECT',
-                  link: '/docs/1.8.0/sql/select',
-                },
-                {
-                  text: 'WHERE',
-                  link: '/docs/1.8.0/sql/where',
-                  collapsed: true,
-                  items: [
-                    { text: 'Comparison', link: '/docs/1.8.0/sql/where#comparison-operators' },
-                    { text: 'BETWEEN', link: '/docs/1.8.0/sql/where#between' },
-                    { text: 'IN', link: '/docs/1.8.0/sql/where#in' },
-                    { text: 'LIKE', link: '/docs/1.8.0/sql/where#like' },
-                    { text: 'IS NULL', link: '/docs/1.8.0/sql/where#is-null--is-not-null' },
-                    { text: 'AND / OR / NOT', link: '/docs/1.8.0/sql/where#and--or--not' },
-                    { text: 'Date & time', link: '/docs/1.8.0/sql/where#date-and-time-filtering' },
-                  ]
-                },
-                {
-                  text: 'GROUP BY',
-                  link: '/docs/1.8.0/sql/group-by',
-                },
-                {
-                  text: 'JOIN',
-                  link: '/docs/1.8.0/sql/join',
-                  collapsed: true,
-                  items: [
-                    { text: 'INNER JOIN', link: '/docs/1.8.0/sql/join#inner-join' },
-                    { text: 'LEFT JOIN', link: '/docs/1.8.0/sql/join#left-join' },
-                  ]
-                },
-                {
-                  text: 'Reading Files',
-                  link: '/docs/1.8.0/sql/table-functions',
-                  collapsed: true,
-                  items: [
-                    { text: 'read_netcdf', link: '/docs/1.8.0/sql/table-functions#read_netcdf' },
-                    { text: 'read_zarr', link: '/docs/1.8.0/sql/table-functions#read_zarr' },
-                    { text: 'read_atlas', link: '/docs/1.8.0/sql/table-functions#read_atlas' },
-                    { text: 'read_parquet', link: '/docs/1.8.0/sql/table-functions#read_parquet' },
-                    { text: 'read_arrow', link: '/docs/1.8.0/sql/table-functions#read_arrow' },
-                    { text: 'read_csv', link: '/docs/1.8.0/sql/table-functions#read_csv' },
-                    { text: 'read_odv_ascii', link: '/docs/1.8.0/sql/table-functions#read_odv_ascii' },
-                    { text: 'read_bbf', link: '/docs/1.8.0/sql/table-functions#read_bbf' },
-                    { text: 'read_tiff', link: '/docs/1.8.0/sql/table-functions#read_tiff' },
-                    { text: 'read_delta', link: '/docs/1.8.0/sql/table-functions#read_delta' },
-                  ]
-                },
-                {
-                  text: 'UNION ALL BY NAME',
-                  link: '/docs/1.8.0/sql/union-by-name',
-                },
-                {
-                  text: 'GeoParquet',
-                  link: '/docs/1.8.0/sql/geoparquet',
-                },
-                {
-                  text: 'Remote Tables',
-                  link: '/docs/1.8.0/sql/remote-tables',
-                },
-              ]
-            },
-            {
-              text: 'DDL',
-              collapsed: true,
-              items: [
-                {
-                  text: 'CREATE EXTERNAL TABLE',
-                  link: '/docs/1.8.0/sql/create-table',
-                  collapsed: true,
-                  items: [
-                    { text: 'IF NOT EXISTS', link: '/docs/1.8.0/sql/create-table#if-not-exists' },
-                    { text: 'OR REPLACE', link: '/docs/1.8.0/sql/create-table#or-replace' },
-                    { text: 'PARTITIONED BY', link: '/docs/1.8.0/sql/create-table#partitioned-by' },
-                    { text: 'DROP TABLE', link: '/docs/1.8.0/sql/create-table#drop-table' },
-                  ]
-                },
-                {
-                  text: 'CREATE TABLE (Managed)',
-                  link: '/docs/1.8.0/sql/managed-tables',
-                  collapsed: true,
-                  items: [
-                    { text: 'Storage engine', link: '/docs/1.8.0/sql/managed-tables#choosing-the-storage-engine' },
-                    { text: 'CREATE TABLE AS SELECT', link: '/docs/1.8.0/sql/managed-tables#create-table-as-select' },
-                    { text: 'INSERT INTO', link: '/docs/1.8.0/sql/managed-tables#insert-into' },
-                    { text: 'DELETE', link: '/docs/1.8.0/sql/managed-tables#delete' },
-                    { text: 'UPDATE', link: '/docs/1.8.0/sql/managed-tables#update' },
-                    { text: 'ALTER TABLE', link: '/docs/1.8.0/sql/managed-tables#alter-table' },
-                    { text: 'Indexes', link: '/docs/1.8.0/sql/managed-tables#indexes' },
-                    { text: 'DROP TABLE', link: '/docs/1.8.0/sql/managed-tables#drop-table' },
-                  ]
-                },
-                {
-                  text: 'CREATE VIEW',
-                  link: '/docs/1.8.0/sql/create-view',
-                },
-                {
-                  text: 'CREATE MATERIALIZED VIEW',
-                  link: '/docs/1.8.0/sql/create-materialized-view',
-                  collapsed: true,
-                  items: [
-                    { text: 'Querying', link: '/docs/1.8.0/sql/create-materialized-view#querying' },
-                    { text: 'REFRESH', link: '/docs/1.8.0/sql/create-materialized-view#refresh' },
-                    { text: 'DROP', link: '/docs/1.8.0/sql/create-materialized-view#drop' },
-                  ]
-                },
-                {
-                  text: 'CREATE CRAWLER',
-                  link: '/docs/1.8.0/data-lake/crawlers',
-                  collapsed: true,
-                  items: [
-                    { text: 'Options', link: '/docs/1.8.0/data-lake/crawlers#options' },
-                    { text: 'RUN CRAWLER', link: '/docs/1.8.0/data-lake/crawlers#run-crawler' },
-                    { text: 'SHOW CRAWLERS', link: '/docs/1.8.0/data-lake/crawlers#show-crawlers' },
-                    { text: 'DROP CRAWLER', link: '/docs/1.8.0/data-lake/crawlers#drop-crawler' },
-                  ]
-                },
-                {
-                  text: 'Users, Roles & Grants',
-                  link: '/docs/1.8.0/security/access-control#managing-users-and-roles-sql',
-                  collapsed: true,
-                  items: [
-                    { text: 'CREATE USER', link: '/docs/1.8.0/security/access-control#users' },
-                    { text: 'CREATE ROLE', link: '/docs/1.8.0/security/access-control#roles' },
-                    { text: 'GRANT / DENY', link: '/docs/1.8.0/security/access-control#grants-and-denies' },
-                    { text: 'Anonymous access', link: '/docs/1.8.0/security/access-control#anonymous-access' },
-                  ]
-                },
-              ]
-            },
-            {
-              text: 'Introspection',
-              link: '/docs/1.8.0/sql/table-functions-utility',
-              collapsed: true,
-              items: [
-                { text: 'read_schema', link: '/docs/1.8.0/sql/table-functions-utility#read_schema' },
-                { text: 'list_datasets', link: '/docs/1.8.0/sql/table-functions-utility#list_datasets' },
-                { text: 'view_dataset_statistics', link: '/docs/1.8.0/sql/table-functions-utility#view_dataset_statistics' },
-                { text: 'view_external_table_statistics', link: '/docs/1.8.0/sql/table-functions-utility#view_external_table_statistics' },
-                { text: 'view_statistics_cache', link: '/docs/1.8.0/sql/table-functions-utility#view_statistics_cache' },
-              ]
-            },
-            {
-              text: 'Function Reference',
-              link: '/docs/1.8.0/sql/function-reference',
-              collapsed: true,
-              items: [
-                { text: 'Aggregate', link: '/docs/1.8.0/sql/function-reference#aggregate-functions' },
-                { text: 'Math', link: '/docs/1.8.0/sql/function-reference#math-functions' },
-                { text: 'String', link: '/docs/1.8.0/sql/function-reference#string-functions' },
-                { text: 'Regular Expressions', link: '/docs/1.8.0/sql/function-reference#regular-expression-functions' },
-                { text: 'Binary String', link: '/docs/1.8.0/sql/function-reference#binary-string-functions' },
-                { text: 'Date & Time', link: '/docs/1.8.0/sql/function-reference#date-and-time-functions' },
-                { text: 'Conditional', link: '/docs/1.8.0/sql/function-reference#conditional-expressions' },
-                { text: 'Casting', link: '/docs/1.8.0/sql/function-reference#casting' },
-                {
-                  text: 'Beacon-specific',
-                  link: '/docs/1.8.0/sql/function-reference#beacon-specific-functions',
-                  collapsed: true,
-                  items: [
-                    { text: 'beacon_version', link: '/docs/1.8.0/sql/function-reference#beacon_version' },
-                    { text: 'coalesce_label', link: '/docs/1.8.0/sql/function-reference#coalesce_label' },
-                    { text: 'cast_int8_as_char', link: '/docs/1.8.0/sql/function-reference#cast_int8_as_charn' },
-                    { text: 'try_arrow_cast', link: '/docs/1.8.0/sql/function-reference#try_arrow_castexpr-type_str' },
-                  ]
-                },
-                {
-                  text: 'Geospatial',
-                  link: '/docs/1.8.0/sql/function-reference#geospatial-functions',
-                  collapsed: true,
-                  items: [
-                    { text: 'st_within_point', link: '/docs/1.8.0/sql/function-reference#st_within_point' },
-                    { text: 'st_geojson_as_wkt', link: '/docs/1.8.0/sql/function-reference#st_geojson_as_wkt' },
-                  ]
-                },
-                {
-                  text: 'Domain Mapping',
-                  link: '/docs/1.8.0/sql/function-reference#domain-mapping-functions',
-                  collapsed: true,
-                  items: [
-                    { text: 'pressure_to_depth_teos_10', link: '/docs/1.8.0/sql/function-reference#pressure_to_depth_teos_10' },
-                    { text: 'map_units', link: '/docs/1.8.0/sql/function-reference#map_units' },
-                    { text: 'Common', link: '/docs/1.8.0/sql/function-reference#common' },
-                    { text: 'CMEMS', link: '/docs/1.8.0/sql/function-reference#cmems' },
-                    { text: 'CORA', link: '/docs/1.8.0/sql/function-reference#cora' },
-                    { text: 'EMODnet Chemistry', link: '/docs/1.8.0/sql/function-reference#emodnet-chemistry' },
-                    { text: 'SeaDataNet', link: '/docs/1.8.0/sql/function-reference#seadatanet' },
-                    { text: 'Argo', link: '/docs/1.8.0/sql/function-reference#argo' },
-                    { text: 'World Ocean Database', link: '/docs/1.8.0/sql/function-reference#world-ocean-database-wod' },
-                  ]
-                },
-              ]
-            },
-          ]
-        },
-        {
-          text: 'REST API',
-          link: '/docs/1.8.0/api/',
-          collapsed: true,
-          items: [
-            {
-              text: 'Introduction',
-              link: '/docs/1.8.0/api/',
-            },
-            {
-              text: 'Exploring the Data Lake',
-              link: '/docs/1.8.0/api/exploring-data-lake',
-              collapsed: true,
-              items: [
-                { text: 'Datasets', link: '/docs/1.8.0/api/exploring-data-lake#datasets' },
-                { text: 'Tables', link: '/docs/1.8.0/api/exploring-data-lake#tables' },
-                { text: 'Functions', link: '/docs/1.8.0/api/exploring-data-lake#functions' },
-                { text: 'Admin', link: '/docs/1.8.0/api/exploring-data-lake#admin' },
-              ]
-            },
-            {
-              text: 'Querying',
-              link: '/docs/1.8.0/api/querying',
-              collapsed: true,
-              items: [
-                {
-                  text: 'JSON Query DSL',
-                  link: '/docs/1.8.0/api/querying/json',
-                  collapsed: true,
-                  items: [
-                    { text: 'Selecting Columns', link: '/docs/1.8.0/api/querying/json#selecting-columns' },
-                    { text: 'Data Source', link: '/docs/1.8.0/api/querying/json#choosing-the-data-source-from' },
-                    { text: 'Filters', link: '/docs/1.8.0/api/querying/json#filters' },
-                    { text: 'Sorting & Pagination', link: '/docs/1.8.0/api/querying/json#sorting-and-pagination' },
-                    { text: 'Output Formats', link: '/docs/1.8.0/api/querying/json#output-formats' },
-                  ]
-                },
-                {
-                  text: 'SQL',
-                  link: '/docs/1.8.0/api/querying/sql',
-                  collapsed: true,
-                  items: [
-                    { text: 'Query a Table', link: '/docs/1.8.0/api/querying/sql#query-a-registered-table' },
-                    { text: 'Table Functions', link: '/docs/1.8.0/api/querying/sql#query-files-directly' },
-                    { text: 'Output Formats', link: '/docs/1.8.0/api/querying/sql#output-formats' },
-                  ]
-                },
-                {
-                  text: 'Examples',
-                  link: '/docs/1.8.0/api/querying/examples',
-                },
-              ]
-            },
-          ]
-        },
-        {
-          text: 'Connect',
-          collapsed: true,
-          items: [
-            {
-              text: 'JetBrains DataGrip',
-              link: '/docs/1.8.0/connect/jetbrains-datagrip',
-            },
-            {
-              text: 'Beacon CLI',
-              link: '/docs/1.8.0/connect/beacon-datalake-cli',
-            },
-            {
-              text: 'Beacon TypeScript SDK',
-              link: '/docs/1.8.0/connect/beacon-typescript-sdk',
-            },
-            {
-              text: 'Admin Web UI',
-              link: '/docs/1.8.0/connect/web-admin-ui',
-            },
-            {
-              text: 'Beacon Python SDK',
-              link: '/docs/1.8.0/connect/beacon-python-sdk',
-            },
-            {
-              text: 'Python ADBC Driver',
-              link: '/docs/1.8.0/connect/python-adbc',
-            }
-          ]
-        }
-      ],
       '/available-nodes/': [
         {
           text: 'Euro-Argo',
@@ -1031,337 +563,6 @@ export default defineConfig({
         {
           text: 'Access token',
           link: '/available-nodes/available-nodes#obtain-personal-access-token',
-        }
-      ],
-      '/docs/1.5.0-install': [{
-        text: 'Installation Docs (1.5.0)',
-        items: [
-          {
-            text: 'Introduction',
-            link: '/docs/1.5.0-install/'
-          },
-          {
-            text: 'Installation',
-            link: '/docs/1.5.0-install/installation',
-            collapsed: true,
-            items: [
-              {
-                text: 'Docker',
-                link: '/docs/1.5.0-install/installation#deploy-using-docker-compose'
-              },
-              {
-                text: 'Verify the installation',
-                link: '/docs/1.5.0-install/installation#verify-the-installation'
-              },
-              {
-                text: 'Troubleshooting',
-                link: '/docs/1.5.0-install/installation#troubleshooting'
-              },
-            ]
-          },
-          {
-            text: 'Getting started',
-            link: '/docs/1.5.0-install/getting-started',
-            collapsed: true,
-            items: [
-              {
-                text: 'Local File System',
-                link: '/docs/1.5.0-install/getting-started#beacon-local-file-system',
-              },
-              {
-                text: 'S3 Cloud Storage (MinIO)',
-                link: '/docs/1.5.0-install/getting-started#beacon-s3-cloud-storage',
-              },
-              {
-                text: 'More Examples',
-                link: '/docs/1.5.0-install/getting-started#ready-made-examples',
-              },
-            ]
-          },
-          {
-            text: 'Configuration',
-            link: '/docs/1.5.0-install/configuration'
-          },
-          {
-            text: 'Data Lake Setup',
-            link: '/docs/1.5.0-install/data-lake/introduction',
-            collapsed: true,
-            items: [
-              {
-                text: 'Introduction',
-                link: '/docs/1.5.0-install/data-lake/introduction',
-              },
-              {
-                text: 'Datasets',
-                link: '/docs/1.5.0-install/data-lake/datasets',
-                collapsed: true,
-                items: [
-                  {
-                    text: 'File Formats',
-                    collapsed: true,
-                    items: [
-                      {
-                        text: 'Zarr',
-                        link: '/docs/1.5.0-install/data-lake/datasets#zarr'
-                      },
-                      {
-                        text: 'NetCDF',
-                        link: '/docs/1.5.0-install/data-lake/datasets#netcdf'
-                      },
-                      {
-                        text: 'ODV ASCII',
-                        link: '/docs/1.5.0-install/data-lake/datasets#odv-ascii'
-                      },
-                      {
-                        text: 'Parquet',
-                        link: '/docs/1.5.0-install/data-lake/datasets#parquet'
-                      },
-                      {
-                        text: 'CSV',
-                        link: '/docs/1.5.0-install/data-lake/datasets#csv'
-                      },
-                      {
-                        text: 'Arrow IPC',
-                        link: '/docs/1.5.0-install/data-lake/datasets#arrow-ipc'
-                      },
-                      {
-                        text: 'Beacon Binary Format',
-                        link: '/docs/1.5.0-install/data-lake/datasets#beacon-binary-format'
-                      },
-                    ]
-                  },
-                  {
-                    text: 'Datasets Harmonization',
-                    link: '/docs/1.5.0-install/data-lake/datasets-harmonization',
-                    collapsed: true,
-                    items: [
-                      {
-                        text: 'Schema Merging',
-                        link: '/docs/1.5.0-install/data-lake/datasets-harmonization#schema-merging-overview'
-                      },
-                      {
-                        text: 'N-Dimensional Datasets',
-                        link: '/docs/1.5.0-install/data-lake/datasets-harmonization#n-dimensional-datasets-harmonization'
-                      }
-                    ]
-                  },
-                  {
-                    text: 'Managing Datasets',
-                    link: '/docs/1.5.0-install/data-lake/datasets#managing-datasets',
-                  },
-                  {
-                    text: 'Exploring Datasets',
-                    link: '/docs/1.5.0-install/data-lake/datasets#exploring-datasets',
-                  }
-                ]
-              },
-              {
-                text: 'Data Tables',
-                link: '/docs/1.5.0-install/data-lake/data-tables',
-                collapsed: true,
-                items: [
-                  {
-                    text: 'Logical Data Tables',
-                    link: '/docs/1.5.0-install/data-lake/data-tables#logical-data-tables'
-                  },
-                  {
-                    text: 'Preset Data Tables',
-                    link: '/docs/1.5.0-install/data-lake/data-tables#preset-data-tables'
-                  },
-                ]
-              },
-              {
-                text: 'Python SDK',
-                link: '/docs/1.5.0-install/data-lake/python-sdk'
-              },
-              {
-                text: 'CLI Tool',
-                link: '/docs/1.5.0-install/data-lake/cli-tool'
-              }
-            ]
-          },
-          {
-            text: 'Data Lake Querying',
-            link: '/docs/1.5.0-install/data-lake-querying',
-            collapsed: true,
-            items: [
-              {
-                text: 'Introduction',
-                link: '/docs/1.5.0-install/data-lake-querying'
-              },
-              {
-                text: 'Querying with SQL',
-                link: '/docs/1.5.0-install/data-lake-querying/sql',
-              },
-              {
-                text: 'Querying with JSON',
-                link: '/docs/1.5.0-install/data-lake-querying/json',
-              }
-            ]
-          },
-          {
-            text: 'Tuning for performance',
-            link: '/docs/1.5.0-install/performance',
-            collapsed: true,
-            items: [
-              {
-                text: 'NetCDF',
-                link: '/docs/1.5.0-install/performance/netcdf'
-              },
-              {
-                text: 'Analyze Query Plan',
-                link: '/docs/1.5.0-install/performance/analyze-query'
-              }
-            ]
-          },
-          {
-            text: 'Beacon Binary Format',
-            link: '/docs/1.5.0-install/beacon-binary-format/',
-            collapsed: true,
-            items: [
-              {
-                text: 'About',
-                link: '/docs/1.5.0-install/beacon-binary-format/',
-              },
-              {
-                text: 'How to use (toolbox)',
-                link: '/docs/1.5.0-install/beacon-binary-format/how-to-use',
-              },
-            ]
-          },
-          {
-            text: 'Releases',
-            link: '/docs/1.5.0-install/releases'
-          },
-          {
-            text: 'Hardware Recommendations',
-            link: '/docs/1.5.0-install/recommendations/hardware'
-          },
-          {
-            text: 'Support',
-            link: '/docs/1.5.0-install/support'
-          }
-        ]
-      }],
-      '/docs/1.5.0/query-docs/': [
-        {
-          text: 'Query Docs (1.5.0^)',
-          items: [
-            {
-              text: 'Data Lake',
-              link: '/docs/1.5.0/query-docs/data-lake#introduction-beacon-data-lake',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Introduction',
-                  link: '/docs/1.5.0/query-docs/data-lake#introduction-beacon-data-lake',
-                },
-                {
-                  text: 'Datasets',
-                  link: '/docs/1.5.0/query-docs/data-lake#datasets'
-                },
-                {
-                  text: 'Data Tables',
-                  link: '/docs/1.5.0/query-docs/data-lake#data-tables'
-                }
-              ]
-            },
-            {
-              text: 'Getting Started',
-              link: '/docs/1.5.0/query-docs/getting-started#python',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Python',
-                  link: '/docs/1.5.0/query-docs/getting-started#python'
-                },
-                {
-                  text: 'Rest API',
-                  link: '/docs/1.5.0/query-docs/getting-started#rest-api'
-                },
-              ]
-            },
-            {
-              text: 'Exploring the Data Lake',
-              link: '/docs/1.5.0/query-docs/exploring-data-lake',
-              collapsed: true,
-              items: [
-
-              ]
-            },
-            {
-              text: 'Querying API',
-              link: '/docs/1.5.0/query-docs/querying/introduction',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Introduction',
-                  link: '/docs/1.5.0/query-docs/querying/introduction'
-                },
-                {
-                  text: 'Querying with SQL',
-                  link: '/docs/1.5.0/query-docs/querying/sql',
-                  collapsed: true,
-                  items: [
-                    {
-                      text: `Read Data Tables`,
-                      link: '/docs/1.5.0/query-docs/querying/sql#query-data-tables-using-sql'
-                    },
-                    {
-                      text: 'Read Zarr',
-                      link: '/docs/1.5.0/query-docs/querying/sql#query-zarr-datasets-using-sql'
-                    },
-                    {
-                      text: 'Read NetCDF',
-                      link: '/docs/1.5.0/query-docs/querying/sql#query-netcdf-datasets-using-sql'
-                    },
-                    {
-                      text: 'Read Parquet',
-                      link: '/docs/1.5.0/query-docs/querying/sql#query-parquet-datasets-using-sql'
-                    }
-                  ]
-                },
-                {
-                  text: 'Querying with JSON',
-                  link: '/docs/1.5.0/query-docs/querying/json',
-                  collapsed: true,
-                  items: [
-                    {
-                      text: 'Selecting Columns',
-                      link: '/docs/1.5.0/query-docs/querying/json#query-parameters'
-                    },
-                    {
-                      text: 'From',
-                      link: '/docs/1.5.0/query-docs/querying/json#from'
-                    },
-                    {
-                      text: 'Filtering',
-                      link: '/docs/1.5.0/query-docs/querying/json#filters'
-                    },
-                    {
-                      text: 'Output',
-                      link: '/docs/1.5.0/query-docs/querying/json#output-format'
-                    }
-                  ]
-                }
-              ]
-            },
-            {
-              text: 'Query Libraries',
-              link: '/docs/1.5.0/query-docs/libraries/python',
-              collapsed: true,
-              items: [
-                {
-                  text: 'Python',
-                  link: '/docs/1.5.0/query-docs/libraries/python'
-                }
-              ]
-            },
-            {
-              text: 'Studio (Web UI)',
-              link: '/docs/1.5.0/query-docs/web-ui',
-            },
-          ]
         }
       ],
       '/docs/changelog': [

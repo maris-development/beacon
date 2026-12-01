@@ -112,42 +112,42 @@ change.
   (`BEACON_AUTH_ENFORCE`), anonymous access is configurable
   (`BEACON_AUTH_ANONYMOUS_ENABLED`), and **OIDC** bearer tokens are supported
   (`BEACON_OIDC_*`) with Beacon still owning the grant model. See the
-  [Access Control guide](/docs/1.8.0/security/access-control).
+  [Access Control guide](/docs/2.0.2/security/access-control).
 - **Lance-backed managed tables.** Managed tables (`CREATE TABLE`) are now backed
   by [Lance](https://lancedb.github.io/lance/): fast local CRUD, native
   updates/deletes via deletion vectors, and secondary `INDEX`es (btree, bitmap,
   full-text). Lance is the sole managed-table engine — the short-lived Apache
   Iceberg managed engine has been removed (Iceberg will return as an external,
   read-in-place source). See
-  [CREATE TABLE (Managed)](/docs/1.8.0/sql/managed-tables).
+  [CREATE TABLE (Managed)](/docs/2.0.2/sql/managed-tables).
 - **Delta Lake tables.** Read [Delta Lake](https://delta.io/) tables in place with
   `read_delta()` or `CREATE EXTERNAL TABLE … STORED AS DELTA`, including time
   travel, and append with `INSERT INTO`. See the
-  [Delta Lake chapter](/docs/1.8.0/data-lake/delta-lake).
+  [Delta Lake chapter](/docs/2.0.2/formats/delta-lake).
 - **PostgreSQL / MySQL external tables.** `CREATE EXTERNAL TABLE … STORED AS
   POSTGRES | MYSQL` registers a federated pointer at a table in an external
   relational database; Beacon pushes filters, projected columns, `LIMIT`, and
   aggregates down to the source. Passwords are encrypted at rest with
   `BEACON_SECRETS_KEY`. See the
-  [SQL Databases chapter](/docs/1.8.0/data-lake/sql-databases).
+  [SQL Databases chapter](/docs/2.0.2/data-sources/sql-databases).
 - **Crawlers.** `CREATE CRAWLER` discovers files in the datasets store and
   registers external tables automatically — AWS Glue-style — with partition
   detection and triggers, plus admin REST endpoints to list, run, and delete
-  them. See the [Crawlers chapter](/docs/1.8.0/data-lake/crawlers).
+  them. See the [Crawlers chapter](/docs/2.0.2/server/crawlers).
 - **Admin Web UI.** A React admin console is now bundled into the Beacon server
   and Docker image and served at `/admin`: an Athena-style SQL workbench plus
   pages to manage tables, datasets, crawlers, and external tables. See the
-  [Admin Web UI guide](/docs/1.8.0/connect/web-admin-ui).
+  [Admin Web UI guide](/docs/2.0.2/connect/web-admin-ui).
 - **TypeScript / JavaScript SDK** (`@beacon/client`). An isomorphic SDK for
   Node.js and the browser, with an EF Core / LINQ-style query builder and Arrow
-  result decoding. See the [TypeScript SDK guide](/docs/1.8.0/connect/beacon-typescript-sdk).
+  result decoding. See the [TypeScript SDK guide](/docs/2.0.2/connect/typescript).
 - **`beacon-datalake-cli`.** A Python terminal client (interactive REPL and one-shot
   subcommands) that runs SQL, explores tables / datasets / schemas, and exports
   to CSV, Parquet, Arrow IPC, or NetCDF. See the
-  [Beacon Datalake CLI guide](/docs/1.8.0/connect/beacon-cli).
+  [Beacon Datalake CLI guide](/docs/2.0.2/connect/cli).
 - **`EXPLAIN ANALYZE` endpoint.** `POST /api/explain-analyze-query` runs a query
   and returns the physical plan annotated with per-operator runtime metrics
-  (rows, bytes, time). See the [API querying chapter](/docs/1.8.0/api/querying/).
+  (rows, bytes, time). See the [API querying chapter](/docs/2.0.2/api/querying/).
 - **Per-format configuration & per-table `OPTIONS`.** NetCDF, Atlas, and BBF
   accept per-format configuration and per-table `OPTIONS (...)` clauses.
 - **Broadcast-compatible `SELECT *` for n-dimensional data.** `SELECT *` over
@@ -192,14 +192,13 @@ change.
 - **GeoParquet read support.** `.geoparquet` files are read with their geometry
   columns decoded to native [GeoArrow](https://geoarrow.org/); query them with
   the `read_geoparquet()` table function or register a `STORED AS GEOPARQUET`
-  external table. See the [GeoParquet SQL chapter](/docs/1.8.0/sql/geoparquet)
-  and the [data-lake GeoParquet chapter](/docs/1.8.0/data-lake/geoparquet).
+  external table. See the [GeoParquet chapter](/docs/2.0.2/formats/geoparquet).
 - **Federated remote tables.** `CREATE EXTERNAL TABLE … STORED AS REMOTE` points
   at a table on another Beacon instance over Arrow Flight SQL, pushing filters,
   projected columns, `LIMIT`, and whole joins/aggregates down to the remote so
   only the reduced result set crosses the network. See the
-  [remote-tables SQL chapter](/docs/1.8.0/sql/remote-tables) and the
-  [federation setup chapter](/docs/1.8.0/data-lake/remote-tables).
+  [remote-tables SQL chapter](/docs/2.0.2/sql/remote-tables) and the
+  [federation setup chapter](/docs/2.0.2/data-sources/remote-tables).
 
 ## v1.7.2 — 2026-06-16 {#v1-7-2}
 
@@ -242,7 +241,7 @@ change.
 - **Schema evolution with `ALTER TABLE`** on managed tables — `ADD COLUMN`,
   `DROP COLUMN`, `RENAME COLUMN`, and `ALTER COLUMN ... TYPE` (safe widening
   promotions). Existing rows keep reading correctly: added columns read `NULL`
-  and renames preserve values. See [CREATE TABLE (Managed)](/docs/1.8.0/sql/managed-tables).
+  and renames preserve values. See [CREATE TABLE (Managed)](/docs/2.0.2/sql/managed-tables).
 - **CF `calendar` support.** CF time-unit parsing now honours the optional CF
   `calendar` attribute, so non-Gregorian calendars are interpreted correctly.
 - **SeaDataNet L05 mappings.** New UDFs map SeaDataNet instrument L05 codes for

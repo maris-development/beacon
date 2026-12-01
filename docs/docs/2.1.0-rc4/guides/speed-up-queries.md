@@ -4,6 +4,12 @@ description: Diagnose a slow Beacon query with EXPLAIN. Then fix it with pushdow
 
 # Speed Up Slow Queries
 
+::: info Applies to: Beacon server and BeaconDB
+Steps 1 to 6 are SQL and apply to both. Step 7 and the server-side tuning apply to the server
+only. In BeaconDB, read a large result in batches with
+[`record_batch()`](/docs/2.1.0-rc4/beacondb/querying#stream-large-results).
+:::
+
 A slow query usually reads more bytes than necessary. Help the engine to skip data. A faster read is
 not the answer.
 
@@ -98,15 +104,18 @@ A query can plan fast but return slowly. The client then holds too much data. Re
 of the whole result:
 
 ```python
-import adbc_driver_flightsql.dbapi as flight_sql
+from beacon_api import Client
 
-conn = flight_sql.connect("grpc+tls://beacon.example.com:32011")
-cursor = conn.cursor()
-cursor.execute("SELECT * FROM obs")
+client = Client("https://beacon.example.com")
+reader = client.sql_query("SELECT * FROM obs").execute_streaming()
 
-while (batch := cursor.fetch_record_batch().read_next_batch()) is not None:
+for batch in reader:   # each batch is a pyarrow.RecordBatch
     process(batch)
 ```
+
+`execute_streaming()` is in the [Python SDK](/docs/2.1.0-rc4/connect/python)
+(`pip install beacon-api`). It returns a `pyarrow.RecordBatchStreamReader`. The reader gets the
+batches from the server one at a time, so the memory of the client stays small.
 
 See [Export Query Results](/docs/2.1.0-rc4/guides/export-results).
 

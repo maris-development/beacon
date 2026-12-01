@@ -51,14 +51,6 @@ Point a server at your archive. Connect a client. Write queries.
     <span class="dcard-body">Read this for a 2.0.2 server. This is the current release.</span>
     <span class="dcard-cta is-primary">Read the docs <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
   </a>
-  <a class="dcard" href="docs/1.8.0/introduction">
-    <span class="dcard-head">
-      <span class="dcard-title mono">1.8.0</span>
-      <span class="dcard-tag">Older</span>
-    </span>
-    <span class="dcard-body">Read this for a 1.8.0 server.</span>
-    <span class="dcard-cta">Read the docs <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-  </a>
 </div>
 
 Beacon 2.0.2 is the current release. A 1.8.0 server does not upgrade in place. Read

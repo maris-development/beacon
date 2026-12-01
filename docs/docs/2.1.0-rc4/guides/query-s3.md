@@ -1,52 +1,160 @@
 ---
-description: Query Parquet, Zarr and other files on the bucket a Beacon server is configured for, or on a public bucket over anonymous access.
+description: Query Parquet, Zarr and other files on S3. On a Beacon server, a super-user registers a table over a bucket and clients query the table. In BeaconDB, each query reads a bucket by URL.
 ---
 
 # Query Data on S3
 
-A Beacon server reads its datasets from one store: a local directory, or one S3-compatible bucket.
-The bucket is chosen at startup, not per query.
+::: info Applies to: Beacon server and BeaconDB
+Steps 1 to 4 are for the server. For the Python package, go to [In BeaconDB](#in-beacondb).
+:::
 
-**Your SQL does not change either way.** Paths are relative to the datasets root:
+On a server, data on S3 follows one rule:
+
+- **A super-user names the bucket.** The super-user registers an external table over the files.
+- **Clients query the table by name.** A client gives no bucket name and holds no credentials.
+
+| | Super-user | Other clients |
+| --- | --- | --- |
+| Register a table over a bucket | Yes | No |
+| Read a bucket by URL, such as `read_parquet('s3://…')` | Yes | No |
+| Query a table over a bucket | Yes | Yes |
+
+Run the statements of steps 1 to 3 as the super-user. Use the query editor of the
+[Web Admin UI](/docs/2.1.0-rc4/connect/web-admin-ui), or any [client](/docs/2.1.0-rc4/connect/python).
+
+## 1. Give the credentials of the bucket
+
+A [storage secret](/docs/2.1.0-rc4/sql/secrets#storage-secrets) holds the credentials of one
+bucket. The `SCOPE` names the bucket:
 
 ```sql
-SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
+CREATE PERSISTENT SECRET obs_store (
+    TYPE S3,
+    KEY_ID 'your-access-key',
+    SECRET 'your-secret-key',
+    REGION 'eu-west-1',
+    SCOPE 's3://my-bucket'
+);
 ```
 
-On a local server `obs/` is a directory. On a bucket-backed server it is a key prefix. You write the
-same thing.
+A persistent secret stays after a restart. It needs the `BEACON_SECRETS_KEY` setting on the
+server. See [Session or persistent](/docs/2.1.0-rc4/sql/secrets#session-or-persistent). For a
+quick test, use `CREATE SECRET` with no `PERSISTENT`. Beacon forgets that secret when the server
+stops.
 
-::: info A scheme names another store
-A path with no scheme always names the datasets store. `read_parquet('s3://my-bucket/obs/*.parquet')`
-reads the bucket `my-bucket`. Only a super-user can use a scheme in a `read_*` function. See
-[Paths and schemes](/docs/2.1.0-rc4/data-sources/object-storage#paths-and-schemes).
-:::
+Always give the `REGION` of the bucket. Beacon does not find the region of a bucket.
 
-## Point the server at your bucket
+## 2. Look at the files
 
-Credentials come from the standard `AWS_*` environment chain:
+Only the super-user can read a bucket by URL. Use this to examine the files before you register
+them:
 
-```bash
-docker run -d --name beacon -p 5001:5001 \
-  -e BEACON_S3_DATASETS=true \
-  -e BEACON_S3_BUCKET=my-bucket \
-  -e AWS_ACCESS_KEY_ID=… \
-  -e AWS_SECRET_ACCESS_KEY=… \
-  -e AWS_REGION=eu-west-1 \
-  ghcr.io/maris-development/beacon:v2.1.0-rc4
+```sql
+SELECT * FROM read_parquet_schema('s3://my-bucket/obs/*.parquet');
+
+SELECT * FROM read_parquet('s3://my-bucket/obs/*.parquet') LIMIT 10;
 ```
 
-For a public bucket, drop the keys and set `AWS_SKIP_SIGNATURE=true`.
+## 3. Register a table
 
-See [Object Storage](/docs/2.1.0-rc4/data-sources/object-storage) for every setting, and
-[Configuration](/docs/2.1.0-rc4/server/configuration) for the full list.
+```sql
+CREATE EXTERNAL TABLE obs
+STORED AS PARQUET
+LOCATION 's3://my-bucket/obs/';
+```
 
-::: info Credentials of other buckets
-The datasets store takes its credentials from the configuration. A bucket that a `LOCATION` names
-with a scheme takes the credentials of a
-[storage secret](/docs/2.1.0-rc4/sql/secrets#storage-secrets). See
-[Read another bucket](/docs/2.1.0-rc4/data-sources/object-storage#read-another-bucket).
-:::
+The table holds the location, not the data. Beacon reads the files on S3 for each query. See
+[External Tables](/docs/2.1.0-rc4/data-sources/external-tables) for the other formats and for
+partitions.
+
+## 4. Query the table
+
+Each client can now query the table:
+
+```sql
+SELECT platform, avg(temperature) AS t
+FROM obs
+WHERE depth < 100
+GROUP BY platform;
+```
+
+With [access control](/docs/2.1.0-rc4/security/access-control) on, give a role a grant on the
+table. The role needs no grant on the bucket:
+
+```sql
+GRANT SELECT ON TABLE obs TO ROLE reader;
+```
+
+A client that calls `read_parquet('s3://…')` gets a "permission denied" error. A client can thus
+not send the server to an address that the client chooses.
+
+## More buckets
+
+Repeat steps 1 and 3 for each bucket. One server then serves tables from many buckets, and one
+query can join them:
+
+```sql
+CREATE PERSISTENT SECRET model_store (
+    TYPE S3, KEY_ID '…', SECRET '…', REGION 'us-east-1', SCOPE 's3://model-output'
+);
+
+CREATE EXTERNAL TABLE model STORED AS PARQUET LOCATION 's3://model-output/run-2026/';
+```
+
+```sql
+-- A client query. It names tables, not buckets.
+SELECT o.platform, o.temperature, m.temperature AS model_temperature
+FROM obs o
+JOIN model m ON o.cell_id = m.cell_id;
+```
+
+## A public bucket
+
+A public bucket needs no keys. `SKIP_SIGNATURE 'true'` sends anonymous requests. This example
+registers the bathymetry of the public [Overture Maps](https://docs.overturemaps.org/) release:
+
+```sql
+CREATE PERSISTENT SECRET overture (
+    TYPE S3, SKIP_SIGNATURE 'true', REGION 'us-west-2', SCOPE 's3://overturemaps-us-west-2'
+);
+
+-- Overture deletes a release after about 60 days. Use a current release name.
+CREATE EXTERNAL TABLE bathymetry
+STORED AS GEOPARQUET
+LOCATION 's3://overturemaps-us-west-2/release/2026-11-18.0/theme=base/type=bathymetry/*.parquet';
+```
+
+## An S3-compatible service
+
+For a service such as SeaweedFS or Ceph, add `ENDPOINT`. A service on plain HTTP also needs
+`ALLOW_HTTP`:
+
+```sql
+CREATE PERSISTENT SECRET lab (
+    TYPE S3, KEY_ID '…', SECRET '…',
+    ENDPOINT 'http://seaweedfs:8333', ALLOW_HTTP 'true',
+    SCOPE 's3://lab-bucket'
+);
+```
+
+## In BeaconDB
+
+BeaconDB has no users, so each query can read a bucket by URL. Create the secret, then use an
+`s3://` path in a reader:
+
+```python
+import beacondb
+
+con = beacondb.connect("beacon.db")
+con.execute("""
+    CREATE SECRET obs_store (TYPE S3, KEY_ID '…', SECRET '…', REGION 'eu-west-1',
+                             SCOPE 's3://my-bucket')
+""")
+con.sql("SELECT * FROM read_parquet('s3://my-bucket/obs/*.parquet') LIMIT 10").df()
+```
+
+The `CREATE EXTERNAL TABLE` statement of step 3 works there too. See
+[Read from S3](/docs/2.1.0-rc4/beacondb/s3) for more examples.
 
 ## Make it fast
 
@@ -62,15 +170,9 @@ Object storage has a high latency. Fetch as few bytes as possible:
 - **NetCDF and HDF5 read byte ranges.** Beacon reads them from a private bucket with no local
   copy. See [NetCDF](/docs/2.1.0-rc4/formats/netcdf).
 
-## Register a prefix as a table
+## The datasets store on a bucket
 
-A stable name is better than a repeated glob. This is the same as with local files, because the
-path is relative either way:
-
-```sql
-CREATE EXTERNAL TABLE remote_obs
-STORED AS PARQUET
-LOCATION 'obs/';
-```
-
-See [External Tables](/docs/2.1.0-rc4/data-sources/external-tables).
+A server can also keep its whole datasets store on one bucket. An operator sets this at startup.
+Each client can then read that bucket by a relative path. This is a deployment decision, and you
+do not need it to query S3. See
+[Object Storage](/docs/2.1.0-rc4/data-sources/object-storage#point-a-server-at-a-bucket).

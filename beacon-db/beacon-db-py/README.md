@@ -1,41 +1,66 @@
-# beacondb
+# BeaconDB
 
-Python bindings for **beacon-db**: an embeddable, in-process analytical database for scientific data.
+[![PyPI](https://img.shields.io/pypi/v/beacondb)](https://pypi.org/project/beacondb/)
+[![Python](https://img.shields.io/pypi/pyversions/beacondb)](https://pypi.org/project/beacondb/)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](https://github.com/maris-development/beacon/blob/main/LICENSE)
+[![Docs](https://img.shields.io/badge/docs-beacondb-informational)](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/)
+
+**BeaconDB is an embeddable SQL database for scientific data.** It runs the Beacon engine inside
+your Python process. You start no server. It reads NetCDF, Zarr, HDF5, Parquet, GeoTIFF, CSV and
+more where they are, on disk or in object storage.
+
+> **Beta.** The Python API and the `beacon.db` file format can change in a new release without
+> notice.
 
 ```python
 import beacondb
 
 con = beacondb.connect("beacon.db")
-con.sql("SELECT 1 AS a").fetchall()          # [(1,)]
-con.sql("SELECT * FROM read_parquet('obs/*.parquet')").df()
+
+# Read the public Overture Maps bathymetry (GeoParquet) on S3, with no keys
+con.execute("""
+    CREATE SECRET overture (TYPE S3, SKIP_SIGNATURE 'true', REGION 'us-west-2',
+                            SCOPE 's3://overturemaps-us-west-2')
+""")
+url = "s3://overturemaps-us-west-2/release/2026-11-18.0/theme=base/type=bathymetry/*.parquet"
+
+con.sql(f"""
+    SELECT depth, count(*) AS polygons, sum(ST_Area(geometry)) AS area_deg2
+    FROM read_geoparquet('{url}')
+    WHERE ST_Intersects(geometry, ST_MakeEnvelope(3, 51, 7, 54))   -- North Sea
+    GROUP BY depth
+    ORDER BY depth
+""").df()
 ```
 
-One file holds everything beacon *owns* — the catalog and the data it manages. Everything
-else is referenced from it: netCDF/Zarr/Parquet files on disk or in S3, Delta and Iceberg
-tables, remote Postgres/MySQL. Copy `beacon.db` and the managed lake travels with you.
-
-This is the engine linked **in-process**. There is no server and no HTTP; for talking to a
-running Beacon server, use [`beacon-datalake-cli`](../../beacon-clients/beacon-datalake-cli/) or
-[`@maris-development/beacon-client`](../../beacon-clients/beacon-ts/).
+Overture deletes a release after about 60 days. Replace the date with a
+[current release](https://docs.overturemaps.org/) when the example fails.
 
 ## Install
 
 ```bash
-pip install beacondb                 # core
-pip install "beacondb[pandas]"       # + .df()
+pip install beacondb                 # with pandas, pyarrow and SQLAlchemy
 pip install "beacondb[polars]"       # + .pl()
-pip install "beacondb[sqlalchemy]"   # + the beacondb:// dialect
-pip install "beacondb[all]"          # all of the above
 ```
 
-Nothing is required at runtime: results cross into Python over the Arrow PyCapsule
-protocol (`__arrow_c_stream__`), so any Arrow consumer can read them with no dependency of
-ours. pyarrow/pandas/polars are only needed by the methods that return their types.
+## Features
 
-### Platform support
+- **Reads files in place.** NetCDF, Zarr, HDF5, Parquet, GeoParquet, CSV, Arrow, GeoTIFF, ODV,
+  Delta and Iceberg. There is no import step.
+- **Full analytical SQL.** Joins, window functions, views and materialized views, on Apache
+  DataFusion. The dialect is the same as on the Beacon server.
+- **One portable file.** `beacon.db` holds the catalog and the managed tables. Copy the file and
+  they go with it. Your other files stay where they are.
+- **Arrow-native results.** Get pandas, polars or pyarrow results, or stream large results batch by
+  batch.
+- **Writes scientific formats.** Write a result to Parquet, CSV, NetCDF, GeoParquet or ODV.
+- **Connects to a server.** `ATTACH` a remote Beacon server. Then join its tables with your local files.
+- **Fits your tools.** Use the DB-API 2.0 connection, or the SQLAlchemy dialect for
+  `pandas.read_sql` and BI tools.
 
-`beacondb` embeds the whole engine, so it ships as a compiled **abi3** wheel — one per platform,
-covering CPython 3.10+:
+## Platform support
+
+Each wheel is **abi3** and covers CPython 3.10 and later.
 
 | Platform | Architectures |
 | --- | --- |
@@ -43,386 +68,44 @@ covering CPython 3.10+:
 | macOS | `arm64` (Apple silicon) |
 | Windows | `x64` |
 
-A **source distribution** is published alongside them, so `pip install beacondb` still works where
-there is no wheel — it compiles the engine instead of downloading it, which takes a long time.
+On other platforms pip builds the engine from the source distribution. This takes a long time.
+There is no Alpine (musl) wheel at this moment. Use a glibc image such as `python:3.12-slim`.
 
-**Rust and protoc install themselves.** maturin bootstraps a Rust toolchain when `cargo` is
-missing, and `protoc` — required by `prost-build` via Lance, which does not bundle it — is a
-declared build dependency (`protoc-wheel-0`) that pip installs for you. Both go into pip's
-isolated build environment, so nothing lands on your system. Opt out of the Rust bootstrap with
-`MATURIN_NO_INSTALL_RUST=1`.
+## Documentation
 
-What you *do* need is a C/C++ toolchain, because a source build uses the crate's default
-features. Those defaults link **PROJ 9.6.2 or later** for `ST_Transform`; without one the build
-compiles PROJ itself, which needs `cmake` and the `sqlite3` program. For the static,
-self-contained variant instead, pass the feature through maturin's PEP 517 hook:
+The full documentation is on the
+[Beacon documentation site](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/):
 
-```bash
-# needs cmake + sqlite3, not proj
-MATURIN_PEP517_ARGS="--features spatial-proj-bundled" pip install beacondb
-pip install beacondb --no-binary beacondb   # force source on a wheel platform
-```
+- [Getting started](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/getting-started)
+- [Querying](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/querying)
+- [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/s3)
+- [Remote catalogs](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/remote-catalogs)
+- [API reference](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/api-reference)
+- [SQL reference](https://maris-development.github.io/beacon/docs/2.1.0-rc4/sql/)
+- [Building from source](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/building)
 
-**No Alpine / musl wheel.** There is currently no musllinux wheel, so on Alpine or any musl-based
-image (`python:3.12-alpine`, `alpine`) pip falls through to the sdist and builds the whole engine
-from source. Use a glibc-based image instead; `python:3.12-slim` (Debian) is the smallest drop-in,
-gets the prebuilt wheel, and needs no other change:
+## BeaconDB or the Beacon server?
 
-```dockerfile
-FROM python:3.12-slim      # not python:3.12-alpine
-RUN pip install beacondb
-```
+| You want to | Use |
+| --- | --- |
+| Query files from a script or a notebook | BeaconDB |
+| Ship an application with an embedded engine | BeaconDB |
+| Serve datasets to many users, with access control and a web UI | The [Beacon server](https://maris-development.github.io/beacon/docs/2.1.0-rc4/getting-started) |
 
-If you must stay on Alpine, `apk add --no-cache build-base linux-headers cmake sqlite` first, then
-`pip install beacondb`. musllinux wheels are expected to return; this is a
-temporary gap.
+Both run the same engine and the same SQL. BeaconDB has no users. The process that opens the file
+has full access.
 
-## No users
+To query a Beacon server from Python, use the client package
+[`beacon-api`](https://pypi.org/project/beacon-api/), not `beacondb`. `beacon-api` connects to a
+server. `beacondb` runs the engine in your process.
 
-The embedded database has no users. The process that opens the file has full access.
-The Beacon server owns users and roles.
+## Contribute
 
-## One file, one handle
+Report a bug or request a feature in the
+[issue tracker](https://github.com/maris-development/beacon/issues). The source of this package is
+in [`beacon-db/beacon-db-py`](https://github.com/maris-development/beacon/tree/main/beacon-db/beacon-db-py).
 
-The container file is held under an exclusive lock, so one process opens one `beacon.db`.
-A second `connect()` to the same path in the same process returns the same underlying
-database (sharing its lock); from another process it raises `OperationalError`. Use
-`cursor()` for an independent result slot.
+## License
 
-`connect(read_only=True)` opens a **read-only** handle: every write — DDL/DML and beacon's
-side-effecting statements (`ATTACH`, `CREATE SECRET`, `INSERT`, …) — is refused, while `SELECT`
-and `SHOW …` work. (The file is still opened exclusively, so this is a per-connection writability
-guarantee, not multi-process concurrency yet.)
-
-## SQL in, results out
-
-`sql()`, `query()`, `table()` and `view()` return a **relation**: a query that has been built
-but not yet run. You shape it in SQL, and nothing touches the engine until a terminal method:
-
-```python
-rel = con.sql("""
-    SELECT user_id, count(*) AS n
-    FROM events
-    WHERE kind = 'click'
-    GROUP BY user_id
-    ORDER BY n DESC
-    LIMIT 10
-""")
-
-rel.sql              # inspect the SQL — runs nothing
-rel.explain()        # the logical + physical plan, still without running the query
-rel.explain(analyze=True)  # run it and annotate each operator with rows/time/bytes
-rel.df()             # now it runs
-```
-
-Relational method chaining (`.filter()`, `.aggregate()`, `.join()`, …) is not currently
-exposed — write the SQL instead. Inspecting `rel.sql`, `rel.columns` or `rel.types` stays
-free, so you can check a query before paying to run it.
-
-The dialect is the one the Beacon server speaks, and the documentation site covers it:
-the [SQL reference](https://maris-development.github.io/beacon/docs/latest/sql/) for the
-statements, and the
-[function reference](https://maris-development.github.io/beacon/docs/latest/sql/function-reference)
-for every function. The `latest` path always resolves to the current release.
-
-### Streaming large results
-
-`.arrow()`/`.df()`/`.pl()` collect the whole result into memory. For a result too big for that,
-`.record_batch()` returns a **`pyarrow.RecordBatchReader`** that pulls batches from the engine on
-demand — the GIL is released during each pull — so memory stays bounded:
-
-```python
-reader = con.read_parquet("huge/*.parquet").record_batch()   # nothing pulled yet
-for batch in reader:                                          # one batch at a time
-    process(batch)
-
-con.sql("SELECT * FROM obs").record_batch(50_000)            # ~50k rows per batch
-```
-
-`record_batch(batch_size)` re-chunks to roughly that many rows; omit it for the engine's native
-batches (zero-copy). `fetch_record_batch` and `fetch_arrow_reader` are aliases. Each call runs the
-query afresh.
-
-## Reading files, and beacon's own formats
-
-The readers are beacon's table functions, surfaced as methods. Every one returns a lazy
-relation:
-
-```python
-con.read_parquet("obs/*.parquet").df()
-con.read_hdf5("data.h5").df()   # netCDF-4 is HDF5; plain HDF5 (array datasets) reads too
-con.read_csv("stations.csv"); con.read_zarr(...); con.read_delta(...); con.list_datasets()
-
-# to filter or aggregate, call the reader as a table function in SQL
-con.sql("SELECT * FROM read_parquet('obs/*.parquet') WHERE depth <= 100").df()
-```
-
-They are resolved from the catalog (`beacon.system.table_functions`), so *any* table
-function beacon registers is a method — `con.table_functions()` lists them, and new ones
-appear with no client update. `con.read(fn, *args)` is the general form.
-
-**Reader options.** Format options can be passed positionally or by keyword. Keyword options are
-matched by name to the reader's declared parameters (from the catalog), so you set the one you
-mean without counting slots, and the universal `columns=[...]` keyword projects just those columns:
-
-```python
-con.read_csv("stations.csv", delimiter=";")                 # a named format option
-con.read_parquet("obs/*.parquet", columns=["depth", "temp"]) # project columns as you read
-```
-
-HDF5 is read through the same path (netCDF-4 *is* HDF5): `con.read_hdf5("data.h5")`, and
-`.h5`/`.hdf5` files also work as external tables —
-`CREATE EXTERNAL TABLE t STORED AS H5 LOCATION 'data.h5'` (or `STORED AS HDF5`, or a `*.h5`
-glob).
-
-## Writing files
-
-```python
-rel.to_parquet("out.parquet")
-rel.to_csv("out.csv")
-rel.to_arrow_ipc("out.arrow")
-rel.to_netcdf("out.nc")                      # a real NetCDF-4 file
-rel.to_hdf5("out.h5")                        # NetCDF-4 is HDF5 — same writer, HDF5 name
-rel.to_nd_netcdf("grid.nc", ["depth"])       # multi-dimensional
-rel.to_geoparquet("pts.parquet", longitude="lon", latitude="lat")
-rel.to_odv("out.zip", longitude="lon", latitude="lat",       # Ocean Data View archive
-           depth="pres", time="juld", key="platform")
-```
-
-`to_odv` infers the ODV layout from the schema — columns matching ODV's standard headers become
-the longitude/latitude/depth/time/key columns, the rest are classified as data columns (those with
-a `<col>_qf`/`<col>_qc` flag companion) or metadata. Since most data doesn't use ODV's exact header
-names, map them explicitly as above (`qf_schema=` overrides the quality-flag schema, default
-`SEADATANET`). A mapped column the schema lacks fails clearly at write time.
-
-Local paths only for now; a `scheme://` destination raises `NotSupportedError`.
-
-## Bringing Python data in
-
-Register a pandas / pyarrow / polars frame (or any Arrow object, or a beacondb relation) as a
-table queryable by name:
-
-```python
-import pandas as pd
-con.register("events", pd.DataFrame({"a": [1, 2, 3]}))
-con.sql("SELECT sum(a) FROM events").fetchall()
-con.unregister("events")
-```
-
-By default the table is **session-only** — held in memory for the process, never written into
-`beacon.db` (copying the file does not carry it, reopening does not see it). Pass
-`persist=True` to write it into `beacon.db` as a managed table instead, so it survives a reopen
-and travels with the file:
-
-```python
-con.register("kept", pd.DataFrame({"x": [1, 2, 3]}), persist=True)
-```
-
-`persist=True` is real DDL: a read-only connection refuses it, and it refuses to overwrite an
-existing table (drop it first to replace). `register()` needs `pyarrow` installed either way.
-
-To add rows to an **existing** managed table, `con.append(name, frame)` (an `INSERT INTO`):
-
-```python
-con.append("obs", pd.DataFrame({"a": [4, 5]}))   # appends; errors if `obs` doesn't exist
-```
-
-## Attaching another Beacon (remote catalogs)
-
-Point beacondb at a running **beacon-server** server and mirror its whole catalog under a local
-name — every remote schema and table becomes queryable as `name.schema.table`, in the usual
-`ATTACH` style:
-
-```python
-con.attach("lake", "beacon://datalake.example.org:50051",
-           username="analyst", password=…, tls=True)   # or token=… , or nothing for anonymous
-
-con.sql("SELECT platform, avg(temperature) AS t "
-        "FROM lake.public.obs WHERE depth < 100 GROUP BY platform").df()
-
-# join LOCAL data against a REMOTE table in one statement
-con.sql("SELECT l.*, r.temp FROM local_tbl l JOIN lake.public.argo r ON l.id = r.id").df()
-
-con.attached()        # ['lake']
-con.detach("lake")    # True
-```
-
-The same thing works as **SQL**, so it reaches any entry point (the beacon-server server, CLI,
-SQLAlchemy), not just this binding — `con.attached()` reflects either path:
-
-```python
-con.execute("ATTACH 'beacon://datalake.example.org:50051' AS lake "
-            "WITH ('username' 'analyst', 'password' '…', 'tls' 'true')")
-con.execute("DETACH lake")
-```
-
-## Secrets for object stores (S3, GCS, Azure)
-
-Give beacon credentials for a cloud object store as a named, scoped `SECRET` — instead
-of environment variables. A `read_parquet('s3://…')` then resolves the best-matching secret by
-longest scope prefix:
-
-```python
-con.execute("CREATE SECRET my_s3 (TYPE S3, KEY_ID '…', SECRET '…', "
-            "REGION 'eu-west-1', SCOPE 's3://my-bucket')")
-con.read_parquet("s3://my-bucket/obs/*.parquet").df()   # uses my_s3
-
-con.sql("SHOW SECRETS").df()      # name, type, scope, option_keys, persistent — never values
-con.execute("DROP SECRET my_s3")
-```
-
-`TYPE` is `S3`/`GCS`/`AZURE`/`HTTP`; `SCOPE` defaults to the whole backend (`s3://`) so one secret
-can be the default and a longer scope overrides it per bucket. The conventional `CREATE SECRET`
-parameter names (`KEY_ID`, `SECRET`, `REGION`, `SESSION_TOKEN`, `ENDPOINT`, …) map to
-`object_store` config keys, and
-any native `object_store` key works directly.
-
-**Session vs. persistent.** By default a secret is session-only (in memory for the process). A
-`CREATE PERSISTENT SECRET` is written **into the `beacon.db` file, encrypted**, so a copied file
-carries its own cloud access — the piece that makes the single-file story reach external data:
-
-```python
-con = beacondb.connect("beacon.db", secrets_key=…)   # base64 32-byte key (or $BEACON_SECRETS_KEY)
-con.execute("CREATE PERSISTENT SECRET my_s3 (TYPE S3, KEY_ID '…', SECRET '…', SCOPE 's3://bucket')")
-# reopen later with the same key -> my_s3 is still there
-```
-
-Persisting requires a master key (`secrets_key=` or `BEACON_SECRETS_KEY`) — beacon **refuses to
-write a plaintext credential to disk** — and a file-backed database (not `:memory:`). Credential
-values are encrypted with XChaCha20-Poly1305; only the name/type/scope are stored in the clear.
-Like `ATTACH`, this is also plain SQL, so the server/CLI/SQLAlchemy get it too.
-
-**Remote-Beacon credentials, too.** A `TYPE BEACON` secret stores the credentials for a remote
-Beacon (`ATTACH`), so you keep them in one place — and can `PERSISTENT` them into the file — instead
-of inlining them on every attach:
-
-```python
-con.execute("CREATE SECRET lake (TYPE BEACON, USERNAME 'analyst', PASSWORD '…')")   # or TOKEN '…'
-con.attach("lake", "beacon://datalake:50051", secret="lake")     # or WITH ('secret' 'lake') in SQL
-con.execute("DROP SECRET lake")                                   # remove it from the store
-```
-
-`secret=` is mutually exclusive with inline `token`/`username`/`password`, and only a `TYPE BEACON`
-secret can be used for an attach. Any secret is removed with `DROP SECRET <name>` (which also
-deletes its persisted copy).
-
-It runs over **Arrow Flight SQL**, and the DataFusion federation optimizer pushes the largest
-federatable sub-plan — filters, projections, aggregates, and joins *between* remote tables — down
-to the remote, which executes it on its full engine (its own readers, managed tables, even its own
-federated sources) and streams back only the reduced result. So the heavy scan stays on the
-datalake; your laptop gets the answer.
-
-`attach` contacts the remote immediately to enumerate its schemas and tables, so an unreachable or
-unauthorized endpoint fails there, not on first query. The listing is a snapshot — re-attach to
-pick up tables created on the remote afterward; each table's schema resolves lazily on first use.
-
-Credentials are either a `username`/`password` pair (sent as HTTP Basic, validated against the
-remote's auth store — the durable choice) or a bearer `token` (not both); omit both only if the
-remote allows anonymous access. The remote enforces its own RBAC against whoever you authenticate
-as — unlike local file access, this *is* a governed boundary. Every remote call (enumeration,
-schema fetch, and each pushed-down scan) carries the credential. `url` accepts
-`beacon://`/`grpc://`/`http(s)://` or a bare `host:port`; `tls=True` (or an `https://` url) uses TLS.
-
-## Beacon extras
-
-Beyond SQL, the connection exposes beacon's own surface:
-
-```python
-# beacon's structured (non-SQL) query — the payload the HTTP API and TS client use
-con.json_query({
-    "select": ["depth", "temperature"],
-    "from": "obs",
-    "filter": {"column": "depth", "gt_eq": 50, "lt_eq": 100},
-    "sort_by": [{"Desc": "depth"}],
-    "limit": 5,
-}).df()
-
-con.list_tables()            # user tables in the default schema
-con.functions()              # a relation over beacon.system.functions
-con.table_functions()        # the read_* / list_datasets names
-con.metrics()                # per-query execution metrics; con.metrics(query_id=…) to narrow
-con.refresh("ext_table")     # re-list an external table / rebuild a materialized view
-```
-
-`SUMMARIZE` profiles a table or query — one row per column with min/max, distinct count, avg/std
-(numeric columns), non-null count, and null percentage — the first thing to run on a new dataset:
-
-```python
-con.sql("SUMMARIZE obs").df()
-con.sql("SUMMARIZE SELECT * FROM read_parquet('s3://bucket/obs/*.parquet')").df()
-```
-
-Beyond that, beacon inherits DataFusion's *friendly SQL* extensions: `SELECT * EXCLUDE (col)`
-/ `REPLACE (…)`, `GROUP BY ALL`, `QUALIFY`, `UNION BY NAME`, `FROM`-first (`FROM t SELECT …`),
-`DESCRIBE`, `SHOW TABLES`/`SHOW COLUMNS`, list literals, and trailing commas all work.
-
-## Building from source
-
-`beacondb` embeds the whole engine, so building the wheel needs the native toolchain the engine
-links — not just a Rust compiler:
-
-- **protoc** (Lance generates protobuf at build time)
-- **PROJ 9.6.2+** and pkg-config (the `ST_Transform` spatial function links it). Without one, the
-  build compiles PROJ from source, which needs `cmake` and the `sqlite3` program
-- a Rust toolchain — **1.94 or later**, enforced by `rust-version` in the workspace `Cargo.toml`
-
-Beacon reads and writes NetCDF and HDF5 with a pure-Rust library, so the build needs no netCDF or
-HDF5 library.
-
-```bash
-# macOS
-brew install protobuf proj pkg-config
-# Debian/Ubuntu
-sudo apt-get install -y protobuf-compiler libproj-dev pkg-config
-
-pip install maturin
-maturin develop            # build + install into the current venv (debug)
-maturin build --release    # produce a wheel in ./target/wheels (or --out dist)
-```
-
-The wheel is **abi3** (`cp310-abi3`), so one wheel per platform covers CPython 3.10+. It ships
-`py.typed` and `_beacondb.pyi` type stubs — including the catalog-driven `read_*` readers — so
-editors get completion.
-
-**Portable wheels (`spatial-proj-bundled`).** Distributable wheels link PROJ *statically*,
-compiling it from source, so the wheel carries it and needs no system library. This is the only
-way to ship a portable **Windows** wheel:
-
-```bash
-# needs protoc, cmake and sqlite3
-maturin build --release --features spatial-proj-bundled
-```
-
-A static PROJ embeds its CRS database (`proj.db`) inside the library, so `ST_Transform` works out
-of the wheel with no `PROJ_DATA` and no data files beside it.
-
-CI (`.github/workflows/publish-beacondb.yml`, triggered by the release tag `v*`, or by a
-`beacondb-v*` tag for a beacondb-only release) builds this way for Linux (manylinux_2_34,
-x86_64 + aarch64), macOS (arm64), and Windows (x64), then publishes to PyPI via trusted
-publishing. The Linux wheels add `vendored-openssl` for the MySQL/PostgreSQL drivers. Local
-`maturin develop` stays **dynamic** (links system libs) since it's much faster to iterate on.
-
-Two honest caveats: the wheel is **large** (60-90 MB, by platform — it contains a full
-DataFusion/Lance/netCDF engine), and there is **no minimal build** yet. `beacon-core` compiles every format
-unconditionally; cargo feature gates that would let a slim wheel drop netCDF/GDAL/TIFF are still
-to be added (see the plan).
-
-## SQLAlchemy
-
-A `beacondb://` dialect ships with the package (`pip install "beacondb[sqlalchemy]"`), so the
-SQLAlchemy ecosystem — `pandas.read_sql`, reflection, notebooks, BI tools — works out of the box:
-
-```python
-from sqlalchemy import create_engine, text
-engine = create_engine("beacondb:///beacon.db")     # or "beacondb://" for in-memory
-# options ride on the URL query:
-#   beacondb:///beacon.db?read_only=true&datasets=/data
-# a user name or password in the URL raises an error: the embedded database has no users
-
-import pandas as pd
-pd.read_sql("SELECT platform, avg(temperature) AS t FROM obs GROUP BY platform", engine)
-```
-
-Reflection (`inspect(engine).get_table_names()`, `get_columns(...)`, `has_table(...)`) is answered
-from beacon's `information_schema`. The engine is autocommit — `commit()`/`rollback()` are no-ops,
-since beacon has no multi-statement transactions.
+BeaconDB is licensed under the
+[GNU Affero General Public License v3.0](https://github.com/maris-development/beacon/blob/main/LICENSE).

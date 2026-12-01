@@ -2,12 +2,26 @@
 
 Beacon runs SQL through DataFusion. A SQL query goes to the same endpoint as a JSON query:
 
-```http
+::: code-group
+
+```http [HTTP]
 POST /api/query
 Content-Type: application/json
 
 { "sql": "SELECT time, temperature FROM default LIMIT 10" }
 ```
+
+```python [Python SDK]
+from beacon_api import Client
+
+client = Client("https://beacon.example.com")
+df = client.sql_query("SELECT time, temperature FROM default LIMIT 10").to_pandas_dataframe()
+```
+
+:::
+
+The Python tab uses the [Python SDK](/docs/2.1.0-rc4/connect/python) (`pip install beacon-api`).
+The later examples on this page use the same `client`.
 
 :::warning
 SQL is on by default. Set the environment variable `BEACON_ENABLE_SQL=false` to switch it off. A
@@ -18,13 +32,24 @@ request with `"sql": "..."` then returns an error.
 
 List the available tables:
 
-```http
+::: code-group
+
+```http [HTTP]
 GET /api/tables
 ```
 
+```python [Python SDK]
+tables = client.list_tables()
+print(list(tables))
+```
+
+:::
+
 Run a SQL query on a table:
 
-```http
+::: code-group
+
+```http [HTTP]
 POST /api/query
 Content-Type: application/json
 
@@ -34,11 +59,27 @@ Content-Type: application/json
 }
 ```
 
+```python [Python SDK]
+client.sql_query(
+    "SELECT time, latitude, longitude, temperature FROM default WHERE temperature > 5 LIMIT 1000"
+).to_csv("result.csv")
+```
+
+:::
+
 Inspect the schema of the table:
 
-```http
+::: code-group
+
+```http [HTTP]
 GET /api/table-schema?table_name=default
 ```
+
+```python [Python SDK]
+schema = client.list_tables()["default"].get_table_schema_arrow()
+```
+
+:::
 
 ## Query files directly
 
@@ -106,7 +147,9 @@ signatures.
 See [Querying, Output formats](/docs/2.1.0-rc4/api/querying/#output-formats) for the full list. Put
 `output` next to `sql` in the same request body:
 
-```http
+::: code-group
+
+```http [HTTP]
 POST /api/query
 Content-Type: application/json
 
@@ -120,16 +163,32 @@ Content-Type: application/json
 }
 ```
 
+```python [Python SDK]
+client.sql_query(
+    "SELECT longitude, latitude, time, temperature FROM default LIMIT 100000"
+).to_geoparquet("points.parquet", "longitude", "latitude")
+```
+
+:::
+
 ## Explain and metrics
 
 Get the physical plan of a SQL query:
 
-```http
+::: code-group
+
+```http [HTTP]
 POST /api/explain-query
 Content-Type: application/json
 
 { "sql": "SELECT * FROM default LIMIT 10" }
 ```
+
+```python [Python SDK]
+plan = client.sql_query("SELECT * FROM default LIMIT 10").explain()
+```
+
+:::
 
 Fetch the metrics after the query. The query ID comes from the `x-beacon-query-id` response header:
 

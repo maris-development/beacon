@@ -33,7 +33,7 @@ briefly backed managed tables in 1.7 has been removed. Managed table data and
 definitions live in Beacon's single-file `db://` store (`beacon.db`). Iceberg
 support will return as an **external** table source (read-in-place), rather than
 as a managed-table engine. The full reference is in
-[CREATE TABLE (Managed)](/docs/1.8.0/sql/managed-tables).
+[CREATE TABLE (Managed)](/docs/2.0.2/sql/managed-tables).
 
 ## Delta Lake
 
@@ -58,7 +58,7 @@ OPTIONS ('version' '12');
 Beacon reads the Delta transaction log to resolve exactly which Parquet files
 make up the current (or a historical) version, and injects its own object store
 so local and S3 Delta tables both work through the same path. See the
-[Delta Lake chapter](/docs/1.8.0/data-lake/delta-lake).
+[Delta Lake chapter](/docs/2.0.2/formats/delta-lake).
 
 ## Query PostgreSQL and MySQL directly
 
@@ -89,7 +89,7 @@ GROUP BY o.region;
 The `password` option is **encrypted at rest** with a deployment master key
 (`BEACON_SECRETS_KEY`) and never returned by the API. This is built on
 DataFusion's federation layer — the same pushdown mechanism behind 1.7's remote
-tables. See the [SQL Databases chapter](/docs/1.8.0/data-lake/sql-databases).
+tables. See the [SQL Databases chapter](/docs/2.0.2/data-sources/sql-databases).
 
 ## Crawlers — automatic external-table discovery
 
@@ -108,7 +108,7 @@ SHOW CRAWLERS;
 
 Crawlers support partition detection and triggers, and can be managed over admin
 REST endpoints (and from the new web UI). See the
-[Crawlers chapter](/docs/1.8.0/data-lake/crawlers).
+[Crawlers chapter](/docs/2.0.2/server/crawlers).
 
 ## A bundled admin web UI
 
@@ -125,13 +125,13 @@ download, and an **Explain** plan tree — plus pages to manage tables, datasets
 crawlers, and external tables. The UI is admin-only (gated by the
 `BEACON_ADMIN_USERNAME` / `BEACON_ADMIN_PASSWORD` credentials) and is built
 entirely on the new TypeScript SDK. See the
-[Admin Web UI guide](/docs/1.8.0/connect/web-admin-ui).
+[Admin Web UI guide](/docs/2.0.2/connect/web-admin-ui).
 
 ## New clients: a TypeScript SDK and a Python CLI
 
 Two new ways to talk to Beacon from outside the browser:
 
-- **`@beacon/client`** — an isomorphic [**TypeScript/JavaScript SDK**](/docs/1.8.0/connect/beacon-typescript-sdk)
+- **`@beacon/client`** — an isomorphic [**TypeScript/JavaScript SDK**](/docs/2.0.2/connect/typescript)
   for Node.js and the browser. It runs SQL or the JSON DSL, decodes the
   zstd-compressed Arrow result stream into plain JS objects, and ships an EF
   Core / LINQ-style fluent query builder:
@@ -145,7 +145,7 @@ Two new ways to talk to Beacon from outside the browser:
     .execute();
   ```
 
-- **`beacon-datalake-cli`** — a [**Python terminal client**](/docs/1.8.0/connect/beacon-cli)
+- **`beacon-datalake-cli`** — a [**Python terminal client**](/docs/2.0.2/connect/cli)
   with an interactive REPL and one-shot subcommands. Run SQL, explore
   tables/datasets/schemas, render results in the terminal, and export to CSV,
   Parquet, Arrow IPC, or NetCDF without leaving the shell.
@@ -178,7 +178,7 @@ open until you turn it on, and anonymous access is configurable — assign roles
 the built-in `anonymous` user to control what unauthenticated callers can read.
 For single sign-on, Beacon validates **OIDC bearer tokens** (`BEACON_OIDC_*`),
 taking the identity and role names from the token while still owning the grants.
-Full details are in the [Access Control guide](/docs/1.8.0/security/access-control).
+Full details are in the [Access Control guide](/docs/2.0.2/security/access-control).
 
 ## EXPLAIN ANALYZE over the API
 
@@ -186,7 +186,7 @@ Performance work gets a new endpoint: `POST /api/explain-analyze-query` **runs**
 a query and returns the physical plan annotated with per-operator runtime metrics
 — rows, bytes, and time per node — the analog of SQL `EXPLAIN ANALYZE`. It sits
 alongside the existing `POST /api/explain-query` (plan only, no execution). See
-the [API querying chapter](/docs/1.8.0/api/querying/).
+the [API querying chapter](/docs/2.0.2/api/querying/).
 
 ## Under the hood
 

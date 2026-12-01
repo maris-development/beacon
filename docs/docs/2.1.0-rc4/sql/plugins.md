@@ -2,7 +2,7 @@
 description: Beta. Add functions, file formats and table types to Beacon with INSTALL and UNINSTALL. Install a plugin from a file, a web server or a GitHub release.
 ---
 
-# Plugins <Badge type="warning" text="beta" />
+# Plugins <Badge type="warning" text="beta" /> <Badge type="info" text="server only" />
 
 ::: warning Beta. In development
 Plugins are in development. The plugin format, the SQL statements and the SDK can change in a

@@ -1,8 +1,14 @@
 ---
-description: Build the BeaconDB wheel from source. This page covers the native toolchain that the engine links, and the portable wheel build.
+description: Beta. Build the BeaconDB wheel from source. This page covers the native toolchain that the engine links, and the portable wheel build.
 ---
 
-# Building from source
+# Building from source <Badge type="warning" text="beta" />
+
+::: warning Beta. In development
+BeaconDB is in beta. The Python API and the `beacon.db` file format can change in a new release
+without notice. Report problems in the
+[Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
 
 `beacondb` holds the whole engine. A build of the wheel therefore needs the native toolchain that the
 engine links. A Rust compiler alone is not enough:

@@ -1,10 +1,16 @@
 ---
-description: Attach a Beacon Data Lake as a catalog in BeaconDB. Query it as name.schema.table, with Flight SQL pushdown.
+description: Beta. Attach a Beacon server as a catalog in BeaconDB. Query it as name.schema.table, with Flight SQL pushdown.
 ---
 
-# Remote catalogs
+# Remote catalogs <Badge type="warning" text="beta" />
 
-Point BeaconDB at a **Beacon Data Lake**. BeaconDB mirrors the whole catalog under a local name. You
+::: warning Beta. In development
+BeaconDB is in beta. The Python API and the `beacon.db` file format can change in a new release
+without notice. Report problems in the
+[Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
+
+Point BeaconDB at a **Beacon server**. BeaconDB mirrors the whole catalog under a local name. You
 can then query every remote schema and table as `name.schema.table`:
 
 ```python
@@ -26,8 +32,8 @@ con.detach("lake")    # True
 This feature runs over **Arrow Flight SQL**. The DataFusion federation optimizer pushes the largest
 sub-plan down to the remote server. The sub-plan holds filters, projections, aggregates and joins
 *between* remote tables. The remote server runs the sub-plan on its full engine. It then streams back
-only the reduced result. The large scan therefore stays on the data lake. Your laptop gets the
-answer.
+only the reduced result. The large scan therefore stays on the remote server. Your machine gets
+only the answer.
 
 `attach` contacts the remote server at once. It lists the schemas and tables. An unreachable or
 unauthorized endpoint therefore fails at that moment, not at the first query. The list is a
@@ -38,10 +44,10 @@ schema of each table at the first use.
 
 Authenticate with a `username` and `password` pair for HTTP Basic, or with a bearer `token`. Do not
 give both. Omit both only if the remote server allows anonymous access. The remote server applies its
-own [RBAC](/docs/2.0.2/security/access-control) to your identity. Local file access has no such
-boundary. This connection *does* have one.
+own [access control](/docs/2.1.0-rc4/security/access-control) to your identity. BeaconDB has no
+users for local files, but the remote server decides what your identity can read.
 
-You can also store the credentials as a [secret](/docs/2.0.2/beacondb/python/secrets). Then
+You can also store the credentials as a [secret](/docs/2.1.0-rc4/beacondb/secrets). Then
 reference the secret:
 
 ```python
@@ -49,10 +55,9 @@ con.execute("CREATE SECRET lake (TYPE BEACON, USERNAME 'analyst', PASSWORD '…'
 con.attach("lake", "beacon://datalake:50051", secret="lake")
 ```
 
-## Also SQL
+## Attach with SQL
 
-The same works in SQL. Every entry point therefore supports it. `con.attached()` shows the result of
-both paths:
+The same works as a SQL statement. `con.attached()` shows the catalogs of both methods:
 
 ```python
 con.execute("ATTACH 'beacon://datalake:50051' AS lake "
@@ -60,4 +65,4 @@ con.execute("ATTACH 'beacon://datalake:50051' AS lake "
 con.execute("DETACH lake")
 ```
 
-See the shared [`ATTACH` reference](/docs/2.0.2/beacondb/sql/remote-tables).
+See the shared [`ATTACH` reference](/docs/2.1.0-rc4/data-sources/attach).

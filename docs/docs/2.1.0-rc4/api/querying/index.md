@@ -75,6 +75,8 @@ process.
 
 Client libraries:
 
+- Python SDK: [`execute_streaming()`](/docs/2.1.0-rc4/connect/python#stream-large-results). It
+  returns a `RecordBatchStreamReader` over this stream.
 - Python: [PyArrow `open_stream` / `RecordBatchStreamReader`](https://arrow.apache.org/docs/python/ipc.html)
 - Rust: [`arrow-ipc` `StreamReader`](https://docs.rs/arrow-ipc/latest/arrow_ipc/reader/struct.StreamReader.html)
 - C++: [`RecordBatchStreamReader`](https://arrow.apache.org/docs/cpp/ipc.html)

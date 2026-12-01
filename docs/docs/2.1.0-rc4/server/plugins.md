@@ -2,7 +2,7 @@
 description: Beta. Extend a Beacon server with plugins. Add SQL functions, native functions, file formats and table types. Start a new plugin from the beacon-plugin-template repository.
 ---
 
-# Plugins <Badge type="warning" text="beta" />
+# Plugins <Badge type="warning" text="beta" /> <Badge type="info" text="server only" />
 
 ::: warning Beta. In development
 Plugins are in development. The plugin format, the SQL statements and the SDK can change in a

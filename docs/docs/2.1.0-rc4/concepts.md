@@ -63,6 +63,10 @@ encrypts a persistent secret into the `beacon.db` file. See [Secrets](/docs/2.1.
 The datasets store takes no secret. A server reads it from one place, local or one bucket, chosen
 at startup from [configuration](/docs/2.1.0-rc4/server/configuration).
 
+A server can also serve tables from other buckets. A super-user creates a storage secret and an
+external table for each bucket. Clients then query the tables by name. See
+[Read another bucket](/docs/2.1.0-rc4/data-sources/object-storage#read-another-bucket).
+
 ## SQL and JSON
 
 You can write every query in **SQL**. The server also accepts an equal **JSON** query form over its

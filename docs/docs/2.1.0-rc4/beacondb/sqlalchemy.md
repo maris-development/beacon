@@ -1,17 +1,23 @@
 ---
-description: The beacondb:// SQLAlchemy dialect. Use pandas.read_sql, reflection, notebooks and BI tools against an embedded beacondb.
+description: Beta. The beacondb:// SQLAlchemy dialect. Use pandas.read_sql, reflection, notebooks and BI tools against an embedded beacondb.
 ---
 
-# SQLAlchemy
+# SQLAlchemy <Badge type="warning" text="beta" />
 
-The package includes a `beacondb://` dialect. Install it with
-`pip install "beacondb[sqlalchemy]"`. The SQLAlchemy ecosystem then works at once. This covers
+::: warning Beta. In development
+BeaconDB is in beta. The Python API and the `beacon.db` file format can change in a new release
+without notice. Report problems in the
+[Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
+
+The package includes a `beacondb://` dialect. `pip install beacondb` also installs SQLAlchemy.
+The SQLAlchemy ecosystem therefore works at once. This covers
 `pandas.read_sql`, reflection, notebooks and BI tools:
 
 ```python
 from sqlalchemy import create_engine
 engine = create_engine("beacondb:///beacon.db")     # or "beacondb://" for in-memory
-# options ride on the URL query:
+# give the connect options in the URL query:
 #   beacondb:///beacon.db?read_only=true&datasets=/data
 
 import pandas as pd

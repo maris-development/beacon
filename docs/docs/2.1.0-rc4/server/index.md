@@ -1,5 +1,5 @@
 ---
-description: Register the data a Beacon node serves. Datasets and formats, tables and views, crawlers, and sources outside the node.
+description: Register the data a Beacon server serves. Datasets and formats, tables and views, crawlers, and sources outside the server.
 ---
 
 # Server setup
@@ -16,10 +16,10 @@ at query time. A managed table is the one exception. Beacon owns those rows.
 |---|---|
 | **[Datasets & formats](/docs/2.1.0-rc4/server/datasets)** | Which files Beacon recognizes, and what each format supports |
 | **[Tables & views](/docs/2.1.0-rc4/data-sources/)** | Giving files names: external tables, views, materialized views, crawlers, managed tables |
-| **[Other sources](/docs/2.1.0-rc4/data-sources/object-storage)** | Data the node does not hold: a bucket, a Postgres database, another Beacon node |
+| **[Other sources](/docs/2.1.0-rc4/data-sources/object-storage)** | Data the server does not hold: a bucket, a Postgres database, another Beacon server |
 | **[Plugins](/docs/2.1.0-rc4/server/plugins)** | New functions, file formats and table types, without a new Beacon release |
 
-Before this, [deploy the node](/docs/2.1.0-rc4/getting-started) and
+Before this, [deploy the server](/docs/2.1.0-rc4/getting-started) and
 [configure it](/docs/2.1.0-rc4/server/configuration). After it,
 [decide who may read what](/docs/2.1.0-rc4/security/access-control) and
 [point clients at it](/docs/2.1.0-rc4/connect/python).
