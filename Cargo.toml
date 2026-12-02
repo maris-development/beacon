@@ -197,3 +197,25 @@ inherits = "release"
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
+
+# The Delta and SQL database crates compile for size, to keep the wheel below the PyPI limit.
+[profile.release-wheel.package]
+deltalake = { opt-level = "s" }
+deltalake-core = { opt-level = "s" }
+buoyant_kernel = { opt-level = "s" }
+buoyant_kernel_engine = { opt-level = "s" }
+beacon-delta = { opt-level = "s" }
+beacon-sql-databases = { opt-level = "s" }
+datafusion-table-providers = { opt-level = "s" }
+datafusion-table-providers-common = { opt-level = "s" }
+datafusion-table-providers-mysql = { opt-level = "s" }
+datafusion-table-providers-postgres = { opt-level = "s" }
+mysql_async = { opt-level = "s" }
+mysql_common = { opt-level = "s" }
+tokio-postgres = { opt-level = "s" }
+postgres-types = { opt-level = "s" }
+postgres-protocol = { opt-level = "s" }
+postgres-native-tls = { opt-level = "s" }
+bb8 = { opt-level = "s" }
+bb8-postgres = { opt-level = "s" }
+sea-query = { opt-level = "s" }
