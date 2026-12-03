@@ -63,7 +63,10 @@ fn grid_batch() -> RecordBatch {
             Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
             grid.clone(),
         ),
-        column(Arc::new(StringArray::from(vec!["S1"])), Dimensions::scalar()),
+        column(
+            Arc::new(StringArray::from(vec!["S1"])),
+            Dimensions::scalar(),
+        ),
     ];
     let batch = NdRecordBatch::try_new(logical(), columns, grid).unwrap();
     encode_nd_record_batch(&batch).unwrap()
@@ -413,4 +416,20 @@ async fn the_plan_has_the_nd_nodes() {
     for node in ["NdBroadcastExec", "NdSourceExec", "NdFilterExec"] {
         assert!(plan.contains(node), "{plan}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn count_star_counts_the_grid_cells() {
+    let factory = NdProbeFactory::new(2);
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session(factory).await;
+    assert_eq!(sql_rows(&ctx, "SELECT COUNT(*) FROM t").await, ["12"]);
+    // The plugin reads all columns, to give the grid size.
+    assert_eq!(*probe.projections.lock().unwrap(), vec![None]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn count_star_of_no_batch_is_zero() {
+    let ctx = nd_session(NdProbeFactory::new(0)).await;
+    assert_eq!(sql_rows(&ctx, "SELECT COUNT(*) FROM t").await, ["0"]);
 }

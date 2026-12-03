@@ -4,10 +4,19 @@ use std::sync::Arc;
 
 use beacon_datafusion_ext::nd::encoding::{is_nd_encoded, logical_schema};
 use beacon_nd_execution::exec::{NdBroadcastExec, NdSourceExec};
+use beacon_plugin_formats::count_batches;
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{exec_err, plan_err};
-use datafusion::error::Result;
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::TaskContext;
+use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use datafusion::physical_plan::{
+    DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
+    PlanProperties, SendableRecordBatchStream,
+};
+use futures::{StreamExt, TryStreamExt};
 
 /// What the scan of a plugin table returns.
 #[derive(Debug, Clone)]
@@ -50,10 +59,11 @@ fn columns(schema: &Schema) -> String {
 
 /// Fails when the plugin plan does not return the columns `want`, in that order.
 pub(crate) fn check_plan_schema(table: &str, want: &Schema, got: &Schema) -> Result<()> {
-    let equal = want.fields().len() == got.fields().len()
-        && want.fields().iter().zip(got.fields()).all(|(want, got)| {
-            want.name() == got.name() && want.data_type() == got.data_type()
-        });
+    let equal =
+        want.fields().len() == got.fields().len()
+            && want.fields().iter().zip(got.fields()).all(|(want, got)| {
+                want.name() == got.name() && want.data_type() == got.data_type()
+            });
     if equal {
         return Ok(());
     }
@@ -80,4 +90,82 @@ pub(crate) fn nd_plan(
     check_plan_schema(table, &want, &plan.schema())?;
     let source = Arc::new(NdSourceExec::try_new(plan)?);
     Ok(Arc::new(NdBroadcastExec::try_new(source)?))
+}
+
+/// The scan of an nd table that reads no column, such as `COUNT(*)`.
+///
+/// The input is the plugin scan of all columns. Each nd batch becomes a batch of no
+/// column, with the grid size as its row count.
+#[derive(Debug, Clone)]
+pub(crate) struct NdGridCountExec {
+    input: Arc<dyn ExecutionPlan>,
+    properties: Arc<PlanProperties>,
+}
+
+impl NdGridCountExec {
+    pub(crate) fn new(input: Arc<dyn ExecutionPlan>) -> Self {
+        let schema = Arc::new(Schema::empty());
+        let partitions = input.output_partitioning().partition_count();
+        let properties = Arc::new(PlanProperties::new(
+            EquivalenceProperties::new(schema),
+            Partitioning::UnknownPartitioning(partitions),
+            input.pipeline_behavior(),
+            input.boundedness(),
+        ));
+        Self { input, properties }
+    }
+}
+
+impl DisplayAs for NdGridCountExec {
+    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NdGridCountExec")
+    }
+}
+
+impl ExecutionPlan for NdGridCountExec {
+    // The node owns no physical expression.
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
+    fn name(&self) -> &str {
+        "NdGridCountExec"
+    }
+
+    fn properties(&self) -> &Arc<PlanProperties> {
+        &self.properties
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.input]
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let [input] = <[_; 1]>::try_from(children).map_err(|_| {
+            DataFusionError::Internal("NdGridCountExec expects exactly one child".to_string())
+        })?;
+        Ok(Arc::new(Self::new(input)))
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let schema = self.schema();
+        let counted = Arc::clone(&schema);
+        let stream = self
+            .input
+            .execute(partition, context)?
+            .map(move |batch| batch.and_then(|batch| count_batches(&batch, &counted)))
+            .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
+            .try_flatten();
+        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
+    }
 }

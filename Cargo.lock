@@ -2116,6 +2116,7 @@ dependencies = [
  "beacon-plugin-formats",
  "beacon-plugin-sdk",
  "datafusion",
+ "futures",
  "parking_lot",
  "serde",
  "serde_json",

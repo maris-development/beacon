@@ -16,6 +16,7 @@ beacon-object-store = { path = "../../beacon-object-store" }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 datafusion = { workspace = true }
+futures = { workspace = true }
 parking_lot = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }

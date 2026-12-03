@@ -25,6 +25,7 @@ pub use install::{
     InstalledFormats, check_formats, function_names, import_formats, install_formats,
     uninstall_formats,
 };
+pub use nd::count_batches;
 pub use options::plugin_options;
 pub use source::PluginFileSource;
 pub use table_function::{PluginReadFunc, options_from_args};
