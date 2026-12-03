@@ -18,7 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
-use crate::nd::{NdGridCountExec, TableKind, check_plan_schema, detect_kind, nd_plan};
+use crate::nd::{NdGridCountExec, TableKind, checked_plan, detect_kind, nd_plan};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -80,7 +80,7 @@ impl TableProvider for PluginTable {
     fn schema(&self) -> SchemaRef {
         match &self.kind {
             TableKind::Flat => self.inner.schema(),
-            TableKind::Nd { logical } => Arc::clone(logical),
+            TableKind::Nd { logical, .. } => Arc::clone(logical),
         }
     }
 
@@ -140,24 +140,20 @@ impl TableProvider for PluginTable {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
         let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
-        if let TableKind::Flat = self.kind {
+        let TableKind::Nd { encoded, .. } = &self.kind else {
             return self.inner.scan(state, projection, &sent, limit).await;
-        }
+        };
         let table = &self.definition.name;
         if projection.is_some_and(|indices| indices.is_empty()) {
             // A scan of no column needs all columns for the grid size.
             let plan = self.inner.scan(state, None, &sent, None).await?;
-            check_plan_schema(table, &self.inner.schema(), &plan.schema())?;
+            let plan = checked_plan(table, encoded, plan)?;
             return Ok(Arc::new(NdGridCountExec::new(plan)));
         }
         // A limit in the plugin counts nd batches, so it does not go there.
         let plan = self.inner.scan(state, projection, &sent, None).await?;
-        nd_plan(
-            &self.definition.name,
-            &self.inner.schema(),
-            projection,
-            plan,
-        )
+
+        nd_plan(table, encoded, projection, plan)
     }
 
     async fn insert_into(

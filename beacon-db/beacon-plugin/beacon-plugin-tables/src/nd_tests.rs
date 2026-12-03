@@ -1,10 +1,22 @@
 //! Tests of nd plugin tables, through the FFI export and import.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::execution::TaskContext;
+use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use datafusion::physical_plan::{
+    DisplayAs, DisplayFormatType, ExecutionPlanProperties, Partitioning, PlanProperties,
+    SendableRecordBatchStream,
+};
+
 use async_trait::async_trait;
-use beacon_datafusion_ext::nd::encoding::{encode_nd_record_batch, encoded_schema};
+use beacon_datafusion_ext::nd::encoding::{
+    encode_nd_record_batch, encoded_schema, nd_encoded_field,
+};
 use beacon_datafusion_ext::nd::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
 use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
 use beacon_plugin_sdk::datafusion_ffi::util::FFI_Result;
@@ -23,9 +35,15 @@ use datafusion::logical_expr::{CreateExternalTable, Expr, TableProviderFilterPus
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
 
-use crate::nd::{TableKind, detect_kind};
+use crate::nd::{TableKind, detect_kind, nd_plan};
 use crate::tests::command;
 use crate::{InstalledTableTypes, PluginHostInfo, create_plugin_table, import_table_types};
+use datafusion::config::ConfigOptions;
+use datafusion::physical_expr::expressions::lit as physical_lit;
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_optimizer::ensure_requirements::EnsureRequirements;
+use datafusion::physical_plan::displayable;
+use datafusion::physical_plan::filter::FilterExec;
 
 /// What the plugin side saw in each `scan` call.
 #[derive(Debug, Default)]
@@ -33,6 +51,8 @@ struct Probe {
     limits: Mutex<Vec<Option<usize>>>,
     projections: Mutex<Vec<Option<Vec<usize>>>>,
     filters: Mutex<Vec<usize>>,
+    /// Set by a test: the plugin table then has one more column.
+    grown: AtomicBool,
 }
 
 fn logical() -> SchemaRef {
@@ -75,14 +95,20 @@ fn grid_batch() -> RecordBatch {
 #[derive(Debug)]
 struct NdProbeTable {
     inner: MemTable,
+    /// The table after `Probe::grown`: one more column in front, and no batch.
+    grown: MemTable,
     answer: TableProviderFilterPushDown,
     lying: bool,
+    wide_batches: bool,
     probe: Arc<Probe>,
 }
 
 #[async_trait]
 impl TableProvider for NdProbeTable {
     fn schema(&self) -> SchemaRef {
+        if self.probe.grown.load(Ordering::Acquire) {
+            return self.grown.schema();
+        }
         self.inner.schema()
     }
 
@@ -117,8 +143,81 @@ impl TableProvider for NdProbeTable {
             .unwrap()
             .push(projection.cloned());
         self.probe.filters.lock().unwrap().push(filters.len());
+        if self.probe.grown.load(Ordering::Acquire) {
+            return self.grown.scan(state, projection, &[], None).await;
+        }
+        if self.wide_batches {
+            let claimed = self.inner.scan(state, projection, &[], None).await?;
+            let inner = self.inner.scan(state, None, &[], None).await?;
+            return Ok(Arc::new(WideBatchExec::new(claimed.schema(), inner)));
+        }
         let projection = if self.lying { None } else { projection };
         self.inner.scan(state, projection, &[], None).await
+    }
+}
+
+/// A plan that reports the schema `claimed`, and returns the batches of `inner` unchanged.
+#[derive(Debug)]
+struct WideBatchExec {
+    inner: Arc<dyn ExecutionPlan>,
+    properties: Arc<PlanProperties>,
+}
+
+impl WideBatchExec {
+    fn new(claimed: SchemaRef, inner: Arc<dyn ExecutionPlan>) -> Self {
+        let properties = Arc::new(PlanProperties::new(
+            EquivalenceProperties::new(claimed),
+            Partitioning::UnknownPartitioning(1),
+            inner.pipeline_behavior(),
+            inner.boundedness(),
+        ));
+        Self { inner, properties }
+    }
+}
+
+impl DisplayAs for WideBatchExec {
+    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WideBatchExec")
+    }
+}
+
+impl ExecutionPlan for WideBatchExec {
+    fn apply_expressions(
+        &self,
+        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
+    ) -> Result<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
+    fn name(&self) -> &str {
+        "WideBatchExec"
+    }
+
+    fn properties(&self) -> &Arc<PlanProperties> {
+        &self.properties
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![]
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        _children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(self)
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
+        let stream = self.inner.execute(partition, context)?;
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            self.schema(),
+            stream,
+        )))
     }
 }
 
@@ -129,6 +228,7 @@ struct NdProbeFactory {
     answer: TableProviderFilterPushDown,
     mixed: bool,
     lying: bool,
+    wide_batches: bool,
     probe: Arc<Probe>,
 }
 
@@ -139,6 +239,7 @@ impl NdProbeFactory {
             answer: TableProviderFilterPushDown::Inexact,
             mixed: false,
             lying: false,
+            wide_batches: false,
             probe: Arc::new(Probe::default()),
         }
     }
@@ -158,6 +259,12 @@ impl NdProbeFactory {
     /// Makes `scan` ignore the projection.
     fn lying(mut self) -> Self {
         self.lying = true;
+        self
+    }
+
+    /// Makes the plan report the projection, and its batches hold all columns.
+    fn wide_batches(mut self) -> Self {
+        self.wide_batches = true;
         self
     }
 }
@@ -180,10 +287,14 @@ impl TableProviderFactory for NdProbeFactory {
             schema = Arc::new(Schema::new(fields));
         }
         let partitions = if self.mixed { vec![] } else { batches };
+        let mut grown = vec![Arc::new(nd_encoded_field("extra", &DataType::Int64))];
+        grown.extend(schema.fields().iter().cloned());
         Ok(Arc::new(NdProbeTable {
             inner: MemTable::try_new(schema, vec![partitions])?,
+            grown: MemTable::try_new(Arc::new(Schema::new(grown)), vec![vec![]])?,
             answer: self.answer.clone(),
             lying: self.lying,
+            wide_batches: self.wide_batches,
             probe: Arc::clone(&self.probe),
         }))
     }
@@ -432,4 +543,47 @@ async fn count_star_counts_the_grid_cells() {
 async fn count_star_of_no_batch_is_zero() {
     let ctx = nd_session(NdProbeFactory::new(0)).await;
     assert_eq!(sql_rows(&ctx, "SELECT COUNT(*) FROM t").await, ["0"]);
+}
+
+/// The error text of `sql`, from the plan or from the run.
+async fn sql_error(ctx: &SessionContext, sql: &str) -> String {
+    match ctx.sql(sql).await {
+        Ok(frame) => frame.collect().await.unwrap_err(),
+        Err(error) => error,
+    }
+    .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_with_other_columns_is_a_query_error() {
+    let ctx = nd_session(NdProbeFactory::new(1).wide_batches()).await;
+    let error = sql_error(&ctx, "SELECT temp FROM t").await;
+    assert!(error.contains("table 't'"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schema_change_after_create_is_a_query_error() {
+    let factory = NdProbeFactory::new(1);
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session(factory).await;
+    probe.grown.store(true, Ordering::Release);
+    let error = sql_error(&ctx, "SELECT temp FROM t").await;
+    assert!(error.contains("table 't'"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_plugin_plan_keeps_the_nd_nodes_together() {
+    // A memory scan reports its exact row count: one row for each nd batch.
+    let batch = grid_batch();
+    let table = MemTable::try_new(batch.schema(), vec![vec![batch.clone()]]).unwrap();
+    let ctx = SessionContext::new();
+    let scan = table.scan(&ctx.state(), None, &[], None).await.unwrap();
+    let plan = nd_plan("t", &batch.schema(), None, scan).unwrap();
+    let filter = Arc::new(FilterExec::try_new(physical_lit(true), plan).unwrap());
+    let mut config = ConfigOptions::new();
+    config.execution.target_partitions = 4;
+    // The rule must not put a repartition between the two nd nodes.
+    let optimized = EnsureRequirements::new().optimize(filter, &config).unwrap();
+    let text = displayable(optimized.as_ref()).indent(false).to_string();
+    assert!(text.contains("NdBroadcastExec\n    NdSourceExec"), "{text}");
 }
