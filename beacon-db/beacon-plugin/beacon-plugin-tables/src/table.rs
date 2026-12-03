@@ -18,6 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
+use crate::nd::{NdGridCountExec, TableKind, checked_plan, detect_kind, nd_plan};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -26,6 +27,7 @@ pub struct PluginTable {
     plugin: String,
     installed: Arc<AtomicBool>,
     inner: Arc<dyn TableProvider>,
+    kind: TableKind,
 }
 
 impl PluginTable {
@@ -63,18 +65,23 @@ pub async fn create_plugin_table(
     };
     let definition = PluginTableDefinition::from_command(cmd, table_type.name())?;
     let inner = table_type.factory().create(state, cmd).await?;
+    let kind = detect_kind(&definition.name, &inner.schema())?;
     Ok(Some(Arc::new(PluginTable {
         definition,
         plugin,
         installed: table_type.installed_flag(),
         inner,
+        kind,
     })))
 }
 
 #[async_trait]
 impl TableProvider for PluginTable {
     fn schema(&self) -> SchemaRef {
-        self.inner.schema()
+        match &self.kind {
+            TableKind::Flat => self.inner.schema(),
+            TableKind::Nd { logical, .. } => Arc::clone(logical),
+        }
     }
 
     fn table_type(&self) -> TableType {
@@ -82,7 +89,11 @@ impl TableProvider for PluginTable {
     }
 
     fn statistics(&self) -> Option<Statistics> {
-        self.inner.statistics()
+        match self.kind {
+            TableKind::Flat => self.inner.statistics(),
+            // The plugin counts nd batches, not rows.
+            TableKind::Nd { .. } => None,
+        }
     }
 
     fn supports_filters_pushdown(
@@ -101,7 +112,12 @@ impl TableProvider for PluginTable {
                 vec![TableProviderFilterPushDown::Unsupported; sent.len()]
             }
         };
-        let mut answers = answers.into_iter();
+        let nd = matches!(self.kind, TableKind::Nd { .. });
+        // A filter on nd batches cannot select rows, so Beacon applies it again.
+        let mut answers = answers.into_iter().map(|answer| match answer {
+            TableProviderFilterPushDown::Exact if nd => TableProviderFilterPushDown::Inexact,
+            answer => answer,
+        });
         // Put the plugin answers back in the input order.
         Ok(filters
             .iter()
@@ -124,7 +140,20 @@ impl TableProvider for PluginTable {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
         let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
-        self.inner.scan(state, projection, &sent, limit).await
+        let TableKind::Nd { encoded, .. } = &self.kind else {
+            return self.inner.scan(state, projection, &sent, limit).await;
+        };
+        let table = &self.definition.name;
+        if projection.is_some_and(|indices| indices.is_empty()) {
+            // A scan of no column needs all columns for the grid size.
+            let plan = self.inner.scan(state, None, &sent, None).await?;
+            let plan = checked_plan(table, encoded, plan)?;
+            return Ok(Arc::new(NdGridCountExec::new(plan)));
+        }
+        // A limit in the plugin counts nd batches, so it does not go there.
+        let plan = self.inner.scan(state, projection, &sent, None).await?;
+
+        nd_plan(table, encoded, projection, plan)
     }
 
     async fn insert_into(

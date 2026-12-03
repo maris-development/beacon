@@ -8,6 +8,7 @@ mod definition;
 mod filters;
 mod host;
 mod install;
+mod nd;
 mod table;
 
 pub use definition::PluginTableDefinition;
@@ -20,3 +21,6 @@ pub use table::{PluginTable, create_plugin_table};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod nd_tests;

@@ -1,6 +1,6 @@
 //! Table type plugins through the real loader: the fixture library exports `exkv`
-//! (CSV files in a local folder), `expanic` (panics in `create`) and `exstore` (a text
-//! file in a Beacon object store).
+//! (CSV files in a local folder), `expanic` (panics in `create`), `exstore` (a text
+//! file in a Beacon object store) and `exnd` (`beacon.nd` columns).
 
 mod common;
 
@@ -202,4 +202,20 @@ async fn a_glob_location_reads_each_match_in_the_datasets_store() {
     // A file that arrives later is in the next scan.
     write_file(&folder.join("part_3.txt"), "1000\n");
     assert_eq!(scalar_i64(&rt.sql("SELECT sum(a) FROM s").await), 1013);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nd_plugin_table_broadcasts_to_rows() {
+    let rt = runtime_with_plugin("tables-nd").await;
+    rt.sql("CREATE EXTERNAL TABLE g STORED AS exnd LOCATION 'grid'")
+        .await;
+    assert_eq!(scalar_i64(&rt.sql("SELECT COUNT(*) FROM g").await), 6);
+    // lat 20 holds the values 4, 5, 6, and lon > 1.5 leaves 5 and 6.
+    let sql = "SELECT sum(temp) FROM g WHERE lat = 20.0 AND lon > 1.5";
+    assert_eq!(scalar_i64(&rt.sql(sql).await), 11);
+    let sql = "SELECT DISTINCT station FROM g";
+    assert_eq!(scalar_string(&rt.sql(sql).await), "S1");
+
+    let rt = rt.restart().await;
+    assert_eq!(total_rows(&rt.sql("SELECT lat, temp FROM g").await), 6);
 }
