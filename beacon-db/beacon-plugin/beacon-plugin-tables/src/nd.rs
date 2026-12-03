@@ -1,9 +1,13 @@
 //! Nd plugin tables: tables whose columns are `beacon.nd` structs.
 
+use std::sync::Arc;
+
 use beacon_datafusion_ext::nd::encoding::{is_nd_encoded, logical_schema};
+use beacon_nd_execution::exec::{NdBroadcastExec, NdSourceExec};
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
-use datafusion::common::plan_err;
+use datafusion::common::{exec_err, plan_err};
 use datafusion::error::Result;
+use datafusion::physical_plan::ExecutionPlan;
 
 /// What the scan of a plugin table returns.
 #[derive(Debug, Clone)]
@@ -32,4 +36,48 @@ pub(crate) fn detect_kind(table: &str, schema: &Schema) -> Result<TableKind> {
         ),
         (false, _) => Ok(TableKind::Flat),
     }
+}
+
+/// The names and types of the columns of `schema`, for an error text.
+fn columns(schema: &Schema) -> String {
+    let columns: Vec<String> = schema
+        .fields()
+        .iter()
+        .map(|field| format!("{}: {}", field.name(), field.data_type()))
+        .collect();
+    columns.join(", ")
+}
+
+/// Fails when the plugin plan does not return the columns `want`, in that order.
+pub(crate) fn check_plan_schema(table: &str, want: &Schema, got: &Schema) -> Result<()> {
+    let equal = want.fields().len() == got.fields().len()
+        && want.fields().iter().zip(got.fields()).all(|(want, got)| {
+            want.name() == got.name() && want.data_type() == got.data_type()
+        });
+    if equal {
+        return Ok(());
+    }
+    exec_err!(
+        "table '{table}': the plugin scan returns the columns [{}], and Beacon asked for [{}]",
+        columns(got),
+        columns(want)
+    )
+}
+
+/// Puts the nd nodes on `plan`, the plugin scan of the columns `projection` of `encoded`.
+///
+/// The output has the element types, broadcast to rows.
+pub(crate) fn nd_plan(
+    table: &str,
+    encoded: &Schema,
+    projection: Option<&Vec<usize>>,
+    plan: Arc<dyn ExecutionPlan>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let want = match projection {
+        Some(indices) => encoded.project(indices)?,
+        None => encoded.clone(),
+    };
+    check_plan_schema(table, &want, &plan.schema())?;
+    let source = Arc::new(NdSourceExec::try_new(plan)?);
+    Ok(Arc::new(NdBroadcastExec::try_new(source)?))
 }

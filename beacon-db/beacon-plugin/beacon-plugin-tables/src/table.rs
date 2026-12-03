@@ -18,7 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
-use crate::nd::{TableKind, detect_kind};
+use crate::nd::{TableKind, detect_kind, nd_plan};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -89,7 +89,11 @@ impl TableProvider for PluginTable {
     }
 
     fn statistics(&self) -> Option<Statistics> {
-        self.inner.statistics()
+        match self.kind {
+            TableKind::Flat => self.inner.statistics(),
+            // The plugin counts nd batches, not rows.
+            TableKind::Nd { .. } => None,
+        }
     }
 
     fn supports_filters_pushdown(
@@ -108,7 +112,12 @@ impl TableProvider for PluginTable {
                 vec![TableProviderFilterPushDown::Unsupported; sent.len()]
             }
         };
-        let mut answers = answers.into_iter();
+        let nd = matches!(self.kind, TableKind::Nd { .. });
+        // A filter on nd batches cannot select rows, so Beacon applies it again.
+        let mut answers = answers.into_iter().map(|answer| match answer {
+            TableProviderFilterPushDown::Exact if nd => TableProviderFilterPushDown::Inexact,
+            answer => answer,
+        });
         // Put the plugin answers back in the input order.
         Ok(filters
             .iter()
@@ -131,7 +140,17 @@ impl TableProvider for PluginTable {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
         let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
-        self.inner.scan(state, projection, &sent, limit).await
+        if let TableKind::Flat = self.kind {
+            return self.inner.scan(state, projection, &sent, limit).await;
+        }
+        // A limit in the plugin counts nd batches, so it does not go there.
+        let plan = self.inner.scan(state, projection, &sent, None).await?;
+        nd_plan(
+            &self.definition.name,
+            &self.inner.schema(),
+            projection,
+            plan,
+        )
     }
 
     async fn insert_into(

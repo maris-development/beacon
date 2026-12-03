@@ -19,7 +19,7 @@ use datafusion::datasource::{MemTable, TableType as DfTableType};
 use datafusion::error::Result;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::object_store::DefaultObjectStoreRegistry;
-use datafusion::logical_expr::{CreateExternalTable, Expr, TableProviderFilterPushDown};
+use datafusion::logical_expr::{CreateExternalTable, Expr, TableProviderFilterPushDown, col, lit};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
 
@@ -213,8 +213,8 @@ fn nd_context(factory: NdProbeFactory) -> (Arc<SessionContext>, Arc<InstalledTab
     let state = SessionStateBuilder::new()
         .with_config(SessionConfig::new().with_extension(installed.clone()))
         .with_default_features()
-        .with_physical_optimizer_rule(Arc::new(NdProjectionPushdown::new()))
         .with_physical_optimizer_rule(Arc::new(NdFilterPushdown::new()))
+        .with_physical_optimizer_rule(Arc::new(NdProjectionPushdown::new()))
         .build();
     (Arc::new(SessionContext::new_with_state(state)), installed)
 }
@@ -307,4 +307,110 @@ fn a_flat_schema_is_flat() {
         detect_kind("t", &logical()).unwrap(),
         TableKind::Flat
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_select_broadcasts_the_grid() {
+    let ctx = nd_session(NdProbeFactory::new(1)).await;
+    let rows = sql_rows(&ctx, "SELECT lat, lon, temp, station FROM t ORDER BY temp").await;
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], "10.0,1.0,1,S1");
+    assert_eq!(rows[5], "20.0,3.0,6,S1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reordered_projection_keeps_the_values() {
+    let ctx = nd_session(NdProbeFactory::new(1)).await;
+    let rows = sql_rows(&ctx, "SELECT temp, lat FROM t ORDER BY temp").await;
+    assert_eq!(rows[3], "4,20.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filters_give_the_rows_of_a_filter_after_the_broadcast() {
+    let factory = NdProbeFactory::new(1).answer(TableProviderFilterPushDown::Exact);
+    let ctx = nd_session(factory).await;
+    assert_eq!(
+        sql_rows(&ctx, "SELECT temp FROM t WHERE lat = 20.0 ORDER BY temp").await,
+        ["4", "5", "6"]
+    );
+    assert_eq!(
+        sql_rows(&ctx, "SELECT temp FROM t WHERE station = 'S1'")
+            .await
+            .len(),
+        6
+    );
+    assert!(
+        sql_rows(&ctx, "SELECT temp FROM t WHERE station = 'no'")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exact_answer_becomes_inexact() {
+    let factory = NdProbeFactory::new(1).answer(TableProviderFilterPushDown::Exact);
+    let table = nd_table(factory).await;
+    let filter = col("lat").eq(lit(20.0));
+    assert_eq!(
+        table.supports_filters_pushdown(&[&filter]).unwrap(),
+        vec![TableProviderFilterPushDown::Inexact]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_gets_the_filters_and_no_limit() {
+    let factory = NdProbeFactory::new(2);
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session(factory).await;
+    let rows = sql_rows(&ctx, "SELECT temp FROM t WHERE lat = 20.0 LIMIT 5").await;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(*probe.limits.lock().unwrap(), vec![None]);
+    assert_eq!(*probe.filters.lock().unwrap(), vec![1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_without_a_filter_does_not_reach_the_plugin() {
+    let factory = NdProbeFactory::new(2);
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session(factory).await;
+    assert_eq!(sql_rows(&ctx, "SELECT temp FROM t LIMIT 8").await.len(), 8);
+    assert_eq!(*probe.limits.lock().unwrap(), vec![None]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nd_table_has_no_statistics() {
+    assert!(
+        nd_table(NdProbeFactory::new(1))
+            .await
+            .statistics()
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_of_no_batch_reads_no_row() {
+    let ctx = nd_session(NdProbeFactory::new(0)).await;
+    assert!(sql_rows(&ctx, "SELECT temp FROM t").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_plan_schema_is_a_query_error() {
+    let ctx = nd_session(NdProbeFactory::new(1).lying()).await;
+    let error = match ctx.sql("SELECT temp FROM t").await {
+        Ok(frame) => frame.collect().await.unwrap_err(),
+        Err(error) => error,
+    }
+    .to_string();
+    assert!(error.contains("table 't'"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_has_the_nd_nodes() {
+    let ctx = nd_session(NdProbeFactory::new(1)).await;
+    // The filter rule leaves a filter that also projects, so the query reads its filter column.
+    let rows = sql_rows(&ctx, "EXPLAIN SELECT lat, temp FROM t WHERE lat = 20.0").await;
+    let plan = rows.join("\n");
+    for node in ["NdBroadcastExec", "NdSourceExec", "NdFilterExec"] {
+        assert!(plan.contains(node), "{plan}");
+    }
 }
