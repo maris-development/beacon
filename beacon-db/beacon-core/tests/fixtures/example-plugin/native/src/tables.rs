@@ -1,5 +1,5 @@
 //! Table types: `exkv` keeps CSV files in a Beacon object store, `expanic` panics in `create`,
-//! and `exstore` reads text files from a Beacon object store.
+//! `exstore` reads text files from a Beacon object store, and `exnd` returns `beacon.nd` columns.
 
 use std::sync::Arc;
 
@@ -17,7 +17,11 @@ use beacon_plugin_sdk::datafusion::logical_expr::{
     CreateExternalTable, Expr, TableProviderFilterPushDown,
 };
 use beacon_plugin_sdk::datafusion::physical_plan::ExecutionPlan;
-use beacon_plugin_sdk::datafusion::arrow::array::{Int64Array, RecordBatch, StringArray};
+use beacon_plugin_sdk::datafusion::arrow::array::{
+    Float64Array, Int64Array, RecordBatch, StringArray,
+};
+use beacon_plugin_sdk::nd::encoding::encode_nd_record_batch;
+use beacon_plugin_sdk::nd::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
 use beacon_plugin_sdk::datafusion::arrow::datatypes::{DataType, Field, Schema};
 use beacon_plugin_sdk::datafusion::datasource::MemTable;
 use beacon_plugin_sdk::object_store::store::{ObjectMeta, ObjectStoreExt};
@@ -123,7 +127,53 @@ pub fn tables() -> Vec<TableType> {
         TableType::new("exkv", Arc::new(KvFactory)),
         TableType::new("expanic", Arc::new(PanicFactory)),
         TableType::new("exstore", Arc::new(StoreFactory)),
+        TableType::new("exnd", Arc::new(NdFactory)),
     ]
+}
+
+/// One nd batch on the grid `lat=2` x `lon=3`, with a rank-0 `station`.
+fn nd_grid() -> Result<RecordBatch> {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("lat", DataType::Float64, true),
+        Field::new("lon", DataType::Float64, true),
+        Field::new("temp", DataType::Int64, true),
+        Field::new("station", DataType::Utf8, true),
+    ]));
+    let lat = Dimension::new("lat", 2);
+    let lon = Dimension::new("lon", 3);
+    let grid = Dimensions::try_new(vec![lat.clone(), lon.clone()])?;
+    let columns = vec![
+        NdArrowArray::try_new(
+            Arc::new(Float64Array::from(vec![10.0, 20.0])),
+            Dimensions::try_new(vec![lat])?,
+        )?,
+        NdArrowArray::try_new(
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+            Dimensions::try_new(vec![lon])?,
+        )?,
+        NdArrowArray::try_new(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
+            grid.clone(),
+        )?,
+        NdArrowArray::try_new(Arc::new(StringArray::from(vec!["S1"])), Dimensions::scalar())?,
+    ];
+    encode_nd_record_batch(&NdRecordBatch::try_new(schema, columns, grid)?)
+}
+
+/// Makes a table with `beacon.nd` columns. Beacon broadcasts them to rows.
+#[derive(Debug)]
+struct NdFactory;
+
+#[async_trait]
+impl TableProviderFactory for NdFactory {
+    async fn create(
+        &self,
+        _state: &dyn Session,
+        _cmd: &CreateExternalTable,
+    ) -> Result<Arc<dyn TableProvider>> {
+        let batch = nd_grid()?;
+        Ok(Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]])?))
+    }
 }
 
 /// A table over text files in a Beacon object store: one integer for each line.

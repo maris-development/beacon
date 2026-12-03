@@ -262,6 +262,32 @@ INSERT INTO readings VALUES (1.5);
 - Beacon stores the table and calls `create` again at each start. When the plugin is missing, Beacon skips the table and keeps its definition.
 - Beacon stores `LOCATION` and `OPTIONS` as plain text in the table definition. Do not put secrets there that the storage must not see.
 
+### Nd tables
+
+A table can return `beacon.nd` columns, as a file format with `OutputKind::Nd` does. Beacon broadcasts the arrays to rows.
+A table is an nd table when each column of its schema is a `beacon.nd` field. No setting is necessary.
+
+```rust,ignore
+use beacon_plugin_sdk::nd::encoding::{encode_nd_record_batch, encoded_schema};
+
+// In `TableProvider::schema`: the element types become `beacon.nd` fields.
+let schema = Arc::new(encoded_schema(&element_schema));
+
+// In the stream of the scan: one row for each nd batch.
+let batch = encode_nd_record_batch(&nd_record_batch)?;
+```
+
+- Build the schema with `encoded_schema`. Build each batch with `NdRecordBatch` and `encode_nd_record_batch`.
+- SQL shows the element types, not the `beacon.nd` structs.
+- A schema with `beacon.nd` columns and normal columns fails at `CREATE`. Make a scalar a rank-0 array.
+- `scan` gets the projection as column indices of the table schema. Return those `beacon.nd` columns, in that order.
+- The filters in `scan` are hints. They use the column names and the element types. Use them to skip data. Beacon applies them again.
+- Beacon changes an `Exact` answer of `supports_filters_pushdown` to `Inexact`.
+- `scan` gets no limit.
+- For `COUNT(*)`, Beacon asks for all columns. It needs them to get the grid size.
+- Beacon ignores `statistics()` of an nd table.
+- `insert_into` gets normal rows, not `beacon.nd` columns.
+
 ### Object stores in table code
 
 `Host` is the Beacon server that runs the table code. Get it from the session with `Host::of`.
