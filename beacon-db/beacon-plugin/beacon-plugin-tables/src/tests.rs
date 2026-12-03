@@ -122,7 +122,7 @@ fn session(installed: Arc<InstalledTableTypes>) -> Arc<SessionContext> {
     Arc::new(SessionContext::new_with_config(config))
 }
 
-async fn command(ctx: &SessionContext, sql: &str) -> CreateExternalTable {
+pub(crate) async fn command(ctx: &SessionContext, sql: &str) -> CreateExternalTable {
     let plan = ctx.state().create_logical_plan(sql).await.unwrap();
     let LogicalPlan::Ddl(DdlStatement::CreateExternalTable(cmd)) = plan else {
         panic!("expected CREATE EXTERNAL TABLE");

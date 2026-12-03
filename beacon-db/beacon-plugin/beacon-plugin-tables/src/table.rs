@@ -18,6 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
+use crate::nd::{TableKind, detect_kind};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -26,6 +27,7 @@ pub struct PluginTable {
     plugin: String,
     installed: Arc<AtomicBool>,
     inner: Arc<dyn TableProvider>,
+    kind: TableKind,
 }
 
 impl PluginTable {
@@ -63,18 +65,23 @@ pub async fn create_plugin_table(
     };
     let definition = PluginTableDefinition::from_command(cmd, table_type.name())?;
     let inner = table_type.factory().create(state, cmd).await?;
+    let kind = detect_kind(&definition.name, &inner.schema())?;
     Ok(Some(Arc::new(PluginTable {
         definition,
         plugin,
         installed: table_type.installed_flag(),
         inner,
+        kind,
     })))
 }
 
 #[async_trait]
 impl TableProvider for PluginTable {
     fn schema(&self) -> SchemaRef {
-        self.inner.schema()
+        match &self.kind {
+            TableKind::Flat => self.inner.schema(),
+            TableKind::Nd { logical } => Arc::clone(logical),
+        }
     }
 
     fn table_type(&self) -> TableType {

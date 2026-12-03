@@ -1,0 +1,310 @@
+//! Tests of nd plugin tables, through the FFI export and import.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use beacon_datafusion_ext::nd::encoding::{encode_nd_record_batch, encoded_schema};
+use beacon_datafusion_ext::nd::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
+use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
+use beacon_plugin_sdk::datafusion_ffi::util::FFI_Result;
+use beacon_plugin_sdk::table_type::{TableType, export_table_types};
+use datafusion::arrow::array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::arrow::util::display::array_value_to_string;
+use datafusion::catalog::{Session, TableProvider, TableProviderFactory};
+use datafusion::common::Statistics;
+use datafusion::common::stats::Precision;
+use datafusion::datasource::{MemTable, TableType as DfTableType};
+use datafusion::error::Result;
+use datafusion::execution::SessionStateBuilder;
+use datafusion::execution::object_store::DefaultObjectStoreRegistry;
+use datafusion::logical_expr::{CreateExternalTable, Expr, TableProviderFilterPushDown};
+use datafusion::physical_plan::ExecutionPlan;
+use datafusion::prelude::{SessionConfig, SessionContext};
+
+use crate::nd::{TableKind, detect_kind};
+use crate::tests::command;
+use crate::{InstalledTableTypes, PluginHostInfo, create_plugin_table, import_table_types};
+
+/// What the plugin side saw in each `scan` call.
+#[derive(Debug, Default)]
+struct Probe {
+    limits: Mutex<Vec<Option<usize>>>,
+    projections: Mutex<Vec<Option<Vec<usize>>>>,
+    filters: Mutex<Vec<usize>>,
+}
+
+fn logical() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("lat", DataType::Float64, true),
+        Field::new("lon", DataType::Float64, true),
+        Field::new("temp", DataType::Int64, true),
+        Field::new("station", DataType::Utf8, true),
+    ]))
+}
+
+/// One nd batch on the grid `lat=2` x `lon=3`, with a rank-0 `station`.
+fn grid_batch() -> RecordBatch {
+    let lat = Dimension::new("lat", 2);
+    let lon = Dimension::new("lon", 3);
+    let grid = Dimensions::try_new(vec![lat.clone(), lon.clone()]).unwrap();
+    let column = |values: ArrayRef, dims: Dimensions| NdArrowArray::try_new(values, dims).unwrap();
+    let columns = vec![
+        column(
+            Arc::new(Float64Array::from(vec![10.0, 20.0])),
+            Dimensions::try_new(vec![lat]).unwrap(),
+        ),
+        column(
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+            Dimensions::try_new(vec![lon]).unwrap(),
+        ),
+        column(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
+            grid.clone(),
+        ),
+        column(Arc::new(StringArray::from(vec!["S1"])), Dimensions::scalar()),
+    ];
+    let batch = NdRecordBatch::try_new(logical(), columns, grid).unwrap();
+    encode_nd_record_batch(&batch).unwrap()
+}
+
+#[derive(Debug)]
+struct NdProbeTable {
+    inner: MemTable,
+    answer: TableProviderFilterPushDown,
+    lying: bool,
+    probe: Arc<Probe>,
+}
+
+#[async_trait]
+impl TableProvider for NdProbeTable {
+    fn schema(&self) -> SchemaRef {
+        self.inner.schema()
+    }
+
+    fn table_type(&self) -> DfTableType {
+        DfTableType::Base
+    }
+
+    fn statistics(&self) -> Option<Statistics> {
+        let mut statistics = Statistics::new_unknown(&self.inner.schema());
+        statistics.num_rows = Precision::Exact(1);
+        Some(statistics)
+    }
+
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
+        Ok(vec![self.answer.clone(); filters.len()])
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.probe.limits.lock().unwrap().push(limit);
+        self.probe
+            .projections
+            .lock()
+            .unwrap()
+            .push(projection.cloned());
+        self.probe.filters.lock().unwrap().push(filters.len());
+        let projection = if self.lying { None } else { projection };
+        self.inner.scan(state, projection, &[], None).await
+    }
+}
+
+/// Makes the `ndprobe` tables: `batches` copies of [`grid_batch`].
+#[derive(Debug, Clone)]
+struct NdProbeFactory {
+    batches: usize,
+    answer: TableProviderFilterPushDown,
+    mixed: bool,
+    lying: bool,
+    probe: Arc<Probe>,
+}
+
+impl NdProbeFactory {
+    fn new(batches: usize) -> Self {
+        Self {
+            batches,
+            answer: TableProviderFilterPushDown::Inexact,
+            mixed: false,
+            lying: false,
+            probe: Arc::new(Probe::default()),
+        }
+    }
+
+    /// The answer of the plugin table to each filter.
+    fn answer(mut self, answer: TableProviderFilterPushDown) -> Self {
+        self.answer = answer;
+        self
+    }
+
+    /// Makes `station` a flat column.
+    fn mixed(mut self) -> Self {
+        self.mixed = true;
+        self
+    }
+
+    /// Makes `scan` ignore the projection.
+    fn lying(mut self) -> Self {
+        self.lying = true;
+        self
+    }
+}
+
+#[async_trait]
+impl TableProviderFactory for NdProbeFactory {
+    async fn create(
+        &self,
+        _state: &dyn Session,
+        _cmd: &CreateExternalTable,
+    ) -> Result<Arc<dyn TableProvider>> {
+        let batches = vec![grid_batch(); self.batches];
+        let mut schema = match batches.first() {
+            Some(batch) => batch.schema(),
+            None => Arc::new(encoded_schema(&logical())),
+        };
+        if self.mixed {
+            let mut fields = schema.fields().to_vec();
+            fields[3] = Arc::new(Field::new("station", DataType::Utf8, true));
+            schema = Arc::new(Schema::new(fields));
+        }
+        let partitions = if self.mixed { vec![] } else { batches };
+        Ok(Arc::new(NdProbeTable {
+            inner: MemTable::try_new(schema, vec![partitions])?,
+            answer: self.answer.clone(),
+            lying: self.lying,
+            probe: Arc::clone(&self.probe),
+        }))
+    }
+}
+
+thread_local! {
+    // `export_table_types` takes a plain function, so the factory travels through here.
+    static NEXT: RefCell<Option<NdProbeFactory>> = const { RefCell::new(None) };
+}
+
+fn make_types() -> Vec<TableType> {
+    let factory = NEXT.with(|next| next.borrow_mut().take()).unwrap();
+    vec![TableType::new("ndprobe", Arc::new(factory))]
+}
+
+/// A session with the nd optimizer rules and the `ndprobe` type of `factory`.
+fn nd_context(factory: NdProbeFactory) -> (Arc<SessionContext>, Arc<InstalledTableTypes>) {
+    let info = PluginHostInfo {
+        runtime: tokio::runtime::Handle::current(),
+        datasets_url: None,
+        datasets_base_url: None,
+    };
+    let host = info.ffi_host(Arc::new(DefaultObjectStoreRegistry::new()));
+    NEXT.with(|next| *next.borrow_mut() = Some(factory));
+    let FFI_Result::Ok(ffi) = export_table_types(make_types, host) else {
+        panic!("export failed");
+    };
+    let installed = Arc::new(InstalledTableTypes::default());
+    installed.insert("p", import_table_types(ffi.into_iter().collect()).unwrap());
+    let state = SessionStateBuilder::new()
+        .with_config(SessionConfig::new().with_extension(installed.clone()))
+        .with_default_features()
+        .with_physical_optimizer_rule(Arc::new(NdProjectionPushdown::new()))
+        .with_physical_optimizer_rule(Arc::new(NdFilterPushdown::new()))
+        .build();
+    (Arc::new(SessionContext::new_with_state(state)), installed)
+}
+
+async fn try_nd_table(
+    factory: NdProbeFactory,
+) -> anyhow::Result<(Arc<SessionContext>, Arc<dyn TableProvider>)> {
+    let (ctx, installed) = nd_context(factory);
+    let cmd = command(
+        &ctx,
+        "CREATE EXTERNAL TABLE t STORED AS ndprobe LOCATION 'x'",
+    )
+    .await;
+    let table = create_plugin_table(&ctx.state(), &installed, &cmd)
+        .await?
+        .unwrap();
+    Ok((ctx, table))
+}
+
+async fn nd_table(factory: NdProbeFactory) -> Arc<dyn TableProvider> {
+    try_nd_table(factory).await.unwrap().1
+}
+
+/// A session with the table `t` of `factory`.
+async fn nd_session(factory: NdProbeFactory) -> Arc<SessionContext> {
+    let (ctx, table) = try_nd_table(factory).await.unwrap();
+    ctx.register_table("t", table).unwrap();
+    ctx
+}
+
+/// The rows of `sql`, each as its values with `,` between them.
+async fn sql_rows(ctx: &SessionContext, sql: &str) -> Vec<String> {
+    let batches = ctx.sql(sql).await.unwrap().collect().await.unwrap();
+    let mut rows = Vec::new();
+    for batch in batches {
+        for row in 0..batch.num_rows() {
+            let values: Vec<String> = batch
+                .columns()
+                .iter()
+                .map(|column| array_value_to_string(column, row).unwrap())
+                .collect();
+            rows.push(values.join(","));
+        }
+    }
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nd_table_shows_the_element_types() {
+    let table = nd_table(NdProbeFactory::new(1)).await;
+    let schema = table.schema();
+    let types: Vec<_> = schema
+        .fields()
+        .iter()
+        .map(|f| (f.name().as_str(), f.data_type().clone()))
+        .collect();
+    assert_eq!(
+        types,
+        vec![
+            ("lat", DataType::Float64),
+            ("lon", DataType::Float64),
+            ("temp", DataType::Int64),
+            ("station", DataType::Utf8),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mixed_schema_fails_at_create() {
+    let error = try_nd_table(NdProbeFactory::new(1).mixed())
+        .await
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("station"), "{error}");
+    assert!(error.contains("beacon.nd"), "{error}");
+}
+
+#[test]
+fn an_empty_schema_is_flat() {
+    assert!(matches!(
+        detect_kind("t", &Schema::empty()).unwrap(),
+        TableKind::Flat
+    ));
+}
+
+#[test]
+fn a_flat_schema_is_flat() {
+    assert!(matches!(
+        detect_kind("t", &logical()).unwrap(),
+        TableKind::Flat
+    ));
+}

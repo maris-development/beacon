@@ -2111,6 +2111,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "beacon-datafusion-ext",
+ "beacon-nd-execution",
  "beacon-object-store",
  "beacon-plugin-formats",
  "beacon-plugin-sdk",
