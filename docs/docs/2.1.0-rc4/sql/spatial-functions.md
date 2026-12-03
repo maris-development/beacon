@@ -347,6 +347,12 @@ brew install proj pkg-config                     # macOS
 Two build options cover a machine without PROJ. `--features spatial-proj-bundled` builds PROJ from
 source. `--no-default-features` drops `ST_Transform`, and the other 122 functions stay.
 
+::: warning The `beacondb` wheel has no `ST_Transform`
+The `beacondb` wheels on PyPI hold no PROJ at this moment, because PyPI limits the size of a wheel.
+The Beacon server image holds the function. To get it in BeaconDB,
+[build the wheel from source](/docs/2.1.0-rc4/beacondb/building#portable-wheels-spatial-proj-bundled).
+:::
+
 ## Differences from PostGIS
 
 Four rules explain most of the differences. Each table above marks the rest per function.

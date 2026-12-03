@@ -57,9 +57,17 @@ that database from SQL with the `sqlite3` program, which is why the toolchain li
 because `proj-sys` passes the built one on under a name that MSVC does not write. The release
 workflow does that step.
 
-CI builds this way for Linux (manylinux_2_34, x86_64 and aarch64), macOS (arm64) and Windows (x64).
+CI builds wheels for Linux (manylinux_2_34, x86_64 and aarch64), macOS (arm64) and Windows (x64).
 The Linux wheels add `vendored-openssl`, which the MySQL and PostgreSQL drivers need there. CI then
-publishes to PyPI with trusted publishing. The workflow is
+publishes to PyPI with trusted publishing.
+
+::: warning The published wheels hold no PROJ
+PyPI refuses a wheel above 100 MiB. At this moment CI therefore builds with
+`--no-default-features`, and the wheels on PyPI have no `ST_Transform`. The other 122 spatial
+functions stay. Use the command above to build a wheel that holds the function.
+:::
+
+The workflow is
 `.github/workflows/publish-beacondb.yml`. The release tag `v*` starts it. A `beacondb-v*` tag starts
 a beacondb-only release. A manual run with `dry_run` builds and tests every wheel and publishes
 none.
@@ -99,8 +107,8 @@ new download on every build.
 
 A source build uses the **default** features of the crate. The build therefore needs a C and C++
 toolchain. It also needs PROJ, or cmake and sqlite3 to build PROJ from source. The published wheels
-need none of this. To build the fully static variant, pass the feature through the PEP 517 hook of
-maturin. You then need `cmake` and the `sqlite3` program instead of the PROJ package:
+need none of this, and hold no PROJ. To build the fully static variant, pass the feature through
+the PEP 517 hook of maturin. You then need `cmake` and the `sqlite3` program instead of the PROJ package:
 
 ```bash
 MATURIN_PEP517_ARGS="--features spatial-proj-bundled" pip install beacondb
