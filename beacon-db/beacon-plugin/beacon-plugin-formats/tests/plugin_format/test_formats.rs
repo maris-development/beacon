@@ -24,6 +24,7 @@ use datafusion::common::Statistics;
 use datafusion::common::stats::Precision;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::execution::memory_pool::{MemoryLimit, MemoryPool};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::stream;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
@@ -64,6 +65,16 @@ pub struct Seen {
     pub filters: Mutex<Vec<usize>>,
     pub requested: Mutex<Vec<Vec<String>>>,
     pub writes: Mutex<Vec<WriteSeen>>,
+    /// The limit of the memory pool of each `open` and `write` request.
+    pub pool_limits: Mutex<Vec<Option<usize>>>,
+}
+
+/// The limit of `pool`. `None` for a pool without a known limit.
+fn limit_of(pool: &Arc<dyn MemoryPool>) -> Option<usize> {
+    match pool.memory_limit() {
+        MemoryLimit::Finite(bytes) => Some(bytes),
+        _ => None,
+    }
 }
 
 /// `linetext` (`.ltxt`): a header line `name:type,...`, then one comma-separated row
@@ -279,6 +290,8 @@ impl FormatReader for LineReader {
             .lock()
             .unwrap()
             .push(request.filters.len());
+        let limit = limit_of(&request.memory_pool);
+        self.seen.pool_limits.lock().unwrap().push(limit);
         self.seen.requested.lock().unwrap().push(
             request
                 .schema
@@ -311,6 +324,8 @@ impl FormatReader for LineReader {
         request: WriteRequest,
         mut input: SendableRecordBatchStream,
     ) -> Result<u64> {
+        let limit = limit_of(&request.memory_pool);
+        self.seen.pool_limits.lock().unwrap().push(limit);
         let mut batches = Vec::new();
         while let Some(batch) = futures::StreamExt::next(&mut input).await {
             batches.push(batch?);

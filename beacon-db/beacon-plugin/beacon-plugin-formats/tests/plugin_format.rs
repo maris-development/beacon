@@ -26,7 +26,12 @@ mod test_formats;
 
 use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
 use datafusion::execution::SessionStateBuilder;
+use datafusion::execution::memory_pool::GreedyMemoryPool;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use test_formats::{GridText, LineText, Seen, foreign};
+
+/// The limit of the memory pool of the session of a [`Fixture`].
+const POOL_BYTES: usize = 1 << 30;
 
 struct Fixture {
     ctx: SessionContext,
@@ -44,11 +49,17 @@ impl Fixture {
     }
 
     fn build(nd_rules: bool) -> Self {
+        let pool = GreedyMemoryPool::new(POOL_BYTES);
+        let runtime = RuntimeEnvBuilder::new()
+            .with_memory_pool(Arc::new(pool))
+            .build_arc()
+            .unwrap();
         let config = SessionConfig::new()
             .with_extension(new_file_format_registry_handle())
             .with_extension(ArrowTypeWidening::default_extension());
         let mut builder = SessionStateBuilder::new()
             .with_config(config)
+            .with_runtime_env(runtime)
             .with_default_features();
         if nd_rules {
             builder = builder
@@ -132,6 +143,18 @@ async fn reads_one_file() {
     let batches = fx.sql("SELECT a, b FROM t ORDER BY a").await.unwrap();
     assert_eq!(rows(&batches), 2);
     assert!(text(&batches).contains("| 2 | y |"), "{}", text(&batches));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_gets_the_memory_pool_of_the_session() {
+    let fx = Fixture::new();
+    fx.put("t/a.ltxt", "a:Int64
+1
+").await;
+    let (format, seen) = line_text();
+    fx.table(format, "t/", &[], vec![]).await.unwrap();
+    fx.sql("SELECT a FROM t").await.unwrap();
+    assert_eq!(*seen.pool_limits.lock().unwrap(), vec![Some(POOL_BYTES)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

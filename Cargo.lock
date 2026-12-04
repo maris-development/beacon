@@ -1670,6 +1670,7 @@ dependencies = [
  "async-ffi",
  "async-trait",
  "beacon-ffi-abi",
+ "beacon-ffi-memory-pool",
  "beacon-ffi-object-store",
  "chrono",
  "datafusion",
