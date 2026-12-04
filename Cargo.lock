@@ -1653,6 +1653,7 @@ dependencies = [
  "beacon-ffi-abi",
  "beacon-ffi-file-format",
  "beacon-ffi-host",
+ "beacon-ffi-memory-pool",
  "beacon-ffi-object-store",
  "beacon-ffi-scalar-functions",
  "beacon-ffi-table-type",
@@ -1696,6 +1697,16 @@ dependencies = [
  "stabby",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "beacon-ffi-memory-pool"
+version = "2.1.0-rc.4"
+dependencies = [
+ "beacon-ffi-abi",
+ "datafusion",
+ "datafusion-ffi",
+ "stabby",
 ]
 
 [[package]]

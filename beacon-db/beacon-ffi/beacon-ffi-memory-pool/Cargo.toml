@@ -1,0 +1,18 @@
+[package]
+name = "beacon-ffi-memory-pool"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+description = "Carries a DataFusion MemoryPool across the Beacon plugin boundary"
+license = "AGPL-3.0-only"
+repository = "https://github.com/maris-development/beacon"
+
+[features]
+# Test helpers for other crates: a pool table that imports through the foreign path.
+test-util = []
+
+[dependencies]
+beacon-ffi-abi = { path = "../beacon-ffi-abi" }
+datafusion = { workspace = true }
+datafusion-ffi = { workspace = true }
+stabby = { workspace = true }
