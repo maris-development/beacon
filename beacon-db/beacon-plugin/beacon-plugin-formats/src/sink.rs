@@ -113,7 +113,7 @@ impl FileSink for PluginFileSink {
 
     async fn spawn_writer_tasks_and_join(
         &self,
-        _context: &Arc<TaskContext>,
+        context: &Arc<TaskContext>,
         demux_task: SpawnedTask<Result<()>>,
         mut file_stream_rx: DemuxedStreamReceiver,
         object_store: Arc<dyn ObjectStore>,
@@ -128,6 +128,7 @@ impl FileSink for PluginFileSink {
                 path: path.clone(),
                 schema: Arc::clone(&schema),
                 local_path: None,
+                memory_pool: Arc::clone(context.memory_pool()),
             };
             let name = self.name.clone();
             tasks.spawn(async move {

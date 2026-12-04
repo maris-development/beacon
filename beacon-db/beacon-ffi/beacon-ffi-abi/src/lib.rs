@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 /// It is the one version of all FFI types of the SDK: each table reports it in its
 /// `version` field, and an import refuses a table with another value. Increase it on
 /// any change of a table layout, of an FFI enum value, or of the `beacon.nd` encoding.
-pub const BEACON_PLUGIN_SDK_ABI: u32 = 7;
+pub const BEACON_PLUGIN_SDK_ABI: u32 = 8;
 
 /// [`BEACON_PLUGIN_SDK_ABI`] as the tables carry it.
 pub const ABI_VERSION: u64 = BEACON_PLUGIN_SDK_ABI as u64;
@@ -62,9 +62,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_abi_version_is_seven() {
-        assert_eq!(BEACON_PLUGIN_SDK_ABI, 7);
-        assert_eq!(sdk_abi_version(), 7);
+    fn the_abi_version_is_eight() {
+        assert_eq!(BEACON_PLUGIN_SDK_ABI, 8);
+        assert_eq!(sdk_abi_version(), 8);
     }
 
     #[test]

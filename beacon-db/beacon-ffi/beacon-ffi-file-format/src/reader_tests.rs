@@ -9,6 +9,7 @@ use datafusion::common::Statistics;
 use datafusion::common::stats::Precision;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryConsumer, MemoryPool};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion_ffi::get_library_marker_id;
 use futures::{StreamExt, TryStreamExt, stream};
@@ -17,7 +18,7 @@ use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use tokio::runtime::Handle;
 
-use super::tests::{a_greater_than, batch, two_columns};
+use super::tests::{a_greater_than, batch, two_columns, unbounded_pool};
 use super::*;
 
 extern "C" fn foreign_marker_id() -> usize {
@@ -233,6 +234,7 @@ fn request() -> ScanRequest {
         filters: vec![a_greater_than(1)],
         limit: None,
         batch_size: 8192,
+        memory_pool: unbounded_pool(),
     }
 }
 
@@ -295,6 +297,7 @@ async fn foreign_write_round_trip() {
         path: Path::from("out/x.csv"),
         schema: two_columns(),
         local_path: None,
+        memory_pool: unbounded_pool(),
     };
     assert_eq!(
         reader.write(store.clone(), request, input).await.unwrap(),
@@ -332,6 +335,7 @@ async fn default_write_is_not_implemented() {
         path: Path::from("x"),
         schema: two_columns(),
         local_path: None,
+        memory_pool: unbounded_pool(),
     };
     let error = reader
         .write(store, request, empty_input())
@@ -360,7 +364,7 @@ async fn wrong_version_is_refused() {
     assert!(
         error
             .to_string()
-            .contains("file format FFI version 2 is not supported (want 7)"),
+            .contains("file format FFI version 2 is not supported (want 8)"),
         "{error}"
     );
 }
@@ -402,12 +406,113 @@ async fn panics_become_errors() {
             path: Path::from("x"),
             schema: two_columns(),
             local_path: None,
+            memory_pool: unbounded_pool(),
         };
         check(
             reader.write(store, write, empty_input()).await.unwrap_err(),
             "write boom",
         );
     }
+}
+
+/// A reader that reserves this number of bytes in the pool of each request.
+#[derive(Debug)]
+struct ReserveReader(usize);
+
+#[async_trait]
+impl FormatReader for ReserveReader {
+    async fn infer_schema(&self, _: Arc<dyn ObjectStore>, _: &ObjectMeta) -> Result<SchemaRef> {
+        Ok(two_columns())
+    }
+
+    async fn open(
+        &self,
+        _: Arc<dyn ObjectStore>,
+        _: &ObjectMeta,
+        request: ScanRequest,
+    ) -> Result<SendableRecordBatchStream> {
+        let reservation = MemoryConsumer::new("open").register(&request.memory_pool);
+        reservation.try_grow(self.0)?;
+        // The stream owns the reservation.
+        let batches = stream::iter(vec![Ok(batch(&[1]))]).inspect(move |_| {
+            let _ = &reservation;
+        });
+        Ok(Box::pin(RecordBatchStreamAdapter::new(
+            two_columns(),
+            batches,
+        )))
+    }
+
+    /// Returns the bytes that the pool holds during the write.
+    async fn write(
+        &self,
+        _: Arc<dyn ObjectStore>,
+        request: WriteRequest,
+        _: SendableRecordBatchStream,
+    ) -> Result<u64> {
+        let reservation = MemoryConsumer::new("write").register(&request.memory_pool);
+        reservation.try_grow(self.0)?;
+        Ok(request.memory_pool.reserved() as u64)
+    }
+}
+
+fn pool_of_100() -> Arc<dyn MemoryPool> {
+    Arc::new(GreedyMemoryPool::new(100))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_reserves_in_the_request_pool() {
+    let (store, meta) = store_with("f.txt", "").await;
+    let pool = pool_of_100();
+    let request = ScanRequest {
+        memory_pool: Arc::clone(&pool),
+        ..request()
+    };
+    let reader = foreign(Arc::new(ReserveReader(24)));
+    let mut stream = reader.open(store, &meta, request).await.unwrap();
+    assert_eq!(pool.reserved(), 24);
+    assert_eq!(stream.next().await.unwrap().unwrap(), batch(&[1]));
+    assert_eq!(pool.reserved(), 24);
+    drop(stream);
+    assert_eq!(pool.reserved(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_fails_at_the_limit_of_the_request_pool() {
+    let (store, meta) = store_with("f.txt", "").await;
+    let pool = pool_of_100();
+    let request = ScanRequest {
+        memory_pool: Arc::clone(&pool),
+        ..request()
+    };
+    let reader = foreign(Arc::new(ReserveReader(200)));
+    let Err(error) = reader.open(store, &meta, request).await else {
+        panic!("expected an error");
+    };
+    assert!(error.to_string().contains("Resources exhausted"), "{error}");
+    assert_eq!(pool.reserved(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn write_gets_the_request_pool() {
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let pool = pool_of_100();
+    let request = || WriteRequest {
+        path: Path::from("x"),
+        schema: two_columns(),
+        local_path: None,
+        memory_pool: Arc::clone(&pool),
+    };
+    let reader = foreign(Arc::new(ReserveReader(24)));
+    let held = reader.write(store.clone(), request(), empty_input()).await;
+    assert_eq!(held.unwrap(), 24);
+    assert_eq!(pool.reserved(), 0);
+    let reader = foreign(Arc::new(ReserveReader(200)));
+    let error = reader
+        .write(store, request(), empty_input())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Resources exhausted"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,6 +13,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider, TableProviderFactory};
 use datafusion::datasource::{MemTable, TableType as DfTableType};
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::UnboundedMemoryPool;
 use datafusion::execution::object_store::DefaultObjectStoreRegistry;
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::logical_expr::dml::InsertOp;
@@ -107,7 +108,10 @@ fn foreign_types() -> Vec<PluginTableType> {
         datasets_url: None,
         datasets_base_url: None,
     };
-    let host = info.ffi_host(Arc::new(DefaultObjectStoreRegistry::new()));
+    let host = info.ffi_host(
+        Arc::new(DefaultObjectStoreRegistry::new()),
+        Arc::new(UnboundedMemoryPool::default()),
+    );
     let FFI_Result::Ok(ffi) = export_table_types(
         || vec![TableType::new("greedy", Arc::new(GreedyFactory))],
         host,
@@ -389,7 +393,10 @@ async fn reader_session() -> (Arc<SessionContext>, Arc<InstalledTableTypes>) {
         datasets_url: Some(datasets),
         datasets_base_url: None,
     };
-    let host = info.ffi_host(Arc::clone(&ctx.runtime_env().object_store_registry));
+    let host = info.ffi_host(
+        Arc::clone(&ctx.runtime_env().object_store_registry),
+        Arc::clone(&ctx.runtime_env().memory_pool),
+    );
     let FFI_Result::Ok(ffi) = export_table_types(
         || vec![TableType::new("reader", Arc::new(ReaderFactory))],
         host,
