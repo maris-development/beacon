@@ -272,7 +272,10 @@ impl ForeignMemoryPool {
     }
 
     fn consumer(&self, reservation: &MemoryReservation) -> Option<Arc<FFI_MemoryConsumer>> {
-        let consumers = self.consumers.lock().unwrap_or_else(PoisonError::into_inner);
+        let consumers = self
+            .consumers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         consumers.get(&reservation.consumer().id()).cloned()
     }
 }
