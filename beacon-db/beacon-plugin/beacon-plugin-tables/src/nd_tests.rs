@@ -30,6 +30,7 @@ use datafusion::common::stats::Precision;
 use datafusion::datasource::{MemTable, TableType as DfTableType};
 use datafusion::error::Result;
 use datafusion::execution::SessionStateBuilder;
+use datafusion::execution::memory_pool::UnboundedMemoryPool;
 use datafusion::execution::object_store::DefaultObjectStoreRegistry;
 use datafusion::logical_expr::{CreateExternalTable, Expr, TableProviderFilterPushDown, col, lit};
 use datafusion::physical_plan::ExecutionPlan;
@@ -317,7 +318,10 @@ fn nd_context(factory: NdProbeFactory) -> (Arc<SessionContext>, Arc<InstalledTab
         datasets_url: None,
         datasets_base_url: None,
     };
-    let host = info.ffi_host(Arc::new(DefaultObjectStoreRegistry::new()));
+    let host = info.ffi_host(
+        Arc::new(DefaultObjectStoreRegistry::new()),
+        Arc::new(UnboundedMemoryPool::default()),
+    );
     NEXT.with(|next| *next.borrow_mut() = Some(factory));
     let FFI_Result::Ok(ffi) = export_table_types(make_types, host) else {
         panic!("export failed");

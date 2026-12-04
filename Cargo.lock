@@ -1688,6 +1688,7 @@ name = "beacon-ffi-host"
 version = "2.1.0-rc.4"
 dependencies = [
  "beacon-ffi-abi",
+ "beacon-ffi-memory-pool",
  "beacon-ffi-object-store",
  "bytes",
  "datafusion",

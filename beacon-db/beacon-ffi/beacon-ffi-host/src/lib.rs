@@ -1,4 +1,5 @@
-//! What Beacon offers to the table code of a plugin: its object stores and its datasets store.
+//! What Beacon offers to the table code of a plugin: its object stores, its datasets store
+//! and its memory pool.
 //!
 //! - [`HostApi`] is the interface. Beacon implements it.
 //! - [`Host`] is what plugin code uses. Get it with [`Host::of`].
@@ -17,6 +18,7 @@ use datafusion::catalog::Session;
 use datafusion::common::plan_err;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::object_store::ObjectStoreUrl;
 use object_store::ObjectStore;
 use url::Url;
@@ -58,6 +60,9 @@ pub trait HostApi: fmt::Debug + Send + Sync {
 
     /// The location of the datasets store, such as `file:///beacon/data/datasets/`.
     fn datasets_base_url(&self) -> Option<Url>;
+
+    /// The memory pool of Beacon, with its limit. All queries share it.
+    fn memory_pool(&self) -> Arc<dyn MemoryPool>;
 }
 
 /// The Beacon server that runs the table code.
@@ -150,6 +155,13 @@ impl Host {
     /// The object store of this URL is not the datasets store. Read that one with [`Host::open`].
     pub fn datasets_base_url(&self) -> Option<Url> {
         self.api.datasets_base_url()
+    }
+
+    /// The memory pool of Beacon. A reservation in it counts against the limit of Beacon.
+    ///
+    /// The session and the task context of the table code give the same pool.
+    pub fn memory_pool(&self) -> Arc<dyn MemoryPool> {
+        self.api.memory_pool()
     }
 }
 

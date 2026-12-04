@@ -7,6 +7,7 @@ use beacon_plugin_sdk::host::ffi::FFI_Host;
 use beacon_plugin_sdk::host::{HostApi, ResolvedLocation};
 use beacon_plugin_sdk::object_store::store::ObjectStore;
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::object_store::{ObjectStoreRegistry, ObjectStoreUrl};
 use tokio::runtime::Handle;
 use url::Url;
@@ -23,12 +24,17 @@ pub struct PluginHostInfo {
 }
 
 impl PluginHostInfo {
-    /// The host of one plugin as FFI data, with the stores of `registry`.
-    pub fn ffi_host(&self, registry: Arc<dyn ObjectStoreRegistry>) -> FFI_Host {
+    /// The host of one plugin as FFI data, with the stores of `registry` and the pool of Beacon.
+    pub fn ffi_host(
+        &self,
+        registry: Arc<dyn ObjectStoreRegistry>,
+        memory_pool: Arc<dyn MemoryPool>,
+    ) -> FFI_Host {
         let host = BeaconHost {
             stores: registry,
             datasets_url: self.datasets_url.clone(),
             datasets_base_url: self.datasets_base_url.clone(),
+            memory_pool,
         };
         FFI_Host::new(Arc::new(host), self.runtime.clone())
     }
@@ -43,9 +49,15 @@ pub struct BeaconHost {
     pub datasets_url: Option<ObjectStoreUrl>,
     /// The location of the datasets store.
     pub datasets_base_url: Option<Url>,
+    /// The memory pool of the session.
+    pub memory_pool: Arc<dyn MemoryPool>,
 }
 
 impl HostApi for BeaconHost {
+    fn memory_pool(&self) -> Arc<dyn MemoryPool> {
+        Arc::clone(&self.memory_pool)
+    }
+
     fn object_store(&self, url: &Url) -> Result<Arc<dyn ObjectStore>> {
         self.stores.get_store(url)
     }
@@ -70,6 +82,7 @@ impl HostApi for BeaconHost {
 #[cfg(test)]
 mod tests {
     use beacon_plugin_sdk::object_store::store::memory::InMemory;
+    use datafusion::execution::memory_pool::UnboundedMemoryPool;
     use datafusion::execution::object_store::DefaultObjectStoreRegistry;
 
     use super::*;
@@ -81,11 +94,14 @@ mod tests {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         stores.register_store(datasets.as_ref(), Arc::clone(&store));
         let base = Url::parse("s3://bucket/").unwrap();
+        let pool: Arc<dyn MemoryPool> = Arc::new(UnboundedMemoryPool::default());
         let host = BeaconHost {
             stores,
             datasets_url: Some(datasets.clone()),
             datasets_base_url: Some(base.clone()),
+            memory_pool: Arc::clone(&pool),
         };
+        assert!(Arc::ptr_eq(&pool, &host.memory_pool()));
         let found = host.object_store(datasets.as_ref()).unwrap();
         assert!(Arc::ptr_eq(&store, &found));
         assert!(host.object_store(&Url::parse("nope://x").unwrap()).is_err());
@@ -99,6 +115,7 @@ mod tests {
             stores: Arc::new(DefaultObjectStoreRegistry::new()),
             datasets_url: Some(ObjectStoreUrl::parse("datasets://").unwrap()),
             datasets_base_url: None,
+            memory_pool: Arc::new(UnboundedMemoryPool::default()),
         };
         let found = host.resolve("datasets://obs/a.txt").unwrap();
         assert_eq!(found.store_url.unwrap().as_str(), "datasets:///");
@@ -111,6 +128,7 @@ mod tests {
             stores: Arc::new(DefaultObjectStoreRegistry::new()),
             datasets_url: Some(ObjectStoreUrl::parse("datasets://").unwrap()),
             datasets_base_url: None,
+            memory_pool: Arc::new(UnboundedMemoryPool::default()),
         };
         let found = host.resolve("s3://other/obs/a.txt").unwrap();
         assert_eq!(found.store_url.unwrap().as_str(), "s3://other/");
