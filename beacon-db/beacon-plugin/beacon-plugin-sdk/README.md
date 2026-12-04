@@ -197,6 +197,8 @@ Beacon does the work for many files:
 ### Rules for format code
 
 - Do all I/O through the given `ObjectStore`.
+- `ScanRequest::memory_pool` and `WriteRequest::memory_pool` hold the memory pool of Beacon. Reserve the bytes of large data there: `MemoryConsumer::new("my_format open").register(&request.memory_pool)`. See [Memory in table code](#memory-in-table-code).
+- Format code cannot wait for memory with `tokio::time`. Return the error of `try_grow`.
 - Do not call `tokio::spawn`, `tokio::time` or `Handle::current()`. The plugin copy of tokio has no runtime there.
 - CPU work in a poll blocks one Beacon worker thread. Keep each poll short.
 - When `WriteRequest::local_path` is set, write the whole output to that path. Beacon uploads it when necessary. Do not write through the store then.
@@ -338,6 +340,47 @@ async fn open(state: &dyn Session, cmd: &CreateExternalTable) -> Result<Arc<dyn 
 - The plugin cannot replace or remove a store of Beacon. `register_store` and `deregister_store` change only the plugin. A store that the plugin registers hides the Beacon store of the same URL.
 - `state.as_any()` gives no `SessionState`. Use the methods of `Session`.
 - An `INSERT ... SELECT` runs its `SELECT` in Beacon. Beacon cannot read a table on an object store as the source of such an insert into a plugin table.
+
+### Memory in table code
+
+Beacon has one memory pool with a limit. All queries share it.
+The session and the task context of the table code hold this pool.
+Reserve the bytes of large data before you allocate them.
+
+```rust,no_run
+use std::sync::Arc;
+use std::time::Duration;
+
+use beacon_plugin_sdk::datafusion::error::Result;
+use beacon_plugin_sdk::datafusion::execution::TaskContext;
+use beacon_plugin_sdk::datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
+
+/// Call this one time in `execute`. Keep the reservation in the output stream.
+fn reservation(context: &Arc<TaskContext>) -> MemoryReservation {
+    MemoryConsumer::new("my_table scan").register(context.memory_pool())
+}
+
+/// Reserves `bytes`. Waits a maximum of 5 seconds when the pool is full.
+async fn reserve(reservation: &MemoryReservation, bytes: usize) -> Result<()> {
+    for _ in 0..100 {
+        if reservation.try_grow(bytes).is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    reservation.try_grow(bytes)
+}
+```
+
+- `context.memory_pool()` in `execute` gives the pool. `state.runtime_env().memory_pool` gives it in `create`, `scan` and `insert_into`. `Host::memory_pool` gives it too.
+- `try_grow` returns a `ResourcesExhausted` error when the pool is full. The pool has no wait function, so the sample tries again after a delay.
+- Set a maximum for the wait. A query that needs more than the limit can never get its bytes.
+- `shrink` or `free` returns bytes. A dropped `MemoryReservation` returns all its bytes.
+- Keep the reservation with the data. Drop it when you drop the data.
+- Each `grow`, `try_grow` and `shrink` crosses the plugin boundary. Reserve one time for each batch or row, not for each value.
+- `MemoryConsumer::with_can_spill(true)` tells Beacon that your code can write its data to disk.
+- The pool counts only the bytes that you reserve. It does not measure the allocations of the plugin.
+- `memory_pool::ForeignMemoryPool` is the pool that your code gets. `memory_pool::FFI_MemoryPool` carries it across the plugin boundary.
 
 ### Rules for table code
 

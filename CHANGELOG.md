@@ -147,9 +147,15 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   store, with the credentials of Beacon. Beacon resolves the `LOCATION` text for the plugin: the new
   SDK type `Host` (from `Host::of(state)`) gives the store and the path with `open`, `listing_url`
   and `resolve`, and a relative `LOCATION` is a path in the datasets store. A plugin cannot replace
-  a store of Beacon. The plugin SDK ABI is now 7. Rebuild each native plugin with the new
-  SDK, because Beacon refuses a plugin with SDK ABI 6.
+  a store of Beacon.
   ([#653](https://github.com/maris-development/beacon/issues/653))
+- **Plugins use the Beacon memory pool.** A `MemoryReservation` in a plugin counts against the
+  memory limit of Beacon. A table type gets the pool from `context.memory_pool()` and from
+  `runtime_env().memory_pool`. A file format gets it in the new field `memory_pool` of
+  `ScanRequest` and `WriteRequest`. Before, a plugin had its own pool without a limit. The plugin
+  SDK ABI is now 8. Rebuild each native plugin with the new SDK, because Beacon refuses a plugin
+  with an older SDK ABI.
+  ([#710](https://github.com/maris-development/beacon/issues/710))
 
 - **File statistics belong to an external table.** Set `'use_statistics_pruning' 'true'` in the
   `OPTIONS` of a table. Beacon then keeps one statistics table for it in `beacon.db`, and a query on
