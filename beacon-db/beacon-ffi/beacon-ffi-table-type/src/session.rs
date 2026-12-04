@@ -54,7 +54,7 @@ impl HostBinding {
         Arc::new(env)
     }
 
-    /// `context` with the host object stores.
+    /// `context` with the host object stores and the host memory pool.
     pub(crate) fn task_ctx(&self, context: &TaskContext) -> Arc<TaskContext> {
         Arc::new(TaskContext::new(
             context.task_id(),
@@ -69,7 +69,7 @@ impl HostBinding {
     }
 }
 
-/// The session that table code gets: `inner` with the host object stores.
+/// The session that table code gets: `inner` with the host object stores and memory pool.
 pub(crate) struct HostSession<'a> {
     inner: &'a dyn Session,
     binding: &'a HostBinding,

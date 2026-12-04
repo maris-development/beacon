@@ -154,7 +154,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `runtime_env().memory_pool`. A file format gets it in the new field `memory_pool` of
   `ScanRequest` and `WriteRequest`. Before, a plugin had its own pool without a limit. The plugin
   SDK ABI is now 8. Rebuild each native plugin with the new SDK, because Beacon refuses a plugin
-  with an older SDK ABI.
+  with an older SDK ABI. Plugin test code that implements `HostApi` must add `memory_pool`, and
+  code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
   ([#710](https://github.com/maris-development/beacon/issues/710))
 
 - **File statistics belong to an external table.** Set `'use_statistics_pruning' 'true'` in the

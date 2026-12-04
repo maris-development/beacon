@@ -34,7 +34,7 @@ pub struct FFI_ResolvedLocation {
     pub path: SString,
 }
 
-/// An `Arc<dyn HostApi>` as an FFI table. It has no function that changes the host.
+/// An `Arc<dyn HostApi>` as an FFI table. Only a memory reservation changes the host.
 ///
 /// The first five fields stay at the same place in every version.
 #[repr(C)]
