@@ -118,6 +118,22 @@ pub enum OutputFormat {
     Zarr,
 }
 
+impl OutputFormat {
+    /// The short name of the format, without its options.
+    pub fn name(&self) -> &'static str {
+        match self {
+            OutputFormat::Csv => "csv",
+            OutputFormat::Ipc => "ipc",
+            OutputFormat::Parquet => "parquet",
+            OutputFormat::NetCDF(_) => "netcdf",
+            OutputFormat::NdNetCDF { .. } => "ndnetcdf",
+            OutputFormat::GeoParquet { .. } => "geoparquet",
+            OutputFormat::Odv(_) => "odv",
+            OutputFormat::Zarr => "zarr",
+        }
+    }
+}
+
 /// Format names that select the flat NetCDF output.
 const NETCDF_NAMES: [&str; 3] = ["netcdf", "hdf5", "h5"];
 

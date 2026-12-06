@@ -8,6 +8,7 @@ use beacon_datafusion_ext::consts::TMP_STORE_URL_OBJECT_URL;
 use beacon_datafusion_ext::read_access::scope_url_schemes;
 use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
+use tracing::Instrument;
 
 use beacon_sql_parser::{beacon_parser::BeaconParser, statement::BeaconStatement};
 use crate::{
@@ -67,6 +68,23 @@ pub struct Runtime {
 
     /// tmp directory for storing temporary files (e.g. for query output)
     pub(crate) tmp_dir: PathBuf,
+}
+
+/// The span of one query. Every log line of the query, the read path too, carries its fields.
+///
+/// The id is the `x-beacon-query-id` of the response and the `query_id` of
+/// `beacon.system.query_metrics`.
+fn query_span(query_id: uuid::Uuid, caller: &str, query: &crate::query::Query) -> tracing::Span {
+    let user = if caller.is_empty() { "anonymous" } else { caller };
+    let kind = match &query.inner {
+        crate::query::InnerQuery::Sql(_) => "sql",
+        crate::query::InnerQuery::Json(_) => "json",
+    };
+    let output = query
+        .output
+        .as_ref()
+        .map_or("stream", |output| output.format.name());
+    tracing::info_span!("query", query_id = %query_id, user, kind, output)
 }
 
 impl Runtime {
@@ -137,12 +155,16 @@ impl Runtime {
     ///
     /// Returns an error when the query does not plan, when `validator` refuses
     /// the plan, when a read-only database gets a write, or when execution fails.
-    #[tracing::instrument(skip(self, query, validator))]
     pub async fn run_query(
         &self,
         query: crate::query::Query,
         validator: Arc<dyn PlanValidator>,
     ) -> anyhow::Result<QueryResult> {
+        let query_id = uuid::Uuid::new_v4();
+        let span = query_span(query_id, validator.caller(), &query);
+        let started = std::time::Instant::now();
+        tracing::info!(parent: &span, "query started");
+
         let limits = validator.limits();
         let meter = QueryCpuMeter::new(limits.cpu_budget);
         // Planning reads metadata too, so the whole query moves to the executor.
@@ -151,22 +173,33 @@ impl Runtime {
             let meter = meter.clone();
             async move {
                 runtime
-                    .run_query_on_executor(query, validator.as_ref(), limits, meter)
+                    .run_query_on_executor(query_id, query, validator.as_ref(), limits, meter)
                     .await
             }
         });
-        self.executor.run(metered).await
+        // The executor and the result stream carry the span into every task they spawn.
+        let result = self.executor.run(metered).instrument(span.clone()).await;
+        // A query that returns a stream logs its end when the caller drains it.
+        if let Err(error) = &result {
+            tracing::warn!(
+                parent: &span,
+                duration_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "query failed"
+            );
+        }
+        result
     }
 
     /// [`Self::run_query`], on the query executor.
     async fn run_query_on_executor(
         &self,
+        query_id: uuid::Uuid,
         query: crate::query::Query,
         validator: &dyn PlanValidator,
         limits: QueryLimits,
         cpu_meter: Arc<QueryCpuMeter>,
     ) -> anyhow::Result<QueryResult> {
-        let query_id = uuid::Uuid::new_v4();
         let query_json = serde_json::to_value(&query)?;
         let crate::query::Query {
             inner,
@@ -313,9 +346,9 @@ impl Runtime {
         metrics.add_output_bytes(output_file.size()?);
         // The file is written, so this query is complete — record it here rather
         // than at stream end, as the streamed path does.
-        self.query_metrics
-            .record(metrics.get_consolidated_metrics())
-            .await;
+        let consolidated = metrics.get_consolidated_metrics();
+        metrics.log_finished(&consolidated);
+        self.query_metrics.record(consolidated).await;
 
         Ok(QueryResult {
             query_output: QueryOutput::File(output_file),
