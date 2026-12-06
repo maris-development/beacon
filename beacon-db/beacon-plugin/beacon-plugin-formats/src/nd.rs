@@ -45,7 +45,7 @@ impl FileOpener for NdCountOpener {
 }
 
 /// One batch of no column per nd batch in `batch`, with the grid size as its row count.
-fn count_batches(batch: &RecordBatch, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
+pub fn count_batches(batch: &RecordBatch, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
     let mut out = Vec::new();
     if batch.num_rows() == 0 {
         return Ok(out);
