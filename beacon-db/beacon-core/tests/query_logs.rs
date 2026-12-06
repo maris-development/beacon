@@ -7,7 +7,9 @@
 mod common;
 
 use std::io::Write;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+
+use parking_lot::Mutex;
 
 use beacon_core::query::Query;
 use common::runtime;
@@ -18,7 +20,7 @@ struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl Write for LogBuffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0.lock().extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -45,7 +47,7 @@ fn logs() -> &'static LogBuffer {
 
 /// The log lines that name `query_id`.
 fn lines_of(query_id: uuid::Uuid) -> Vec<String> {
-    let text = String::from_utf8(logs().0.lock().unwrap().clone()).unwrap();
+    let text = String::from_utf8(logs().0.lock().clone()).unwrap();
     let id = format!("query_id={query_id}");
     text.lines()
         .filter(|line| line.contains(&id))
@@ -151,7 +153,7 @@ async fn a_query_that_does_not_plan_logs_a_failure() {
         .expect("the query fails");
 
     // The caller gets no id for a failed query, so find the failure by the error text.
-    let text = String::from_utf8(logs().0.lock().unwrap().clone()).unwrap();
+    let text = String::from_utf8(logs().0.lock().clone()).unwrap();
     let failed: Vec<_> = text
         .lines()
         .filter(|l| l.contains("query failed") && l.contains("no_such_table_for_logs"))

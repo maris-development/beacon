@@ -124,6 +124,14 @@ impl JoinSetTracer for SpanTracer {
 }
 
 /// Installs [`SpanTracer`] for the process. The tracer is global, so the first call wins.
+///
+/// One process can hold many runtimes, for example several embedded databases.
+/// They share the tracer safely. It holds no state and refers to no runtime. A
+/// task gets the span of the code that spawns it, so the tasks of one query
+/// never take the span of another.
+///
+/// A host application can install its own tracer first. Beacon then keeps it,
+/// and DataFusion tasks log without the query span.
 fn install_task_tracer() {
     static TRACER: SpanTracer = SpanTracer;
     // A second runtime in the same process finds the tracer already set.
@@ -342,6 +350,32 @@ mod tests {
             .instrument(span),
         );
         assert_eq!(names, (Some("probe"), Some("probe")));
+    }
+
+    /// Two queries in one process share the global tracer. Each task keeps the span of its own query.
+    #[test]
+    fn the_tasks_of_two_queries_keep_their_own_spans() {
+        use datafusion::common::runtime::SpawnedTask;
+
+        async fn task_span() -> Option<&'static str> {
+            SpawnedTask::spawn(async { tracing::Span::current().metadata().map(|meta| meta.name()) })
+                .join()
+                .await
+                .unwrap()
+        }
+
+        // A tracer set twice, as two runtimes in one process do.
+        install_task_tracer();
+        install_task_tracer();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let names = runtime.block_on(async {
+            futures::join!(
+                task_span().instrument(tracing::info_span!("first")),
+                task_span().instrument(tracing::info_span!("second")),
+            )
+        });
+        assert_eq!(names, (Some("first"), Some("second")));
     }
 
     #[test]
