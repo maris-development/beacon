@@ -287,3 +287,25 @@ async fn copy_to_a_relative_path_writes_inside_the_datasets_directory() {
     .await;
     assert_eq!(read_back, 1);
 }
+
+/// A Zarr store is a directory, and it also goes into the datasets directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_to_zarr_writes_inside_the_datasets_directory() {
+    let dirs = dirs();
+    let runtime = local_runtime(&dirs.datasets).await;
+    let sql = "COPY (SELECT 1 AS a) TO 'grid/x.zarr' STORED AS ZARR";
+
+    try_sql(&runtime, sql).await.expect("COPY should succeed");
+
+    let store = dirs.datasets.join("grid").join("x.zarr");
+    assert!(
+        store.join("zarr.json").is_file() && store.join("a").join("zarr.json").is_file(),
+        "no store at {}; found {:?}",
+        store.display(),
+        files_under(&dirs.datasets)
+    );
+    let err = try_sql(&runtime, sql)
+        .await
+        .expect_err("an existing store should not be replaced");
+    assert!(format!("{err:#}").contains("already exists"), "{err:#}");
+}

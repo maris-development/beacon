@@ -40,24 +40,26 @@ def con(datasets, tmp_path):
         yield connection
 
 
-def _copy(con, target: Path, stored_as: str, options: str = "") -> None:
-    """Run the COPY and check that it reports every row as written."""
-    sql = f"COPY ({QUERY}) TO '{target.as_posix()}' STORED AS {stored_as} {options}"
+def _copy(con, datasets: Path, name: str, stored_as: str, options: str = "") -> Path:
+    """Run the COPY to `name` and check that it reports every row as written.
+
+    A COPY path resolves inside the datasets directory, so the file is at ``datasets / name``.
+    """
+    sql = f"COPY ({QUERY}) TO '{name}' STORED AS {stored_as} {options}"
     assert con.sql(sql).fetchall() == [(checks.OUTPUT_TIMES * len(checks.OUTPUT_DEPTHS),)]
+    return datasets / name
 
 
-def test_copy_to_csv(con, reference, tmp_path):
-    target = tmp_path / "out.csv"
-    _copy(con, target, "CSV")
+def test_copy_to_csv(con, datasets, reference):
+    target = _copy(con, datasets, "out/out.csv", "CSV")
     checks.check_csv(target.read_bytes(), reference)
 
 
 @pytest.mark.parametrize("stored_as", ["ARROW", "PARQUET"])
-def test_copy_to_arrow_and_parquet(con, reference, tmp_path, stored_as):
+def test_copy_to_arrow_and_parquet(con, datasets, reference, stored_as):
     import pyarrow as pa
 
-    target = tmp_path / f"out.{stored_as.lower()}"
-    _copy(con, target, stored_as)
+    target = _copy(con, datasets, f"out/out.{stored_as.lower()}", stored_as)
     if stored_as == "ARROW":
         table = pa.ipc.open_file(pa.memory_map(str(target))).read_all()
     else:
@@ -65,11 +67,10 @@ def test_copy_to_arrow_and_parquet(con, reference, tmp_path, stored_as):
     checks.check_arrow_table(table, reference)
 
 
-def test_copy_to_geoparquet(con, reference, tmp_path):
+def test_copy_to_geoparquet(con, datasets, reference):
     """The writer finds the ``longitude`` and ``latitude`` columns itself; COPY needs no options."""
     pytest.importorskip("geopandas")
-    target = tmp_path / "out.geoparquet"
-    _copy(con, target, "GEOPARQUET")
+    target = _copy(con, datasets, "out/out.geoparquet", "GEOPARQUET")
     checks.check_geoparquet(target, reference)
 
 
@@ -78,29 +79,36 @@ def test_copy_to_geoparquet(con, reference, tmp_path):
     ["", "OPTIONS ('compression.level' '4', 'compression.shuffle' 'true', 'chunk_rows' '5')"],
     ids=["defaults", "compressed-chunks"],
 )
-def test_copy_to_netcdf(con, reference, tmp_path, options):
+def test_copy_to_netcdf(con, datasets, reference, options):
     """The format name is ``NC``. Compression and small chunks do not change a value."""
     pytest.importorskip("netCDF4")
-    target = tmp_path / "out.nc"
-    _copy(con, target, "NC", options)
+    name = "out/out-chunks.nc" if options else "out/out.nc"
+    target = _copy(con, datasets, name, "NC", options)
     checks.check_netcdf(target, reference)
 
 
-def test_copy_to_zarr(con, reference, tmp_path):
+def test_copy_to_zarr(con, datasets, reference):
     """COPY writes the Zarr store as a directory; the HTTP output zips the same store."""
     zarr = pytest.importorskip("zarr")
-    target = tmp_path / "out.zarr"
-    _copy(con, target, "ZARR")
+    target = _copy(con, datasets, "out/out.zarr", "ZARR")
     assert (target / "zarr.json").is_file()
     checks.check_zarr(zarr.storage.LocalStore(target, read_only=True), reference)
 
 
-def test_copy_to_odv_is_refused(con, tmp_path):
+def test_copy_to_an_absolute_path_stays_in_the_datasets_directory(con, datasets, tmp_path):
+    """An absolute path resolves below the datasets directory, never on the real disk."""
+    outside = tmp_path / "abs" / "out.csv"
+    _copy(con, datasets, outside.as_posix(), "CSV")
+    assert not outside.exists()
+    inside = datasets / outside.as_posix().split(":", 1)[-1].lstrip("/")
+    assert inside.is_file()
+
+
+def test_copy_to_odv_is_refused(con, datasets):
     """No ODV format is registered for COPY; ODV output exists only in the HTTP API.
 
     Rewrite this test when ``COPY ... STORED AS ODV`` writes an archive.
     """
-    target = tmp_path / "out.zip"
     with pytest.raises(beacondb.ProgrammingError, match="no registered file format"):
-        con.sql(f"COPY ({QUERY}) TO '{target.as_posix()}' STORED AS ODV").fetchall()
-    assert not target.exists()
+        con.sql(f"COPY ({QUERY}) TO 'out/out.zip' STORED AS ODV").fetchall()
+    assert not (datasets / "out" / "out.zip").exists()
