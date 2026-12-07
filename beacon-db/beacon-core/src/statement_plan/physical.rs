@@ -578,7 +578,6 @@ side_effect_exec!(
 );
 
 /// Physical node for `CREATE SECRET <name> (...)`.
-#[derive(Debug)]
 pub(crate) struct CreateSecretExec {
     name: String,
     secret_type: beacon_datafusion_ext::secrets::SecretType,
@@ -587,6 +586,21 @@ pub(crate) struct CreateSecretExec {
     persistent: bool,
     session: SessionCell,
     cache: Arc<PlanProperties>,
+}
+
+impl std::fmt::Debug for CreateSecretExec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSecretExec")
+            .field("name", &self.name)
+            .field("secret_type", &self.secret_type)
+            .field("scope", &self.scope)
+            .field(
+                "options",
+                &super::logical::redacted_option_keys(&self.options),
+            )
+            .field("persistent", &self.persistent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CreateSecretExec {
