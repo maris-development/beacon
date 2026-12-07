@@ -12,7 +12,7 @@ build-backend = "maturin"
 
 [project]
 name = "beacondb"
-version = "2.1.0rc4"
+version = "2.1.0"
 description = "An embeddable, in-process analytical database for scientific data."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -59,7 +59,7 @@ beacondb = "beacondb.sqlalchemy:BeacondbDialect"
 
 [project.urls]
 Homepage = "https://github.com/maris-development/beacon"
-Documentation = "https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/"
+Documentation = "https://maris-development.github.io/beacon/docs/2.1.0/beacondb/"
 Issues = "https://github.com/maris-development/beacon/issues"
 Changelog = "https://github.com/maris-development/beacon/blob/main/CHANGELOG.md"
 Repository = "https://github.com/maris-development/beacon"

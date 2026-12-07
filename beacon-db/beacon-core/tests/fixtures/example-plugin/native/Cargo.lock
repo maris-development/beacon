@@ -360,7 +360,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beacon-ffi"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "beacon-ffi-file-format",
@@ -372,11 +372,11 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-abi"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 
 [[package]]
 name = "beacon-ffi-file-format"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-ffi",
  "async-trait",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-host"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "beacon-ffi-object-store",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-object-store"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-ffi",
  "async-trait",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-scalar-functions"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "datafusion",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-table-type"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "beacon-ffi-abi",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-encoding"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-plugin-sdk"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi",
  "beacon-nd-encoding",

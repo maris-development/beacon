@@ -10,25 +10,21 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-07
+
 ### Added
 
-- **Datasets store cache.** `BEACON_DATASETS_CACHE_ENABLED=true` keeps the files of a local datasets
-  store open between reads, which makes reads from NFS and slow disks faster.
+- **Datasets directory cache.** `BEACON_DATASETS_CACHE_ENABLED=true` keeps the files of a mounted
+  datasets directory open between reads, which makes reads from NFS and slow disks faster.
   `BEACON_DATASETS_CACHE_BLOCK_SIZE` also keeps file blocks in memory. Writes through Beacon show at
   once, and changes by other programs show after `BEACON_DATASETS_CACHE_REVALIDATE_MS`. The cache is
-  off by default and has no effect on an S3 datasets store.
+  off by default and has no effect on a datasets directory on S3.
 - **SQL functions.** `CREATE [OR REPLACE] FUNCTION f(a BIGINT) RETURNS VARCHAR RETURN <expression>`
   makes a function from one scalar expression. Beacon puts the expression in place of each call, so
   filters on it are pushed down. `DROP FUNCTION`, `SHOW CREATE FUNCTION` and
   `COMMENT ON FUNCTION` complete the set. `SHOW FUNCTIONS` shows the argument names and the comment.
   Functions survive a restart. Only the admin can create or drop one, and any user can call it.
   ([#597](https://github.com/maris-development/beacon/issues/597))
-- **OPeNDAP DAP2 endpoint.** `GET /dap/{table}.dds`, `.das` and `.dods` serve each table as a DAP2
-  dataset with one Sequence named `s`. Clients subset it with DAP2 value constraints, and Beacon
-  runs them as SQL under the caller's grants. `.csv` and `.nc` give the subset as a file. pydap
-  reads it, and ERDDAP adds it as an `EDDTableFromDapSequence` dataset. ERDDAP sends no
-  credentials, so such a table needs anonymous read. `BEACON_DAP_ENABLED=false` turns the
-  endpoint off. ([#563](https://github.com/maris-development/beacon/pull/563))
 - **ERDDAP tables.** `CREATE EXTERNAL TABLE t STORED AS ERDDAP LOCATION 'https://host/erddap/tabledap/<id>'`
   reads an ERDDAP tabledap dataset. Beacon sends filters and columns to ERDDAP. The ERDDAP
   attributes are table and column metadata, and `title`, `long_name` and `units` give the comments.
@@ -43,19 +39,23 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   writes each variable with deflate. `chunk_rows` sets the rows in one chunk of `obs`, with a
   default of 65536. In SQL, use the keys `compression.level`, `compression.shuffle` and
   `chunk_rows`. ([#576](https://github.com/maris-development/beacon/issues/576))
+- **Ragged NetCDF files.** `STORED AS NC` and `read_netcdf` read a file with CF contiguous ragged
+  arrays, for example a World Ocean Database file. Beacon gives one row for each level of each
+  cast. See [Ragged files](docs/docs/2.1.0/formats/netcdf-reference.md#ragged-files).
+  ([#703](https://github.com/maris-development/beacon/pull/703))
 - **External table options.** `'skip_invalid_files_on_scan' 'true'` lets a query skip a file that it
   cannot open or read. `'skip_invalid_files_on_inference' 'true'` lets schema inference skip such a
   file. Beacon writes a warning for each file that it skips. `type_widening` and
   `type_widening_on_conflict` set the schema merge rule of one table. `parallel_schema_inference`
   infers the file schemas on parallel tasks. A scan error names the table, the file type and the
-  file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0-rc4/sql/create-external-table.md).
+  file. See [CREATE EXTERNAL TABLE](docs/docs/2.1.0/sql/create-external-table.md).
 - **Tables over other buckets.** A `LOCATION` with a scheme, such as `s3://other-bucket/obs/`,
   `gs://`, `az://` or `https://`, reads that store, for each table type except Delta and Iceberg,
   and for plugins. An Icechunk table takes its credentials from the environment, not from a storage
-  secret. Icechunk refuses `https://` when Beacon has a datasets store. A path with no scheme and
-  an absolute path name the datasets store. On a server,
-  `file://` names the local datasets directory, also when the datasets store is S3. See
-  [Object Storage](docs/docs/2.1.0-rc4/data-sources/object-storage.md).
+  secret. Icechunk refuses `https://` when Beacon has a datasets directory. A path with no scheme and
+  an absolute path name the datasets directory. On a server,
+  `file://` names the local datasets directory, also when the datasets directory is on S3. See
+  [Object Storage](docs/docs/2.1.0/data-sources/object-storage.md).
 - **Storage secrets.** `CREATE SECRET` with `TYPE S3`, `GCS` or `AZURE` gives the credentials of
   one bucket (`SCOPE 's3://bucket'`) or of one backend (`SCOPE 's3://'`). The longest scope wins.
   `REGION`, `ENDPOINT`, `ALLOW_HTTP` and `SKIP_SIGNATURE` work. A secret applies to the stores that
@@ -63,7 +63,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   new secret with the same name. A restart applies the change to all stores. Beacon forgets a plain secret when
   the server stops. A table over another bucket therefore needs `CREATE PERSISTENT SECRET` or the
   environment. Only a super-user can run `CREATE SECRET`. See
-  [Secrets](docs/docs/2.1.0-rc4/sql/secrets.md).
+  [Secrets](docs/docs/2.1.0/sql/secrets.md).
 
 ### Changed
 
@@ -75,9 +75,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   - the `from` of a JSON query
 
   A read of a table needs only the table grant, wherever its files are.
-- **An absolute path names the datasets store.** With a datasets store, `/obs/a.parquet` is
+- **An absolute path names the datasets directory.** With a datasets directory, `/obs/a.parquet` is
   `obs/a.parquet`. A full local path such as `/beacon/data/datasets/obs/a` now names
-  `beacon/data/datasets/obs/a` in the datasets store. Write paths relative to the datasets store.
+  `beacon/data/datasets/obs/a` in the datasets directory. Write paths relative to the datasets directory.
 - **An absolute path in `COPY TO` writes in the local datasets directory.** With a local datasets
   store, `COPY ... TO '/x/out.parquet'` writes in that directory, not elsewhere on the disk. A plugin that parses an absolute folder with `ListingTableUrl::parse` also
   reads in that directory. A plugin uses `Host::listing_url` to resolve a folder.
@@ -106,8 +106,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   - A variable shorter than its unlimited dimension gives nulls past its length.
   - Beacon leaves out a variable that it cannot model, with its attribute columns. An example is
     `m(x, x)` with a repeated dimension. Beacon then also leaves out `m.units`.
-  - With `read_dimensions` and `skip_unbroadcastable`, Beacon skips a ragged NetCDF file with a
-    warning. It does not refuse the file.
+  - A ragged NetCDF file has one dimension, `row`. With `read_dimensions`, give `['row']`. With
+    another list and `skip_unbroadcastable`, Beacon skips the file with a warning.
 
   A stored table keeps its stored column types. Refresh each NetCDF table with a packed time
   column: use `REFRESH`, or drop the table and create it again. Else a stored `Float64` column gets
@@ -146,7 +146,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   object stores of Beacon through `runtime_env().object_store(url)`. `datasets://` is the datasets
   store, with the credentials of Beacon. Beacon resolves the `LOCATION` text for the plugin: the new
   SDK type `Host` (from `Host::of(state)`) gives the store and the path with `open`, `listing_url`
-  and `resolve`, and a relative `LOCATION` is a path in the datasets store. A plugin cannot replace
+  and `resolve`, and a relative `LOCATION` is a path in the datasets directory. A plugin cannot replace
   a store of Beacon. The plugin SDK ABI is now 7. Rebuild each native plugin with the new
   SDK, because Beacon refuses a plugin with SDK ABI 6.
   ([#653](https://github.com/maris-development/beacon/issues/653))
@@ -161,7 +161,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `table_statistics('<table>')` shows the statistics to the super-user. `DROP TABLE` deletes them.
   `BEACON_FILE_STATS_MAX_REFRESHES`, 2 by default, limits the tables that refresh at the same time.
   The `enable_statistics` option of a NetCDF, HDF5 or Zarr table now has effect. See
-  [File statistics](docs/docs/2.1.0-rc4/internals/file-statistics.md).
+  [File statistics](docs/docs/2.1.0/internals/file-statistics.md).
 - **Plugin functions get literal arguments as scalars.** A native plugin function gets each literal
   argument as `ColumnarValue::Scalar`, not as an array with one copy per row. So a function can
   require a constant argument, or prepare a constant one time per batch. The plugin SDK ABI is now
@@ -185,9 +185,6 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `COUNT(column)`.
 - **`PARTITIONED BY` on NetCDF tables.** A query on a partitioned NetCDF table gives an error.
   A crawler makes NetCDF tables without partition columns.
-- **Ragged NetCDF files** through `STORED AS NC` and `read_netcdf`. Use the HDF5 format for these
-  files, for example World Ocean Database files.
-
 - **Users in the embedded database.** `beacondb.connect()` has no `auth`, `username`, `password`,
   `token`, `admin_username`, `admin_password` and `anonymous` arguments. `Connection.connect_as()`,
   `as_anonymous()`, `whoami()` and `auth_enabled` are gone. The SQLAlchemy URL refuses a user name
@@ -340,10 +337,6 @@ broadcast. One `beacon.db` file holds the catalog, the managed tables and the us
 statistics prune files at scan time. New readers read Iceberg and Icechunk, and pure-Rust readers
 read netCDF and HDF5. SQL gets 123 spatial functions with PostGIS names, `CREATE SECRET` and
 `ATTACH`.
-
-A 1.8.0 server does not upgrade in place. A 2.0.0 server does not read the table definitions of a
-1.8.0 server, and some settings, functions and statements change. See
-[Upgrade from 1.8.0](docs/docs/2.0.2/upgrade.md).
 
 This section covers 2.0.0-rc.2 up to 2.0.0. The 2.0.0-rc.1 section below covers the first
 pre-release.
@@ -1017,7 +1010,8 @@ over MCP.
 - One handle per database file: the container is held under an exclusive lock, so
   `read_only=True` is a per-connection guarantee, not multi-process concurrency.
 
-[Unreleased]: https://github.com/maris-development/beacon/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/maris-development/beacon/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/maris-development/beacon/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/maris-development/beacon/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/maris-development/beacon/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/maris-development/beacon/compare/v2.0.0-rc1...v2.0.0

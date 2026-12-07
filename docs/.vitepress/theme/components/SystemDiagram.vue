@@ -1,11 +1,11 @@
 <script setup>
 import Icon from './Icon.vue'
 
-// The datasets store is *one* thing — a local directory or a single S3 bucket,
+// The datasets directory is *one* thing — a mounted directory or a single S3 bucket,
 // chosen at startup — so it is one chip, not two. SQL databases and other
 // servers are genuinely separate sources reached per query.
 const sources = [
-  { icon: 'files', name: 'Datasets store', sub: 'a local dir or one S3 bucket' },
+  { icon: 'files', name: 'Datasets directory', sub: 'a mounted dir or one S3 bucket' },
   { icon: 'cloud', name: 'NetCDF, Zarr, Parquet…', sub: 'read in place, never copied' },
   { icon: 'database', name: 'SQL databases', sub: 'Postgres, MySQL' },
   { icon: 'satellite-dish', name: 'Other Beacon servers', sub: 'remote catalogs' },
