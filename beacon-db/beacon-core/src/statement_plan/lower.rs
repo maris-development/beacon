@@ -80,6 +80,22 @@ fn unparse_expr(expr: &Expr) -> Option<String> {
         .map(|ast| ast.to_string())
 }
 
+/// Apply DataFusion type coercion to `expr` against `schema`, then unparse it
+/// with [`unparse_expr`]. Lance does not cast a string literal to a temporal
+/// column type, so `time = '2024-09-02T11:00:00'` must reach it as
+/// `time = CAST('2024-09-02T11:00:00' AS TIMESTAMP)`. `None` if either step fails.
+fn coerce_and_unparse(expr: &Expr, schema: &DFSchema) -> Option<String> {
+    use datafusion::common::tree_node::TreeNode;
+    use datafusion::optimizer::analyzer::type_coercion::TypeCoercionRewriter;
+
+    let coerced = expr
+        .clone()
+        .rewrite(&mut TypeCoercionRewriter::new(schema))
+        .ok()?
+        .data;
+    unparse_expr(&coerced)
+}
+
 /// Lower a parsed DataFusion statement to a logical plan. Permission checks are
 /// applied later by [`validate_query_plan`](super::validate_query_plan), once the
 /// plan is fully lowered.
@@ -280,7 +296,10 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     let (keep_plan, predicate) = match dml.input.as_ref() {
         LogicalPlan::Filter(filter) => {
             let keep = Filter::try_new(not(filter.predicate.clone()), filter.input.clone())?;
-            (LogicalPlan::Filter(keep), Some(filter.predicate.clone()))
+            (
+                LogicalPlan::Filter(keep),
+                Some((filter.predicate.clone(), filter.input.schema().clone())),
+            )
         }
         scan @ LogicalPlan::TableScan(_) => {
             // No WHERE clause: delete every row -> keep nothing.
@@ -298,7 +317,7 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     // Native delete spec (best-effort). A WHERE whose predicate cannot be
     // unparsed yields `None` -> copy-on-write (never a native delete-all).
     let mutation = match &predicate {
-        Some(expr) => unparse_expr(expr).map(|sql| Mutation::Delete {
+        Some((expr, schema)) => coerce_and_unparse(expr, schema).map(|sql| Mutation::Delete {
             predicate: Some(sql),
         }),
         None => Some(Mutation::Delete { predicate: None }),
@@ -381,11 +400,11 @@ fn update_mutation(projection: &datafusion::logical_expr::Projection) -> Option<
             continue;
         }
         let name = projection.schema.field(i).name().clone();
-        assignments.push((name, unparse_expr(&new_value)?));
+        assignments.push((name, coerce_and_unparse(&new_value, scan.schema())?));
     }
 
     let predicate = match predicate {
-        Some(expr) => Some(unparse_expr(&expr)?),
+        Some(expr) => Some(coerce_and_unparse(&expr, scan.schema())?),
         None => None,
     };
     Some(Mutation::Update {
@@ -437,6 +456,19 @@ mod tests {
         let ctx = SessionContext::new();
         ctx.register_table("t", StdArc::new(MemTable::try_new(schema, vec![vec![]]).unwrap()))
             .unwrap();
+        let ts_schema = StdArc::new(Schema::new(vec![
+            Field::new(
+                "time",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
+                true,
+            ),
+            Field::new("v", DataType::Int32, true),
+        ]));
+        ctx.register_table(
+            "ts",
+            StdArc::new(MemTable::try_new(ts_schema, vec![vec![]]).unwrap()),
+        )
+        .unwrap();
         ctx
     }
 
@@ -547,6 +579,29 @@ mod tests {
                 predicate: None,
                 assignments: vec![("name".to_string(), "'b'".to_string())],
             })
+        );
+    }
+
+    /// Lance does not cast a string literal to a timestamp column, so the native
+    /// predicates must carry the cast that DataFusion type coercion adds.
+    #[tokio::test]
+    async fn native_predicates_cast_string_literals_to_the_column_type() {
+        let (_, mutation) = replace_node("DELETE FROM ts WHERE time = '2024-09-02T11:00:00'").await;
+        assert_eq!(
+            mutation,
+            Some(Mutation::Delete {
+                predicate: Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))".to_string())
+            })
+        );
+
+        let (_, mutation) =
+            replace_node("UPDATE ts SET v = 2 WHERE time = '2024-09-02T11:00:00'").await;
+        let Some(Mutation::Update { predicate, .. }) = mutation else {
+            panic!("expected a native update, got {mutation:?}");
+        };
+        assert_eq!(
+            predicate.as_deref(),
+            Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))")
         );
     }
 
