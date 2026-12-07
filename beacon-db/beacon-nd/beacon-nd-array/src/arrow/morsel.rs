@@ -69,6 +69,7 @@ use datafusion::error::{DataFusionError, Result};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use parking_lot::RwLock;
+use tracing::Instrument;
 
 use crate::arrow::metrics::ReadMetrics;
 use crate::arrow::file_read::FileRead;
@@ -337,6 +338,45 @@ pub fn morsel_scan(
     Some((source, groups))
 }
 
+/// One open in flight. The drop ends the open, also when the task is aborted.
+///
+/// An aborted open puts its file back into the queue. The workers that still
+/// read then open it. Without this step a partition that stops early, as a
+/// `LIMIT` does, takes the rows of that file from the other partitions.
+struct OpeningGuard {
+    source: Arc<MorselSource>,
+    /// The file, until the open completes.
+    file: Option<PartitionedFile>,
+}
+
+impl OpeningGuard {
+    fn new(source: Arc<MorselSource>, file: PartitionedFile) -> Self {
+        source.opening.fetch_add(1, Ordering::AcqRel);
+        Self {
+            source,
+            file: Some(file),
+        }
+    }
+
+    /// The open completed. The file does not go back into the queue.
+    fn complete(&mut self) {
+        self.file = None;
+    }
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            // The pop made the room, so the push cannot fail.
+            let _ = self.source.unopened.push(file);
+        }
+        // After the register or the push, so a woken worker sees the file.
+        self.source.opening.fetch_sub(1, Ordering::AcqRel);
+        // A worker that waits for this open must not wait for one that never comes.
+        self.source.opened.notify_waiters();
+    }
+}
+
 /// One worker's place in the scan.
 struct Worker {
     source: Arc<MorselSource>,
@@ -355,6 +395,15 @@ struct Worker {
     next: Option<tokio::task::JoinHandle<Result<Arc<FileRead>>>>,
 }
 
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // A cancelled query must not leave its open running.
+        if let Some(next) = self.next.take() {
+            next.abort();
+        }
+    }
+}
+
 impl Worker {
     /// Start opening this worker's next file, unless one is already in flight.
     ///
@@ -371,25 +420,27 @@ impl Worker {
         // Counted from before the task starts. A worker asking whether the scan
         // is over must not see a gap between the pop and the open, or it will
         // finish while this file is still on its way.
-        self.source.opening.fetch_add(1, Ordering::AcqRel);
+        let mut guard = OpeningGuard::new(Arc::clone(&self.source), file.clone());
         let source = Arc::clone(&self.source);
         let opener = Arc::clone(&self.opener);
 
-        self.next = Some(tokio::spawn(async move {
-            let opened = source.open_one(opener.as_ref(), &file).await;
-            if let Ok(dataset) = &opened {
-                // Published as soon as it is open, rather than when its own
-                // worker gets to it: a worker that runs dry meanwhile can take
-                // its chunks.
-                source.register(Arc::clone(dataset));
+        // A spawned task does not inherit the span. Without it the open logs stay outside the query.
+        self.next = Some(tokio::spawn(
+            async move {
+                let opened = source.open_one(opener.as_ref(), &file).await;
+                if let Ok(dataset) = &opened {
+                    // Published as soon as it is open, rather than when its own
+                    // worker gets to it: a worker that runs dry meanwhile can take
+                    // its chunks.
+                    source.register(Arc::clone(dataset));
+                }
+                // Also on failure: the error goes to this worker, so the file must not go back.
+                guard.complete();
+                drop(guard);
+                opened
             }
-            source.opening.fetch_sub(1, Ordering::AcqRel);
-            // After the register and the decrement, so a woken worker sees both.
-            // Also on failure: a worker waiting for this open must not wait for
-            // one that is never coming.
-            source.opened.notify_waiters();
-            opened
-        }));
+            .in_current_span(),
+        ));
     }
 
     /// The next thing this worker should read, or `None` when the scan is done.
@@ -783,6 +834,42 @@ mod tests {
             ROWS,
             "and the worker takes every chunk of the file"
         );
+    }
+
+    /// A worker that drops during an open aborts it, and the other workers still read the file.
+    ///
+    /// The abort skips the end of the open task. The guard must still lower the
+    /// count and put the file back. A stale count makes the other workers wait
+    /// for ever. A lost file makes them finish without its rows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_worker_dropped_during_an_open_leaves_the_file_to_the_others() {
+        const ROWS: usize = 256;
+        const BATCH: usize = 8;
+        const WORKERS: usize = 2;
+
+        let opener = Fake::slow(BATCH, 200);
+        let source = MorselSource::new(vec![file(0, ROWS)]);
+
+        let mut dropped = Worker {
+            source: Arc::clone(&source),
+            worker: 0,
+            opener: opener.clone(),
+            metrics: None,
+            failed: false,
+            next: None,
+        };
+        dropped.prefetch();
+        assert_eq!(source.unopened(), 0, "the open is in flight");
+        drop(dropped);
+
+        let rows = run(&source, opener, WORKERS).await;
+
+        assert_eq!(
+            rows.iter().sum::<usize>(),
+            ROWS,
+            "the other workers read the file of the aborted open"
+        );
+        assert_eq!(source.opening.load(Ordering::Acquire), 0, "no open stays counted");
     }
 
     /// A slow open reads the file one time, with real workers.

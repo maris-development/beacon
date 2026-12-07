@@ -10,6 +10,7 @@
 //! [`QueryExecutor::bridge_stream`] therefore polls the stream on the query
 //! runtime and hands each batch to the caller over a bounded channel.
 
+use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -18,7 +19,9 @@ use arrow::record_batch::RecordBatch;
 use datafusion::error::{DataFusionError, Result as DataFusionResult};
 use datafusion::execution::SendableRecordBatchStream;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
-use futures::{Stream, StreamExt};
+use datafusion::common::runtime::{JoinSetTracer, set_join_set_tracer};
+use futures::future::BoxFuture;
+use futures::{FutureExt, Stream, StreamExt};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -42,6 +45,7 @@ pub struct QueryExecutor {
 
 impl QueryExecutor {
     pub fn new(handle: Handle) -> Self {
+        install_task_tracer();
         Self { handle }
     }
 
@@ -93,6 +97,45 @@ impl QueryExecutor {
             },
         ))
     }
+}
+
+/// Carries the current span into each task that DataFusion spawns.
+///
+/// `RepartitionExec` and the other operators spawn their tasks through
+/// DataFusion's `SpawnedTask` and `JoinSet`. A plain spawn drops the span, so
+/// the read path would log outside the query that caused it.
+struct SpanTracer;
+
+impl JoinSetTracer for SpanTracer {
+    fn trace_future(
+        &self,
+        fut: BoxFuture<'static, Box<dyn Any + Send>>,
+    ) -> BoxFuture<'static, Box<dyn Any + Send>> {
+        fut.in_current_span().boxed()
+    }
+
+    fn trace_block(
+        &self,
+        f: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>,
+    ) -> Box<dyn FnOnce() -> Box<dyn Any + Send> + Send> {
+        let span = tracing::Span::current();
+        Box::new(move || span.in_scope(f))
+    }
+}
+
+/// Installs [`SpanTracer`] for the process. The tracer is global, so the first call wins.
+///
+/// One process can hold many runtimes, for example several embedded databases.
+/// They share the tracer safely. It holds no state and refers to no runtime. A
+/// task gets the span of the code that spawns it, so the tasks of one query
+/// never take the span of another.
+///
+/// A host application can install its own tracer first. Beacon then keeps it,
+/// and DataFusion tasks log without the query span.
+fn install_task_tracer() {
+    static TRACER: SpanTracer = SpanTracer;
+    // A second runtime in the same process finds the tracer already set.
+    let _ = set_join_set_tracer(&TRACER);
 }
 
 /// The receiving end of a bridged stream.
@@ -284,6 +327,55 @@ mod tests {
         let (api, executor, _query) = two_runtimes();
         let error = api.block_on(executor.run(faulty())).unwrap_err();
         assert!(error.to_string().contains("query task failed"), "{error}");
+    }
+
+    /// A task that DataFusion spawns runs in the span of the code that spawned it.
+    #[test]
+    fn a_datafusion_task_keeps_the_span() {
+        use datafusion::common::runtime::{SpawnedTask, trace_block};
+
+        install_task_tracer();
+        // One thread, so the thread-local subscriber reaches the spawned task.
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let span = tracing::info_span!("probe");
+        let names = runtime.block_on(
+            async {
+                let task = SpawnedTask::spawn(async {
+                    tracing::Span::current().metadata().map(|meta| meta.name())
+                });
+                let block = trace_block(|| tracing::Span::current().metadata().map(|meta| meta.name()))();
+                (task.join().await.unwrap(), block)
+            }
+            .instrument(span),
+        );
+        assert_eq!(names, (Some("probe"), Some("probe")));
+    }
+
+    /// Two queries in one process share the global tracer. Each task keeps the span of its own query.
+    #[test]
+    fn the_tasks_of_two_queries_keep_their_own_spans() {
+        use datafusion::common::runtime::SpawnedTask;
+
+        async fn task_span() -> Option<&'static str> {
+            SpawnedTask::spawn(async { tracing::Span::current().metadata().map(|meta| meta.name()) })
+                .join()
+                .await
+                .unwrap()
+        }
+
+        // A tracer set twice, as two runtimes in one process do.
+        install_task_tracer();
+        install_task_tracer();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let names = runtime.block_on(async {
+            futures::join!(
+                task_span().instrument(tracing::info_span!("first")),
+                task_span().instrument(tracing::info_span!("second")),
+            )
+        });
+        assert_eq!(names, (Some("first"), Some("second")));
     }
 
     #[test]
