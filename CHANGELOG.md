@@ -216,6 +216,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   the TypeScript client are gone. A stored BBF table is skipped at startup, with an error in the
   log. Convert BBF data to a different format with an earlier release before the upgrade.
 
+### Fixed
+
+- **`DELETE` and `UPDATE` on a managed table cast string literals.** A `WHERE` that compared a
+  `TIMESTAMP` or `DATE` column with a string, such as `WHERE time = '2024-09-02T11:00:00'`,
+  failed with `could not convert to literal of type 'Timestamp(...)'`. Beacon now casts the string
+  to the column type, as `SELECT` does.
+
 ## [2.0.2] — 2026-10-13
 
 Beacon 2.0.2 fixes one regression in the JSON query API. A 2.0.1 server upgrades in place.
