@@ -107,3 +107,69 @@ async fn update_and_delete_with_string_predicates() {
     );
     assert_eq!(scalar_i64(&rt.sql("SELECT id FROM s").await), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_and_delete_with_string_timestamp_predicates() {
+    let rt = runtime("string-timestamp-predicates").await;
+
+    rt.sql("CREATE TABLE t (time TIMESTAMP, v INT)").await;
+    rt.sql(
+        "INSERT INTO t VALUES ('2024-09-02T11:00:00', 1), ('2024-09-02T12:00:00', 2), \
+         ('2024-09-02T13:00:00', 3)",
+    )
+    .await;
+
+    rt.sql("UPDATE t SET v = 20 WHERE time = '2024-09-02T12:00:00'")
+        .await;
+    assert_eq!(
+        scalar_i64(&rt.sql("SELECT sum(v) FROM t").await),
+        24,
+        "only the row at 12:00 should have changed"
+    );
+
+    rt.sql("UPDATE t SET time = '2024-09-03T00:00:00' WHERE v = 3")
+        .await;
+    assert_eq!(
+        scalar_i64(
+            &rt.sql("SELECT count(*) FROM t WHERE time = TIMESTAMP '2024-09-03T00:00:00'")
+                .await
+        ),
+        1,
+        "a string SET value must become a timestamp"
+    );
+
+    rt.sql("DELETE FROM t WHERE time = '2024-09-02T11:00:00'")
+        .await;
+    rt.sql("DELETE FROM t WHERE time > '2024-09-02T23:00:00'")
+        .await;
+    assert_eq!(
+        scalar_i64(&rt.sql("SELECT CAST(v AS BIGINT) FROM t").await),
+        20
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_and_delete_coerce_date_and_float_literals() {
+    let rt = runtime("coerced-literal-predicates").await;
+
+    rt.sql("CREATE TABLE c (day DATE, f DOUBLE)").await;
+    rt.sql("INSERT INTO c VALUES ('2024-09-01', 1.0), ('2024-09-02', 2.0), ('2024-09-03', 3.0)")
+        .await;
+
+    rt.sql("UPDATE c SET f = 20 WHERE day = '2024-09-02'").await;
+    rt.sql("UPDATE c SET day = '2025-01-01' WHERE f = 3").await;
+    assert_eq!(
+        scalar_i64(
+            &rt.sql("SELECT count(*) FROM c WHERE day = DATE '2025-01-01' AND f = 3.0")
+                .await
+        ),
+        1
+    );
+
+    rt.sql("DELETE FROM c WHERE day = '2024-09-01'").await;
+    rt.sql("DELETE FROM c WHERE f = 3").await;
+    assert_eq!(
+        scalar_i64(&rt.sql("SELECT CAST(f AS BIGINT) FROM c").await),
+        20
+    );
+}
