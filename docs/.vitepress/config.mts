@@ -2,7 +2,7 @@ import { defineConfig } from 'vitepress'
 import { LATEST_VERSION, LATEST_ENTRY } from './theme/version.js'
 
 const SITE_URL = 'https://maris-development.github.io/beacon/'
-const OG_IMAGE = SITE_URL + 'hero.png'
+const OG_IMAGE = SITE_URL + 'og-image.png'
 const DESCRIPTION =
   'Beacon is an open-source query engine for scientific data — query NetCDF, Zarr, Parquet, GeoTIFF, CSV, ODV and Arrow files in place over SQL and JSON APIs, on local storage or S3, with no download and no conversion.'
 
@@ -63,13 +63,17 @@ export default defineConfig({
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'Beacon' }],
     ['meta', { property: 'og:image', content: OG_IMAGE }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { property: 'og:image:alt', content: 'Beacon, a query engine for scientific data' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:image', content: OG_IMAGE }],
     ['script', { type: 'application/ld+json' }, JSON.stringify(structuredData[0])],
     ['script', { type: 'application/ld+json' }, JSON.stringify(structuredData[1])],
   ],
   base: '/beacon/',
-  ignoreDeadLinks: true,
+  // Fail the build on a dead link. Links to a server on the reader's own machine are correct.
+  ignoreDeadLinks: [/^https?:\/\/localhost\b/],
   title: "Beacon",
   description: DESCRIPTION,
   lastUpdated: true,
@@ -131,6 +135,10 @@ export default defineConfig({
     },
     // https://vitepress.dev/reference/default-theme-config
     logo: '/beacon-logo-small.png',
+    editLink: {
+      pattern: 'https://github.com/maris-development/beacon/edit/main/docs/:path',
+      text: 'Edit this page on GitHub'
+    },
     nav: [
       {
         text: 'Why Beacon',

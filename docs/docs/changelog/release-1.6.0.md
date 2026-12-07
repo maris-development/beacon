@@ -101,8 +101,7 @@ directly.
 
 1.6.0 is additive for existing workflows — datasets and queries continue to work
 unchanged. The new SQL tables, views, Flight SQL endpoint, and `read_tiff()` /
-ODV support are all opt-in. See the [getting started guide](/docs/1.6.0/) and the
-[changelog](/docs/changelog/) for full details.
+ODV support are all opt-in. See the [changelog](/docs/changelog/) for full details.
 
 ---
 
