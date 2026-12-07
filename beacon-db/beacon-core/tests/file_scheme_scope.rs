@@ -251,8 +251,39 @@ async fn copy_to_an_absolute_path_writes_inside_the_datasets_directory() {
         .into_iter()
         .find(|path| path.ends_with(Path::new(&folder).join("out.parquet")))
         .expect("the COPY output is inside the datasets directory");
-    // On Windows the drive of the absolute path becomes one more folder level.
-    if cfg!(not(windows)) {
-        assert_eq!(written, dirs.datasets.join(&folder).join("out.parquet"));
+    assert_eq!(written, dirs.datasets.join(&folder).join("out.parquet"));
+}
+
+/// A relative `COPY TO` path resolves against the datasets directory, not the working directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_to_a_relative_path_writes_inside_the_datasets_directory() {
+    let dirs = dirs();
+    let runtime = local_runtime(&dirs.datasets).await;
+
+    for (target, expected) in [
+        ("ctd/x.parquet", "ctd/x.parquet"),
+        ("/rooted/x.parquet", "rooted/x.parquet"),
+        ("odd name#1/x.parquet", "odd name#1/x.parquet"),
+    ] {
+        try_sql(
+            &runtime,
+            &format!("COPY (SELECT 1 AS a) TO '{target}' STORED AS PARQUET"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("COPY to {target} failed: {e:#}"));
+        let path = dirs.datasets.join(expected);
+        assert!(
+            path.is_file(),
+            "{target}: no file at {}; found {:?}",
+            path.display(),
+            files_under(&dirs.datasets)
+        );
     }
+
+    let read_back = count(
+        &runtime,
+        "SELECT count(*) FROM read_parquet('ctd/*.parquet')",
+    )
+    .await;
+    assert_eq!(read_back, 1);
 }

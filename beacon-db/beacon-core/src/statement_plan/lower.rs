@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 
+use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::{
     common::DFSchema,
     logical_expr::{
@@ -152,8 +153,9 @@ pub(crate) async fn lower_df_statement(
 
     let definition = statement_definition(&statement);
     let state = session_ctx.state();
+    let factory = state.config().get_extension::<ListingFactory>();
     let plan = state.statement_to_plan(statement).await?;
-    rewrite_logical_plan(attach_definition(plan, definition))
+    rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
 }
 
 /// The name of a function, normalized as the planner normalizes function calls.
@@ -215,11 +217,14 @@ fn attach_definition(plan: LogicalPlan, definition: Option<String>) -> LogicalPl
 /// Rewrite only the statements the planner cannot handle from their standard
 /// form (copy-on-write `DELETE`/`UPDATE`, and `COPY`'s output path); pass
 /// everything else (DDL, `INSERT`, `SELECT`, ...) through unchanged.
-fn rewrite_logical_plan(plan: LogicalPlan) -> anyhow::Result<LogicalPlan> {
+fn rewrite_logical_plan(
+    plan: LogicalPlan,
+    factory: Option<&ListingFactory>,
+) -> anyhow::Result<LogicalPlan> {
     match plan {
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Delete) => delete_plan(dml),
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Update) => update_plan(dml),
-        LogicalPlan::Copy(copy) => Ok(rewrite_copy(copy)),
+        LogicalPlan::Copy(copy) => rewrite_copy(copy, factory),
         other => Ok(other),
     }
 }
@@ -402,9 +407,12 @@ fn replace_contents_plan(
 }
 
 /// `COPY ... TO` stays a standard DataFusion node (which it can plan + execute);
-/// only the output path is rewritten into the datasets object store.
-fn rewrite_copy(mut copy: CopyTo) -> LogicalPlan {
-    LogicalPlan::Copy(copy)
+/// only the output path is rewritten, see [`ListingFactory::copy_target`].
+fn rewrite_copy(mut copy: CopyTo, factory: Option<&ListingFactory>) -> anyhow::Result<LogicalPlan> {
+    if let Some(factory) = factory {
+        copy.output_url = factory.copy_target(&copy.output_url)?;
+    }
+    Ok(LogicalPlan::Copy(copy))
 }
 
 #[cfg(test)]
@@ -436,7 +444,7 @@ mod tests {
     /// `ReplaceTableContentsNode` (every `DELETE`/`UPDATE` lowers to one).
     async fn replace_node(sql: &str) -> (LogicalPlan, Option<Mutation>) {
         let plan = session().state().create_logical_plan(sql).await.unwrap();
-        let lowered = rewrite_logical_plan(plan).expect("statement should lower");
+        let lowered = rewrite_logical_plan(plan, None).expect("statement should lower");
         let LogicalPlan::Extension(extension) = lowered else {
             panic!("`{sql}` did not lower to an extension node");
         };
@@ -551,7 +559,7 @@ mod tests {
             .create_logical_plan("SELECT id FROM t")
             .await
             .unwrap();
-        let lowered = rewrite_logical_plan(plan.clone()).unwrap();
+        let lowered = rewrite_logical_plan(plan.clone(), None).unwrap();
         assert_eq!(format!("{}", lowered.display_indent()), format!("{}", plan.display_indent()));
     }
 }
