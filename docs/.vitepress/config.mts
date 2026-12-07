@@ -153,7 +153,7 @@ export default defineConfig({
       },
       {
         text: 'Changelog',
-        link: '/docs/changelog',
+        link: '/docs/changelog/',
         activeMatch: '/changelog'
       },
       {
@@ -621,18 +621,20 @@ export default defineConfig({
         {
           text: 'Changelog',
           items: [
-            { text: '2.0.1', link: '/docs/changelog#v2-0-1' },
-            { text: '2.0.0', link: '/docs/changelog#v2-0-0' },
-            { text: '1.8.0', link: '/docs/changelog#v1-8-0' },
-            { text: '1.7.3', link: '/docs/changelog#v1-7-3' },
-            { text: '1.7.2', link: '/docs/changelog#v1-7-2' },
-            { text: '1.7.1', link: '/docs/changelog#v1-7-1' },
-            { text: '1.7.0', link: '/docs/changelog#v1-7-0' },
-            { text: '1.6.1', link: '/docs/changelog#v1-6-1' },
-            { text: '1.6.0', link: '/docs/changelog#v1-6-0' },
-            { text: '1.5.4', link: '/docs/changelog#v1-5-4' },
-            { text: '1.2.0', link: '/docs/changelog#v1-2-0' },
-            { text: '1.0.1', link: '/docs/changelog#v1-0-1' },
+            { text: '2.1.0', link: '/docs/changelog/#v2-1-0' },
+            { text: '2.0.2', link: '/docs/changelog/#v2-0-2' },
+            { text: '2.0.1', link: '/docs/changelog/#v2-0-1' },
+            { text: '2.0.0', link: '/docs/changelog/#v2-0-0' },
+            { text: '1.8.0', link: '/docs/changelog/#v1-8-0' },
+            { text: '1.7.3', link: '/docs/changelog/#v1-7-3' },
+            { text: '1.7.2', link: '/docs/changelog/#v1-7-2' },
+            { text: '1.7.1', link: '/docs/changelog/#v1-7-1' },
+            { text: '1.7.0', link: '/docs/changelog/#v1-7-0' },
+            { text: '1.6.1', link: '/docs/changelog/#v1-6-1' },
+            { text: '1.6.0', link: '/docs/changelog/#v1-6-0' },
+            { text: '1.5.4', link: '/docs/changelog/#v1-5-4' },
+            { text: '1.2.0', link: '/docs/changelog/#v1-2-0' },
+            { text: '1.0.1', link: '/docs/changelog/#v1-0-1' },
           ]
         },
         {

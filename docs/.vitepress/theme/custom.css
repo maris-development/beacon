@@ -7,17 +7,52 @@
     --icon-note: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20%3E%20%3Cpath%20d%3D%22M21.174%206.812a1%201%200%200%200-3.986-3.987L3.842%2016.174a2%202%200%200%200-.5.83l-1.321%204.352a.5.5%200%200%200%20.623.622l4.353-1.32a2%202%200%200%200%20.83-.497z%22%20%2F%3E%20%3Cpath%20d%3D%22m15%205%204%204%22%20%2F%3E%20%3C%2Fsvg%3E");
     --icon-details: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20%3E%20%3Cpath%20d%3D%22M3%205h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M3%2012h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M3%2019h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M8%205h13%22%20%2F%3E%20%3Cpath%20d%3D%22M8%2012h13%22%20%2F%3E%20%3Cpath%20d%3D%22M8%2019h13%22%20%2F%3E%20%3C%2Fsvg%3E");
 
-    /* Deep Iris */
-    /* --vp-c-deep-iris-1: #895eff;
-    --vp-c-deep-iris-2: #5f24dd;
-    --vp-c-deep-iris-3: #4a1bb3;
-    --vp-c-deep-iris-soft: rgba(95, 36, 221, 0.16);
+    /* Deep sea: the navy-to-cyan beam of the logo. The admin web UI uses the same two hues. */
+    --beacon-navy-700: #0020a0;
+    --beacon-blue-600: #0b4fd6;
+    --beacon-cyan-500: #00b8e6;
+    --beacon-cyan-400: #2fd6ff;
+    --beacon-cyan-300: #7ce6ff;
+    --beacon-beam: linear-gradient(100deg, var(--beacon-navy-700) 0%, var(--beacon-blue-600) 45%, var(--beacon-cyan-500) 100%);
 
+    --vp-c-brand-1: var(--beacon-blue-600);
+    --vp-c-brand-2: #0a43b8;
+    --vp-c-brand-3: var(--beacon-navy-700);
+    --vp-c-brand-soft: rgba(11, 79, 214, 0.1);
+    --beacon-accent: var(--beacon-cyan-500);
 
-    --vp-c-brand: var(--vp-c-deep-iris-2);
-    --vp-c-brand-1: var(--vp-c-deep-iris-1);
-    --vp-c-brand-2: var(--vp-c-deep-iris-2);
-    --vp-c-brand-3: var(--vp-c-deep-iris-3); */
+    --vp-code-block-bg: #f3f6fc;
+
+    /* JetBrains Mono for code. theme/index.js imports it from @fontsource-variable, so the site hosts it itself. */
+    --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, 'Menlo', 'Monaco', 'Consolas', monospace;
+}
+
+/* In the dark theme the background is deep navy, not neutral grey, and the brand turns cyan. */
+.dark {
+    --vp-c-bg: #060c1f;
+    --vp-c-bg-alt: #040917;
+    --vp-c-bg-soft: #0b1530;
+    --vp-c-bg-elv: #0d1834;
+    --vp-c-divider: rgba(124, 170, 255, 0.14);
+    --vp-c-gutter: #02050f;
+    --vp-c-border: rgba(124, 170, 255, 0.22);
+    --vp-c-text-1: #e6eeff;
+    --vp-c-text-2: rgba(214, 226, 255, 0.72);
+    --vp-c-text-3: rgba(190, 206, 245, 0.5);
+
+    --vp-c-brand-1: var(--beacon-cyan-400);
+    --vp-c-brand-2: #18bdf0;
+    --vp-c-brand-3: #0e8fcf;
+    --vp-c-brand-soft: rgba(47, 214, 255, 0.13);
+    --beacon-accent: var(--beacon-cyan-400);
+    --beacon-beam: linear-gradient(100deg, #3a7bff 0%, var(--beacon-cyan-400) 60%, var(--beacon-cyan-300) 100%);
+
+    --vp-code-block-bg: #081129;
+    --vp-c-default-soft: rgba(124, 170, 255, 0.12);
+}
+
+::selection {
+    background: color-mix(in srgb, var(--beacon-accent) 30%, transparent);
 }
 
 
@@ -27,14 +62,45 @@
    the 2.1 tiles. The page is plain markdown inside `vp-doc`, so these
    rules also undo the heading, list and link styles of `vp-doc`.
    ============================================================ */
+/* The hero is a beam of light in deep water: a cyan glow from the top, behind a data network. */
 .vp-doc .dhero {
-  margin: 0 -24px;
-  padding: 3.5rem 24px 3rem;
-  background: radial-gradient(60% 70% at 50% 0%, var(--vp-c-brand-soft), transparent 70%);
+  position: relative;
+  isolation: isolate;
+  /* The nav bar is transparent at the top of the home page, so the hero runs up behind it. */
+  margin: calc(-1 * var(--vp-nav-height)) -24px 0;
+  padding: calc(3.5rem + var(--vp-nav-height)) 24px 3rem;
   text-align: center;
 }
 
+/* The glow spans the full window width, wider than the content column.
+   HeroNetwork.vue draws the network in front of it. */
+.vp-doc .dhero::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 50vw);
+  right: calc(50% - 50vw);
+  z-index: -2;
+  background:
+    radial-gradient(32% 75% at 50% -10%, color-mix(in srgb, var(--beacon-accent) 22%, transparent), transparent 70%),
+    radial-gradient(60% 95% at 50% 0%, var(--vp-c-brand-soft), transparent 75%);
+  /* No hard edge where the hero ends. */
+  -webkit-mask: linear-gradient(#000 55%, transparent);
+  mask: linear-gradient(#000 55%, transparent);
+  pointer-events: none;
+}
+
+/* The full-width layers must not add a horizontal scroll bar. */
+.VPContent.is-home {
+  overflow-x: clip;
+}
+
 .vp-doc .dhero-title {
+  background: var(--beacon-beam);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
   margin: 0;
   padding: 0;
   border: 0;
@@ -616,7 +682,7 @@
 }
 
 @media (max-width: 640px) {
-  .vp-doc .dhero { padding: 2.25rem 24px 2rem; }
+  .vp-doc .dhero { padding: calc(2.25rem + var(--vp-nav-height)) 24px 2rem; }
   .vp-doc .dhero-title { font-size: 2.1rem; }
   .vp-doc .dhero-text { font-size: 1rem; }
   .vp-doc .dsearch-key { display: none; }

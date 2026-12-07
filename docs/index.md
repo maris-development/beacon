@@ -28,6 +28,7 @@ description: Beacon documentation. Install Beacon, query NetCDF, Zarr and Parque
 ---
 
 <div class="dhero">
+  <HeroNetwork />
   <h1 class="dhero-title">Beacon documentation</h1>
   <p class="dhero-text">Query NetCDF, Zarr, Parquet and other files in place with SQL.</p>
   <HomeSearch />

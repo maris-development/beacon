@@ -12,6 +12,8 @@ import FnRow from './components/FnRow.vue'
 import HomeSearch from './components/HomeSearch.vue'
 import InstallPicker from './components/InstallPicker.vue'
 import BeaconFooter from './components/BeaconFooter.vue'
+import HeroNetwork from './components/HeroNetwork.vue'
+import '@fontsource-variable/jetbrains-mono'
 import './custom.css'
 
 // Fade content blocks up as they scroll into view on documentation pages.
@@ -82,6 +84,7 @@ export default {
         app.component('FnRow', FnRow)
         app.component('HomeSearch', HomeSearch)
         app.component('InstallPicker', InstallPicker)
+        app.component('HeroNetwork', HeroNetwork)
     },
 
     Layout
