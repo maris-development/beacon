@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/beacondb)](https://pypi.org/project/beacondb/)
 [![Python](https://img.shields.io/pypi/pyversions/beacondb)](https://pypi.org/project/beacondb/)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](https://github.com/maris-development/beacon/blob/main/LICENSE)
-[![Docs](https://img.shields.io/badge/docs-beacondb-informational)](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/)
+[![Docs](https://img.shields.io/badge/docs-beacondb-informational)](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/)
 
 **BeaconDB is an embeddable SQL database for scientific data.** It runs the Beacon engine inside
 your Python process. You start no server. It reads NetCDF, Zarr, HDF5, Parquet, GeoTIFF, CSV and
@@ -74,15 +74,15 @@ There is no Alpine (musl) wheel at this moment. Use a glibc image such as `pytho
 ## Documentation
 
 The full documentation is on the
-[Beacon documentation site](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/):
+[Beacon documentation site](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/):
 
-- [Getting started](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/getting-started)
-- [Querying](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/querying)
-- [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/s3)
-- [Remote catalogs](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/remote-catalogs)
-- [API reference](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/api-reference)
-- [SQL reference](https://maris-development.github.io/beacon/docs/2.1.0-rc4/sql/)
-- [Building from source](https://maris-development.github.io/beacon/docs/2.1.0-rc4/beacondb/building)
+- [Getting started](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
+- [Querying](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/querying)
+- [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3)
+- [Remote catalogs](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/remote-catalogs)
+- [API reference](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/api-reference)
+- [SQL reference](https://maris-development.github.io/beacon/docs/2.1.0/sql/)
+- [Building from source](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/building)
 
 ## BeaconDB or the Beacon server?
 
@@ -90,7 +90,7 @@ The full documentation is on the
 | --- | --- |
 | Query files from a script or a notebook | BeaconDB |
 | Ship an application with an embedded engine | BeaconDB |
-| Serve datasets to many users, with access control and a web UI | The [Beacon server](https://maris-development.github.io/beacon/docs/2.1.0-rc4/getting-started) |
+| Serve datasets to many users, with access control and a web UI | The [Beacon server](https://maris-development.github.io/beacon/docs/2.1.0/getting-started) |
 
 Both run the same engine and the same SQL. BeaconDB has no users. The process that opens the file
 has full access.
