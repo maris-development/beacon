@@ -400,7 +400,7 @@ fn external_definition() -> ExternalTableDefinition {
         options: HashMap::new(),
         if_not_exists: false,
         refresh_policy: RefreshPolicy::default(),
-        type_widening: Arc::new(DefaultArrowTypeWidening::new()),
+        type_widening: None,
         parallel_schema_inference: false,
         skip_invalid_files_on_inference: false,
         skip_invalid_files_on_scan: false,
