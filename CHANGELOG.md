@@ -67,6 +67,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Changed
 
+- **The upload size limit is 50 GiB.** When `BEACON_MAX_UPLOAD_BYTES` is not set, the admin API
+  accepts a file of up to 53687091200 bytes. The old limit was 5 GiB. `0` still turns the limit off.
+  See [Upload size limit](docs/docs/2.1.0/server/configuration.md#upload-size-limit).
 - **Only a super-user can read by URL scheme.** For other callers, these sources refuse a path
   with a URL scheme, also when `BEACON_AUTH_ENFORCE` is off:
   - the `read_*` and `read_*_schema` functions, and `list_datasets()`

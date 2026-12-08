@@ -184,6 +184,22 @@ and `datasets/` for local datasets:
 Without a mount, a new container starts without that part. See
 [What each volume keeps](/docs/2.1.0/getting-started#what-each-volume-keeps).
 
+### Upload size limit
+
+The admin API uploads files into the datasets directory. Beacon refuses a file above this limit
+with `413`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BEACON_MAX_UPLOAD_BYTES` | `53687091200` (50 GiB) | Maximum size, in bytes, of one uploaded file. Beacon accepts a file of exactly this size. `0` turns the limit off. |
+
+- Give the value as a number of bytes, for example `10737418240` for 10 GiB. A unit such as
+  `10GiB` stops the server at startup.
+- The limit applies to a single upload and to the sum of the parts of a chunked upload.
+- A chunked upload does not send the file size first. Beacon refuses the upload at the part that
+  goes above the limit.
+- Beacon deletes the parts of a refused upload. No file stays in the datasets directory.
+
 ### Datasets directory cache <Badge type="tip" text="New in 2.1" />
 
 The datasets directory cache keeps file handles open and can keep data blocks in memory. It makes
