@@ -9,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion_ffi::ffi_option::FFI_Option;
 use datafusion_ffi::util::FFI_Result;
@@ -21,6 +22,7 @@ use super::{HostApi, ResolvedLocation};
 use beacon_ffi_abi::drop_quietly;
 use beacon_ffi_abi::panic_message;
 use beacon_ffi_abi::{ABI_VERSION, sdk_abi_version};
+use beacon_ffi_memory_pool::{FFI_MemoryPool, ForeignMemoryPool};
 use beacon_ffi_object_store::FFI_ObjectStore;
 
 /// A [`ResolvedLocation`] as FFI data.
@@ -32,7 +34,7 @@ pub struct FFI_ResolvedLocation {
     pub path: SString,
 }
 
-/// An `Arc<dyn HostApi>` as an FFI table. It has no function that changes the host.
+/// An `Arc<dyn HostApi>` as an FFI table. Only a memory reservation changes the host.
 ///
 /// The first five fields stay at the same place in every version.
 #[repr(C)]
@@ -57,6 +59,8 @@ pub struct FFI_Host {
     pub datasets_url: unsafe extern "C" fn(host: &Self) -> FFI_Option<SString>,
     /// See [`HostApi::datasets_base_url`].
     pub datasets_base_url: unsafe extern "C" fn(host: &Self) -> FFI_Option<SString>,
+    /// See [`HostApi::memory_pool`].
+    pub memory_pool: unsafe extern "C" fn(host: &Self) -> FFI_MemoryPool,
 }
 
 // The exporter state is an `Arc<dyn HostApi>` and a `Handle`; both are `Send + Sync`.
@@ -82,6 +86,7 @@ impl FFI_Host {
             resolve: resolve_fn,
             datasets_url: datasets_url_fn,
             datasets_base_url: datasets_base_url_fn,
+            memory_pool: memory_pool_fn,
         }
     }
 
@@ -192,8 +197,20 @@ unsafe extern "C" fn datasets_base_url_fn(host: &FFI_Host) -> FFI_Option<SString
         .into()
 }
 
+unsafe extern "C" fn memory_pool_fn(host: &FFI_Host) -> FFI_MemoryPool {
+    let pool = catch_unwind(AssertUnwindSafe(|| {
+        FFI_MemoryPool::new(host.data().api.memory_pool())
+    }));
+    // This call has no error value; stop here instead of an unwind across the boundary.
+    pool.unwrap_or_else(|_| std::process::abort())
+}
+
 /// A [`HostApi`] over an [`FFI_Host`] from another library. Each call crosses the table.
-pub struct ForeignHost(FFI_Host);
+pub struct ForeignHost {
+    table: FFI_Host,
+    /// The pool of the host, imported one time.
+    pool: Arc<dyn MemoryPool>,
+}
 
 impl fmt::Debug for ForeignHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -218,14 +235,18 @@ impl TryFrom<FFI_Host> for Arc<dyn HostApi> {
                 "plugin host FFI version {version} is not supported (want {ABI_VERSION})"
             )));
         }
-        Ok(Arc::new(ForeignHost(table)))
+        // SAFETY: the live table has this version and matches its pointers.
+        let pool = unsafe { (table.memory_pool)(&table) };
+        // The host is in another library, so its pool is too.
+        let pool: Arc<dyn MemoryPool> = Arc::new(ForeignMemoryPool::new(pool)?);
+        Ok(Arc::new(ForeignHost { table, pool }))
     }
 }
 
 // SAFETY for each call below: the live table has this version and matches its pointers.
 impl HostApi for ForeignHost {
     fn object_store(&self, url: &Url) -> Result<Arc<dyn ObjectStore>> {
-        let found = unsafe { (self.0.object_store)(&self.0, SString::from(url.as_str())) };
+        let found = unsafe { (self.table.object_store)(&self.table, SString::from(url.as_str())) };
         match found {
             FFI_Result::Ok(store) => Arc::<dyn ObjectStore>::try_from(store)
                 .map_err(|error| DataFusionError::ObjectStore(Box::new(error))),
@@ -236,7 +257,7 @@ impl HostApi for ForeignHost {
     }
 
     fn resolve(&self, location: &str) -> Result<ResolvedLocation> {
-        let found = unsafe { (self.0.resolve)(&self.0, SString::from(location)) };
+        let found = unsafe { (self.table.resolve)(&self.table, SString::from(location)) };
         let found = match found {
             FFI_Result::Ok(found) => found,
             FFI_Result::Err(message) => {
@@ -255,25 +276,30 @@ impl HostApi for ForeignHost {
     }
 
     fn datasets_url(&self) -> Option<ObjectStoreUrl> {
-        let url = unsafe { (self.0.datasets_url)(&self.0) }.into_option()?;
+        let url = unsafe { (self.table.datasets_url)(&self.table) }.into_option()?;
         ObjectStoreUrl::parse(url.as_str()).ok()
     }
 
     fn datasets_base_url(&self) -> Option<Url> {
-        let url = unsafe { (self.0.datasets_base_url)(&self.0) }.into_option()?;
+        let url = unsafe { (self.table.datasets_base_url)(&self.table) }.into_option()?;
         Url::parse(url.as_str()).ok()
+    }
+
+    fn memory_pool(&self) -> Arc<dyn MemoryPool> {
+        Arc::clone(&self.pool)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use datafusion::execution::memory_pool::MemoryConsumer;
     use datafusion::execution::object_store::ObjectStoreRegistry;
     use object_store::ObjectStoreExt;
     use object_store::memory::InMemory;
     use object_store::path::Path;
 
     use super::*;
-    use crate::testing::{BASE_URL, TestHost, foreign_table, test_handle};
+    use crate::testing::{BASE_URL, TEST_POOL_BYTES, TestHost, foreign_table, test_handle};
 
     extern "C" fn next_version() -> u64 {
         ABI_VERSION + 1
@@ -371,6 +397,23 @@ mod tests {
         let host = foreign(TestHost::new());
         assert_eq!(host.datasets_url().unwrap().as_str(), "datasets:///");
         assert_eq!(host.datasets_base_url().unwrap().as_str(), BASE_URL);
+    }
+
+    #[test]
+    fn the_memory_pool_crosses() {
+        let inner = TestHost::new();
+        let pool = foreign(Arc::clone(&inner)).memory_pool();
+        assert!(!Arc::ptr_eq(&pool, &inner.pool));
+        let reservation = MemoryConsumer::new("scan").register(&pool);
+        reservation.try_grow(24).unwrap();
+        assert_eq!(inner.pool.reserved(), 24);
+        let error = reservation.try_grow(TEST_POOL_BYTES).unwrap_err();
+        assert!(
+            matches!(error, DataFusionError::ResourcesExhausted(_)),
+            "{error:?}"
+        );
+        drop(reservation);
+        assert_eq!(inner.pool.reserved(), 0);
     }
 
     #[test]

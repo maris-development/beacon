@@ -11,7 +11,8 @@ repository = "https://github.com/maris-development/beacon"
 [dependencies]
 beacon-ffi-abi = { path = "beacon-ffi-abi" }
 beacon-ffi-object-store = { path = "beacon-ffi-object-store" }
-beacon-ffi-scalar-functions = { path = "beacon-ffi-scalar-functions" }
+beacon-ffi-memory-pool = { path = "beacon-ffi-memory-pool" }
+beacon-ffi-scalar-functions ={ path = "beacon-ffi-scalar-functions" }
 beacon-ffi-file-format = { path = "beacon-ffi-file-format" }
 beacon-ffi-host = { path = "beacon-ffi-host" }
 beacon-ffi-table-type = { path = "beacon-ffi-table-type" }

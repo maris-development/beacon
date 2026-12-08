@@ -6,7 +6,7 @@ compile_error!("beacon plugins need panic = \"unwind\"");
 // The code of each part is in a `beacon-ffi-*` crate. This crate is the one dependency
 // of a plugin, and it adds `export_plugin!`.
 pub use beacon_ffi::{ABI_SYMBOL, AbiFn, BEACON_PLUGIN_SDK_ABI, BeaconPluginAbi, sdk_abi_version};
-pub use beacon_ffi::{file_format, host, object_store, scalar_functions, table_type};
+pub use beacon_ffi::{file_format, host, memory_pool, object_store, scalar_functions, table_type};
 
 pub use beacon_nd_encoding as nd;
 pub use datafusion;

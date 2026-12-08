@@ -17,7 +17,10 @@ use object_store::ObjectStoreExt;
 use object_store::path::Path;
 
 use beacon_ffi_host::Host;
-use beacon_ffi_host::testing::{TestHost, foreign_table};
+use beacon_ffi_host::testing::{TEST_POOL_BYTES, TestHost, foreign_table};
+use datafusion::execution::memory_pool::MemoryConsumer;
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use futures::StreamExt;
 
 use super::*;
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -375,7 +378,7 @@ fn another_version_is_refused() {
     ffi.version = other_version;
     let err = import_table_type(ffi).unwrap_err().to_string();
     assert!(
-        err.contains("table type FFI version 2 is not supported (want 7)"),
+        err.contains("table type FFI version 2 is not supported (want 8)"),
         "{err}"
     );
 }
@@ -504,7 +507,7 @@ fn a_host_with_another_version_is_refused() {
     assert!(
         message
             .as_str()
-            .contains("plugin host FFI version 2 is not supported (want 7)"),
+            .contains("plugin host FFI version 2 is not supported (want 8)"),
         "{message}"
     );
 }
@@ -534,4 +537,165 @@ fn author_runtime_types_get_the_host_too() {
     let ctx = SessionContext::new();
     let created = futures::executor::block_on(factory.create(&ctx.state(), &create_command()));
     assert!(created.is_ok(), "{:?}", created.err());
+}
+
+/// The bytes that [`ReserveTable`] reserves in `scan`.
+const SCAN_BYTES: usize = 8;
+
+/// Makes tables that reserve this number of bytes in each `execute`.
+#[derive(Debug)]
+struct ReserveFactory(usize);
+
+#[async_trait]
+impl TableProviderFactory for ReserveFactory {
+    async fn create(
+        &self,
+        _state: &dyn Session,
+        _cmd: &CreateExternalTable,
+    ) -> Result<Arc<dyn TableProvider>> {
+        Ok(Arc::new(ReserveTable(memory_table(), self.0)))
+    }
+}
+
+/// A table that reserves memory in `scan` and in `execute`.
+#[derive(Debug)]
+struct ReserveTable(Arc<dyn TableProvider>, usize);
+
+#[async_trait]
+impl TableProvider for ReserveTable {
+    fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
+        self.0.schema()
+    }
+
+    fn table_type(&self) -> datafusion::datasource::TableType {
+        datafusion::datasource::TableType::Base
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[datafusion::logical_expr::Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let host_pool = Host::of(state)?.memory_pool();
+        let before = host_pool.reserved();
+        // The session, its task context and the host give the same pool.
+        let session = MemoryConsumer::new("scan").register(&state.runtime_env().memory_pool);
+        session.try_grow(SCAN_BYTES)?;
+        let task = MemoryConsumer::new("scan").register(state.task_ctx().memory_pool());
+        task.try_grow(SCAN_BYTES)?;
+        assert_eq!(host_pool.reserved(), before + 2 * SCAN_BYTES);
+        let inner = self.0.scan(state, projection, filters, limit).await?;
+        Ok(Arc::new(ReserveExec(inner, self.1)))
+    }
+}
+
+/// A plan that reserves memory in `execute` and keeps it for the life of the stream.
+#[derive(Debug)]
+struct ReserveExec(Arc<dyn ExecutionPlan>, usize);
+
+impl DisplayAs for ReserveExec {
+    fn fmt_as(&self, _: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReserveExec")
+    }
+}
+
+impl ExecutionPlan for ReserveExec {
+    fn apply_expressions(
+        &self,
+        f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
+    ) -> datafusion::error::Result<TreeNodeRecursion> {
+        self.0.apply_expressions(f)
+    }
+
+    fn name(&self) -> &str {
+        "ReserveExec"
+    }
+
+    fn properties(&self) -> &Arc<datafusion::physical_plan::PlanProperties> {
+        self.0.properties()
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        Vec::new()
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        _: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(self)
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<datafusion::execution::TaskContext>,
+    ) -> Result<datafusion::execution::SendableRecordBatchStream> {
+        let reservation = MemoryConsumer::new("execute").register(context.memory_pool());
+        reservation.try_grow(self.1)?;
+        let stream = self.0.execute(partition, context)?;
+        let schema = stream.schema();
+        // The stream owns the reservation.
+        let held = stream.inspect(move |_| {
+            let _ = &reservation;
+        });
+        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, held)))
+    }
+}
+
+fn reserve_tables() -> Vec<TableType> {
+    vec![TableType::new("reserve", Arc::new(ReserveFactory(24)))]
+}
+
+fn reserve_too_much_tables() -> Vec<TableType> {
+    let bytes = TEST_POOL_BYTES + 1;
+    vec![TableType::new("reserve", Arc::new(ReserveFactory(bytes)))]
+}
+
+/// The plan of a full scan of the first type of `make`, and the host of the export.
+async fn reserve_plan(
+    make: fn() -> Vec<TableType>,
+    ctx: &SessionContext,
+) -> (Arc<dyn ExecutionPlan>, Arc<TestHost>) {
+    let host = TestHost::new();
+    let exported = export_table_types(make, foreign_table(Arc::clone(&host)));
+    let FFI_Result::Ok(mut exported) = exported else {
+        panic!("expected types");
+    };
+    let (_, factory) = import_table_type(exported.remove(0).unwrap()).unwrap();
+    let state = ctx.state();
+    let table = factory.create(&state, &create_command()).await.unwrap();
+    let plan = table.scan(&state, None, &[], None).await.unwrap();
+    (plan, host)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_scan_reserves_in_the_host_pool() {
+    // The session of the test has its own pool, without a limit.
+    let ctx = SessionContext::new();
+    let (plan, host) = reserve_plan(reserve_tables, &ctx).await;
+    // The reservations of `scan` are free again.
+    assert_eq!(host.pool.reserved(), 0);
+    let mut stream = plan.execute(0, ctx.task_ctx()).unwrap();
+    assert_eq!(host.pool.reserved(), 24);
+    assert_eq!(ctx.runtime_env().memory_pool.reserved(), 0);
+    let batch = stream.next().await.unwrap().unwrap();
+    assert_eq!(batch.num_rows(), 3);
+    assert_eq!(host.pool.reserved(), 24);
+    drop(stream);
+    assert_eq!(host.pool.reserved(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_scan_fails_at_the_host_limit() {
+    let ctx = SessionContext::new();
+    let (plan, host) = reserve_plan(reserve_too_much_tables, &ctx).await;
+    let error = match plan.execute(0, ctx.task_ctx()) {
+        Ok(mut stream) => stream.next().await.unwrap().unwrap_err(),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("Resources exhausted"), "{error}");
+    assert_eq!(host.pool.reserved(), 0);
 }

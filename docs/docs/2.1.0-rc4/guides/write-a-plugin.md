@@ -143,7 +143,8 @@ A file format implements two traits from the `file_format` module:
 
 Beacon does the work for many files. It lists the files, merges the schemas, adds the partition
 columns and splits the output of `COPY ... TO`. Do all I/O through the `ObjectStore` that Beacon
-gives to the reader.
+gives to the reader. The request of `open` and `write` holds the memory pool of Beacon. See
+[Memory in native code](#memory-in-native-code).
 
 ### Table types
 
@@ -152,6 +153,7 @@ A table type is a DataFusion `TableProviderFactory` with a name in a `TableType`
 
 - `cmd.locations` has exactly one entry. Beacon refuses a plugin table with more than one `LOCATION`.
 - The table code reads the object stores of Beacon. See [Object stores in a table type](#object-stores-in-a-table-type).
+- The table code reserves memory in the pool of Beacon. See [Memory in native code](#memory-in-native-code).
 - The SDK runs the table code in a tokio runtime of the plugin.
 - Do not keep the state of one server in a `static`. Several Beacon servers can share a process.
 
@@ -214,6 +216,59 @@ Beacon owns the rule for `LOCATION`. The plugin sends the text and does not pars
 - When Beacon has no datasets store, a relative `LOCATION` stays unchanged and has no store.
 - Beacon cannot read a table on an object store as the source of an `INSERT ... SELECT` into a
   plugin table.
+
+### Memory in native code
+
+Beacon has one memory pool with a limit. All queries share it. A plugin gets this pool.
+Reserve the bytes of large data before you allocate them. Then a large scan in the plugin cannot
+use more memory than the limit of Beacon.
+
+Make a `MemoryReservation` from the pool:
+
+```rust
+use beacon_plugin_sdk::datafusion::execution::memory_pool::MemoryConsumer;
+
+// A table type, in `execute` of the plan:
+let reservation = MemoryConsumer::new("my_table scan").register(context.memory_pool());
+
+// A file format, in `open` or `write`:
+let reservation = MemoryConsumer::new("my_format open").register(&request.memory_pool);
+```
+
+Reserve the bytes before you read or decode the data:
+
+```rust
+reservation.try_grow(row_bytes)?;
+let row = decode(&bytes)?;
+```
+
+- `try_grow` returns a `ResourcesExhausted` error when the pool is full. The query then fails.
+- Keep the reservation with the data, for example in the output stream. A dropped reservation
+  returns all its bytes to the pool.
+- `shrink` returns a part of the bytes.
+- Each `try_grow` and `shrink` crosses the plugin boundary. Reserve one time for each batch or
+  row, not for each value.
+- The pool counts only the bytes that you reserve. It does not measure the allocations of the
+  plugin.
+- In a table type, the session of `create`, `scan` and `insert_into` holds the same pool:
+  `state.runtime_env().memory_pool`.
+
+The pool has no wait function. To wait for memory in a table type, try again after a delay.
+Set a maximum for the wait, because a query that needs more than the limit never gets its bytes.
+
+```rust
+async fn reserve(reservation: &MemoryReservation, bytes: usize) -> Result<()> {
+    for _ in 0..100 {
+        if reservation.try_grow(bytes).is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    reservation.try_grow(bytes)
+}
+```
+
+A file format cannot use `tokio::time`. Return the error of `try_grow` there.
 
 ### Rules for native code
 

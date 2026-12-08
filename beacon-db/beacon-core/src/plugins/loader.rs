@@ -144,7 +144,7 @@ fn plugin_host(session: &SessionContext) -> FFI_Host {
         },
         |info| info.as_ref().clone(),
     );
-    info.ffi_host(registry)
+    info.ffi_host(registry, Arc::clone(&session.runtime_env().memory_pool))
 }
 
 /// Runs every check on the unpacked plugin in `dir`. Registers nothing.
