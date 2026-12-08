@@ -19,10 +19,7 @@ import shutil
 
 import pytest
 
-from conftest import REPO_ROOT
-
-NETCDF_SRC = REPO_ROOT / "beacon-file-formats/beacon-arrow-netcdf/test_files/gridded-example.nc"
-ZARR_SRC = REPO_ROOT / "test-datasets/gridded-example.zarr"
+from conftest import NETCDF_SRC, ZARR_SRC
 
 # Variables known to exist in the gridded SST example (see `ncdump -h`).
 EXPECTED_VARS = {"analysed_sst", "lat", "lon", "time"}

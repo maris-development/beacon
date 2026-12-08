@@ -29,10 +29,13 @@ def _body(delimiter: str = ",") -> str:
 def datasets(tmp_path_factory) -> Path:
     """Write every CSV file this module queries. CSV is text, so it is written as text."""
     root = tmp_path_factory.mktemp("csv")
+    # newline="" keeps "\n" on Windows, so a quoted newline stays one byte.
 
-    (root / "header.csv").write_text("id,platform,value\n" + _body(), encoding="utf-8")
-    (root / "no_header.csv").write_text(_body(), encoding="utf-8")
-    (root / "semicolon.csv").write_text("id;platform;value\n" + _body(";"), encoding="utf-8")
+    (root / "header.csv").write_text("id,platform,value\n" + _body(), encoding="utf-8", newline="")
+    (root / "no_header.csv").write_text(_body(), encoding="utf-8", newline="")
+    (root / "semicolon.csv").write_text(
+        "id;platform;value\n" + _body(";"), encoding="utf-8", newline=""
+    )
 
     # Quoted fields: a delimiter, an escaped quote and a newline, each inside a value.
     (root / "quoted.csv").write_text(
@@ -40,7 +43,7 @@ def datasets(tmp_path_factory) -> Path:
         '1,"Ship, RV Meteor",1.5\n'
         '2,"a ""quoted"" name",2.5\n'
         '3,"two\nlines",3.5\n',
-        encoding="utf-8",
+        encoding="utf-8", newline="",
     )
 
     # Empty fields, in a text column and a numeric one.
@@ -50,7 +53,7 @@ def datasets(tmp_path_factory) -> Path:
             f"{i},{'' if i % 4 == 1 else PLATFORMS[i % 4]},{'' if i % 3 == 0 else i * 1.5}\n"
             for i in range(ROWS)
         ),
-        encoding="utf-8",
+        encoding="utf-8", newline="",
     )
 
     # A column that looks integer for 18 rows and then is not.
@@ -58,7 +61,7 @@ def datasets(tmp_path_factory) -> Path:
         "id,reading\n"
         + "".join(f"{i},{i * 2}\n" for i in range(ROWS - 2))
         + f"{ROWS - 2},n/a\n{ROWS - 1},{(ROWS - 1) * 2}\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="",
     )
 
     (root / "gzipped.csv.gz").write_bytes(
@@ -67,8 +70,8 @@ def datasets(tmp_path_factory) -> Path:
 
     parts = root / "parts"
     parts.mkdir()
-    (parts / "a.csv").write_text("id,value\n1,10.0\n2,20.0\n", encoding="utf-8")
-    (parts / "b.csv").write_text("id,value\n3,30.0\n4,40.0\n", encoding="utf-8")
+    (parts / "a.csv").write_text("id,value\n1,10.0\n2,20.0\n", encoding="utf-8", newline="")
+    (parts / "b.csv").write_text("id,value\n3,30.0\n4,40.0\n", encoding="utf-8", newline="")
     return root
 
 
