@@ -54,12 +54,14 @@ fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-/// A temp datasets directory with `obs/a.csv` (2 rows), and a file outside it.
+/// A temp datasets directory with `obs/a.csv` (2 rows), a file outside it, and
+/// a private runtime tmp dir.
 struct Dirs {
     _datasets_dir: TempDir,
     datasets: PathBuf,
     _outside_dir: TempDir,
     outside: PathBuf,
+    tmp: TempDir,
 }
 
 fn dirs() -> Dirs {
@@ -76,6 +78,7 @@ fn dirs() -> Dirs {
         datasets,
         _outside_dir: outside_dir,
         outside,
+        tmp: TempDir::new().unwrap(),
     }
 }
 
@@ -85,20 +88,23 @@ fn slashed(path: &Path) -> String {
     text.strip_prefix("//?/").unwrap_or(&text).to_string()
 }
 
-async fn local_runtime(datasets: &Path) -> Runtime {
+// Each runtime sweeps its tmp dir at build, so a shared one races parallel COPYs.
+async fn local_runtime(dirs: &Dirs) -> Runtime {
     RuntimeBuilder::new()
+        .with_tmp_dir_path(dirs.tmp.path().to_path_buf())
         .with_default_store(
             ObjectStoreUrl::parse("datasets://").unwrap(),
-            RootStore::FileSystem(datasets.to_path_buf()),
+            RootStore::FileSystem(dirs.datasets.clone()),
         )
         .build()
         .await
         .expect("runtime should build")
 }
 
-fn s3_like_builder() -> (RuntimeBuilder, Arc<InMemory>) {
+fn s3_like_builder(dirs: &Dirs) -> (RuntimeBuilder, Arc<InMemory>) {
     let store = Arc::new(InMemory::new());
     let builder = RuntimeBuilder::new()
+        .with_tmp_dir_path(dirs.tmp.path().to_path_buf())
         .with_default_store(
             ObjectStoreUrl::parse("datasets://").unwrap(),
             RootStore::HttpsStore("https://bucket.s3.example.com/".to_string()),
@@ -110,7 +116,7 @@ fn s3_like_builder() -> (RuntimeBuilder, Arc<InMemory>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn file_scheme_reads_the_datasets_directory() {
     let dirs = dirs();
-    let runtime = local_runtime(&dirs.datasets).await;
+    let runtime = local_runtime(&dirs).await;
 
     let with_scheme = count(
         &runtime,
@@ -125,7 +131,7 @@ async fn file_scheme_reads_the_datasets_directory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn file_scheme_cannot_leave_the_datasets_directory() {
     let dirs = dirs();
-    let runtime = local_runtime(&dirs.datasets).await;
+    let runtime = local_runtime(&dirs).await;
     let outside = slashed(&dirs.outside);
     let outside = outside.trim_start_matches('/');
 
@@ -160,7 +166,7 @@ async fn file_scheme_cannot_leave_the_datasets_directory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn file_scheme_with_a_local_root_next_to_an_s3_store() {
     let dirs = dirs();
-    let (builder, store) = s3_like_builder();
+    let (builder, store) = s3_like_builder(&dirs);
     store
         .put(
             &object_store::path::Path::from("obs/a.csv"),
@@ -192,7 +198,8 @@ async fn file_scheme_with_a_local_root_next_to_an_s3_store() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn file_scheme_fails_with_an_s3_datasets_store_and_no_local_root() {
-    let (builder, _store) = s3_like_builder();
+    let dirs = dirs();
+    let (builder, _store) = s3_like_builder(&dirs);
     let runtime = builder.build().await.expect("runtime should build");
 
     let err = error_of(
@@ -227,7 +234,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[tokio::test(flavor = "multi_thread")]
 async fn copy_to_an_absolute_path_writes_inside_the_datasets_directory() {
     let dirs = dirs();
-    let runtime = local_runtime(&dirs.datasets).await;
+    let runtime = local_runtime(&dirs).await;
     let folder = format!(
         "beacon_copy_{}_{}",
         std::process::id(),
@@ -258,7 +265,7 @@ async fn copy_to_an_absolute_path_writes_inside_the_datasets_directory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn copy_to_a_relative_path_writes_inside_the_datasets_directory() {
     let dirs = dirs();
-    let runtime = local_runtime(&dirs.datasets).await;
+    let runtime = local_runtime(&dirs).await;
 
     for (target, expected) in [
         ("ctd/x.parquet", "ctd/x.parquet"),
@@ -292,7 +299,7 @@ async fn copy_to_a_relative_path_writes_inside_the_datasets_directory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn copy_to_zarr_writes_inside_the_datasets_directory() {
     let dirs = dirs();
-    let runtime = local_runtime(&dirs.datasets).await;
+    let runtime = local_runtime(&dirs).await;
     let sql = "COPY (SELECT 1 AS a) TO 'grid/x.zarr' STORED AS ZARR";
 
     try_sql(&runtime, sql).await.expect("COPY should succeed");
