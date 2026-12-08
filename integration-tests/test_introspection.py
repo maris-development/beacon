@@ -41,9 +41,12 @@ def test_list_datasets_describes_parquet_files(client):
 
 
 def test_dataset_schema_lists_columns(client):
-    # Resolve a concrete parquet path from the discovery endpoint, then inspect it.
+    # Resolve the sample parquet path from the discovery endpoint, then inspect it.
+    # Other tests add parquet files, so pick the sample file by name.
     entries = client.get("/api/list-datasets").json()
-    parquet_path = next(e["file_path"] for e in entries if e["format"] == "parquet")
+    parquet_path = next(
+        e["file_path"] for e in entries if e["file_path"].endswith("obs/part-0.parquet")
+    )
 
     resp = client.get(f"/api/dataset-schema?file={parquet_path}")
     assert resp.status_code == 200
