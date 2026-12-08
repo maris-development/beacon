@@ -245,35 +245,47 @@ impl NetCDFNdSink {
 
 // ─── NetCDF variable / dimension helpers ───────────────────────────────────
 
+/// Add the variable `name` of type `T`, with the fill value of `fill_primitive_slab`.
+fn add_filled_variable<'a, T>(
+    file: &'a mut FileMut,
+    name: &str,
+    dims: &[&str],
+    type_name: &str,
+) -> datafusion::error::Result<VariableMut<'a>>
+where
+    T: Element + num_traits::Bounded,
+{
+    let mut nc_variable = file
+        .add_variable::<T>(name, dims)
+        .map_err(|e| df_err(name, &format!("create {type_name} variable"), e))?;
+    nc_variable
+        .set_fill_value(T::max_value())
+        .map_err(|e| df_err(name, &format!("set {type_name} fill value"), e))?;
+    Ok(nc_variable)
+}
+
 fn create_variable<'a>(
     file: &'a mut FileMut,
     variable: &FieldRef,
     dims: &[&str],
 ) -> datafusion::error::Result<VariableMut<'a>> {
+    let name = variable.name();
     match variable.data_type() {
         DataType::Boolean => file
             .add_variable::<u8>(variable.name(), dims)
             .map_err(|e| df_err(variable.name(), "create boolean variable", e)),
-        DataType::Int8 => file
-            .add_variable::<i8>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Int8 variable", e)),
-        DataType::Int16 => file
-            .add_variable::<i16>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Int16 variable", e)),
-        DataType::Int32 | DataType::Date32 | DataType::Time32(_) => file
-            .add_variable::<i32>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Int32 variable", e)),
+        DataType::Int8 => add_filled_variable::<i8>(file, name, dims, "Int8"),
+        DataType::Int16 => add_filled_variable::<i16>(file, name, dims, "Int16"),
+        DataType::Int32 | DataType::Date32 | DataType::Time32(_) => {
+            add_filled_variable::<i32>(file, name, dims, "Int32")
+        }
         DataType::Int64
         | DataType::Date64
         | DataType::Time64(_)
         | DataType::Duration(_)
-        | DataType::Interval(_) => file
-            .add_variable::<i64>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Int64 variable", e)),
+        | DataType::Interval(_) => add_filled_variable::<i64>(file, name, dims, "Int64"),
         DataType::Timestamp(time_unit, _) => {
-            let mut nc_variable = file
-                .add_variable::<i64>(variable.name(), dims)
-                .map_err(|e| df_err(variable.name(), "create Timestamp variable", e))?;
+            let mut nc_variable = add_filled_variable::<i64>(file, name, dims, "Timestamp")?;
             let unit = match time_unit {
                 arrow::datatypes::TimeUnit::Second => "seconds",
                 arrow::datatypes::TimeUnit::Millisecond => "milliseconds",
@@ -297,24 +309,12 @@ fn create_variable<'a>(
                 })?;
             Ok(nc_variable)
         }
-        DataType::UInt8 => file
-            .add_variable::<u8>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create UInt8 variable", e)),
-        DataType::UInt16 => file
-            .add_variable::<u16>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create UInt16 variable", e)),
-        DataType::UInt32 => file
-            .add_variable::<u32>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create UInt32 variable", e)),
-        DataType::UInt64 => file
-            .add_variable::<u64>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create UInt64 variable", e)),
-        DataType::Float32 => file
-            .add_variable::<f32>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Float32 variable", e)),
-        DataType::Float64 => file
-            .add_variable::<f64>(variable.name(), dims)
-            .map_err(|e| df_err(variable.name(), "create Float64 variable", e)),
+        DataType::UInt8 => add_filled_variable::<u8>(file, name, dims, "UInt8"),
+        DataType::UInt16 => add_filled_variable::<u16>(file, name, dims, "UInt16"),
+        DataType::UInt32 => add_filled_variable::<u32>(file, name, dims, "UInt32"),
+        DataType::UInt64 => add_filled_variable::<u64>(file, name, dims, "UInt64"),
+        DataType::Float32 => add_filled_variable::<f32>(file, name, dims, "Float32"),
+        DataType::Float64 => add_filled_variable::<f64>(file, name, dims, "Float64"),
         _ => Err(DataFusionError::Execution(format!(
             "Cannot create variable for unsupported data type {:?} (column '{}')",
             variable.data_type(),
@@ -739,8 +739,8 @@ fn infer_slab_dims(extents: &[std::ops::Range<usize>]) -> Vec<usize> {
 /// Populate an N-dimensional slab from a flat Arrow primitive array using the
 /// supplied `slab_positions`.
 ///
-/// Cells that are not covered by any row are filled with `T::Native::min_value()`
-/// (the NetCDF "missing" sentinel).
+/// A cell with no row or a null value holds `T::Native::max_value()`, the
+/// `_FillValue` that `create_variable` declares.
 fn fill_primitive_slab<T>(
     dims: &[usize],
     slab_positions: &[Option<Vec<usize>>],
@@ -768,7 +768,7 @@ where
             ))
         })?;
 
-    let mut base = typed_ndarray_slab(dims, T::Native::min_value());
+    let mut base = typed_ndarray_slab(dims, T::Native::max_value());
 
     for (maybe_position, maybe_value) in slab_positions.iter().zip(array.iter()) {
         let Some(position) = maybe_position else {
@@ -1077,9 +1077,9 @@ mod tests {
 
         assert_eq!(slab[[0, 0]], 10);
         assert_eq!(slab[[1, 1]], 20);
-        // Unfilled cells get min_value (fill value)
-        assert_eq!(slab[[0, 1]], i32::MIN);
-        assert_eq!(slab[[1, 0]], i32::MIN);
+        // Unfilled cells get the fill value.
+        assert_eq!(slab[[0, 1]], i32::MAX);
+        assert_eq!(slab[[1, 0]], i32::MAX);
     }
 
     #[test]
@@ -1091,7 +1091,7 @@ mod tests {
         let slab =
             fill_primitive_slab::<arrow::datatypes::Int32Type>(&dims, &positions, &values).unwrap();
 
-        assert_eq!(slab[[0]], i32::MIN); // skipped
+        assert_eq!(slab[[0]], i32::MAX); // skipped
         assert_eq!(slab[[1]], 200);
     }
 
@@ -1104,7 +1104,7 @@ mod tests {
         let slab =
             fill_primitive_slab::<arrow::datatypes::Int32Type>(&dims, &positions, &values).unwrap();
 
-        assert_eq!(slab[[0]], i32::MIN);
+        assert_eq!(slab[[0]], i32::MAX);
         assert_eq!(slab[[1]], 42);
     }
 
@@ -1416,9 +1416,9 @@ mod tests {
         assert!((data[[1, 1]] - 3.0).abs() < f64::EPSILON); // lat=20, lon=200
         assert!((data[[1, 2]] - 4.0).abs() < f64::EPSILON); // lat=20, lon=300
 
-        // Unfilled cells get fill value (f64::MIN)
-        assert_eq!(data[[0, 2]], f64::MIN); // lat=10, lon=300 not written
-        assert_eq!(data[[1, 0]], f64::MIN); // lat=20, lon=100 not written
+        // Unfilled cells get the fill value.
+        assert_eq!(data[[0, 2]], f64::MAX); // lat=10, lon=300 not written
+        assert_eq!(data[[1, 0]], f64::MAX); // lat=20, lon=100 not written
     }
 
     /// Write "temperature" on the grid lat = [10, 20], lon = [100, 200, 300].
@@ -1472,6 +1472,64 @@ mod tests {
         temp_read.get::<f64, _>(..).unwrap()
     }
 
+    /// The `_FillValue` of "temperature" in the file at `path`.
+    fn read_temperature_fill(path: &std::path::Path) -> Option<f64> {
+        let nc_read = oxcdf::open(path).unwrap();
+        let temp_read = nc_read.variable("temperature").unwrap();
+        temp_read.fill_value::<f64>().unwrap()
+    }
+
+    #[test]
+    fn a_value_variable_declares_its_fill_value() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let nc_path = tmp_dir.path().join("declared_fill.nc");
+        write_temperature_grid(&nc_path, vec![10], vec![100], vec![1.0]);
+
+        assert_eq!(read_temperature_fill(&nc_path), Some(f64::MAX));
+    }
+
+    #[test]
+    fn a_null_value_holds_the_fill_value() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let nc_path = tmp_dir.path().join("null_value.nc");
+        let (uv_map, fields) = two_i32_dims(vec![10, 20], vec![100, 200, 300]);
+        let dim_batch = RecordBatch::try_new(
+            Arc::new(Schema::new(
+                fields
+                    .iter()
+                    .map(|f| f.as_ref().clone())
+                    .collect::<Vec<_>>(),
+            )),
+            vec![
+                Arc::new(Int32Array::from(vec![10, 10])),
+                Arc::new(Int32Array::from(vec![100, 200])),
+            ],
+        )
+        .unwrap();
+        let value_col: arrow::array::ArrayRef = Arc::new(Float64Array::from(vec![Some(1.0), None]));
+
+        let mut nc_file = oxcdf::create(&nc_path).unwrap();
+        nc_file.add_dimension("lat", 2).unwrap();
+        nc_file.add_dimension("lon", 3).unwrap();
+        let field: FieldRef = Arc::new(Field::new("temperature", DataType::Float64, true));
+        create_variable(&mut nc_file, &field, &["lat", "lon"]).unwrap();
+        let mut temp_var = nc_file.variable_mut("temperature").unwrap();
+        write_ndarray_slab(
+            &mut temp_var,
+            "temperature",
+            2,
+            uv_map,
+            dim_batch,
+            value_col,
+        )
+        .unwrap();
+        nc_file.close().unwrap();
+
+        let data = read_temperature(&nc_path);
+        assert_eq!(data[[0, 0]], 1.0);
+        assert_eq!(data[[0, 1]], f64::MAX);
+    }
+
     #[test]
     fn a_missing_cell_holds_the_fill_value() {
         let tmp_dir = tempfile::tempdir().unwrap();
@@ -1488,12 +1546,11 @@ mod tests {
         assert_eq!(data.shape(), &[2, 3]);
         assert_eq!(data[[0, 0]], 1.0);
         assert_eq!(data[[1, 1]], 5.0);
-        // create_variable sets no fill value for Float64, so the cell holds the slab fill.
-        assert_eq!(data[[1, 2]], f64::MIN);
+        assert_eq!(data[[1, 2]], f64::MAX);
     }
 
     #[test]
-    fn a_cell_outside_the_written_rows_holds_the_netcdf_default_fill() {
+    fn a_cell_outside_the_written_rows_holds_the_fill_value() {
         let tmp_dir = tempfile::tempdir().unwrap();
         let nc_path = tmp_dir.path().join("missing_row.nc");
         // No row has lat=20, so the slab covers lat=10 only.
@@ -1508,7 +1565,7 @@ mod tests {
         assert_eq!(data.shape(), &[2, 3]);
         assert_eq!(data[[0, 2]], 3.0);
         for lon in 0..3 {
-            assert_eq!(data[[1, lon]], 9.969_209_968_386_869e36);
+            assert_eq!(data[[1, lon]], f64::MAX);
         }
     }
 }
