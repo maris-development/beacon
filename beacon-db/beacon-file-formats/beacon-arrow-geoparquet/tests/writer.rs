@@ -127,8 +127,8 @@ async fn register(ctx: &SessionContext, name: &str, path: &str) {
 
 // ── lon/lat detection ──────────────────────────────────────────────────
 
-/// `salinity` holds no `lat` and no `lon` as a whole name, so the point comes
-/// from `lon` and `lat`.
+/// `salinity` contains `y`, but it is not a latitude name as a whole, so the
+/// point comes from `lon` and `lat`.
 #[tokio::test]
 async fn detection_matches_whole_column_names() {
     let ctx = session();
