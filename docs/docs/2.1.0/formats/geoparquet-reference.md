@@ -101,8 +101,10 @@ WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((3 51, 5 51, 5 53, 3 53, 
 ```
 
 :::tip
-Beacon also *writes* GeoParquet. It maps the longitude and latitude columns of a query result into a
-geometry column on output. See [output formats](/docs/2.1.0/api/querying/).
+Beacon also *writes* GeoParquet. It writes the geometry columns of a query result, or it makes a
+point column from the longitude and latitude columns. See
+[Write with COPY TO](/docs/2.1.0/formats/geoparquet#write-with-copy-to) and
+[output formats](/docs/2.1.0/api/querying/).
 :::
 
 ## What the scan skips

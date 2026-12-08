@@ -169,7 +169,7 @@ A sink writes to a local path only. A `scheme://` destination raises `NotSupport
 | `to_netcdf(path)` | A real NetCDF-4 file. |
 | `to_hdf5(path)` | The same writer, under the HDF5 name. A NetCDF-4 file *is* an HDF5 file. |
 | `to_nd_netcdf(path, dimensions)` | Multi-dimensional NetCDF. The named dimension columns become the dimensions. |
-| `to_geoparquet(path, longitude=None, latitude=None)` | GeoParquet. Beacon builds the geometry from the named coordinate columns. |
+| `to_geoparquet(path, longitude=None, latitude=None, geometry=None)` | GeoParquet. Beacon writes the geometry columns of the relation. Without a geometry column, it makes a point column from the coordinate columns. `geometry` sets the name of the primary geometry column. See [GeoParquet](/docs/2.1.0/formats/geoparquet#write-with-copy-to). |
 | `to_odv(path, *, longitude=None, latitude=None, depth=None, time=None, key=None, qf_schema=None)` | Ocean Data View archive. Beacon finds the layout from the column names. Most data does not use the exact header names of ODV, so name the columns. `qf_schema` sets the quality flag schema. The default is `SEADATANET`. |
 
 ### Inspect without running

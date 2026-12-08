@@ -125,7 +125,10 @@ for example `compression` and `chunk_rows`.
 
 ### GeoParquet
 
-This format needs a longitude column and a latitude column:
+This format writes the geometry columns of the result, for example from `ST_Point`. Without a
+geometry column, it makes a point column from a longitude column and a latitude column. The keys
+`longitude_column`, `latitude_column` and `geometry_column` are optional. See
+[GeoParquet options](/docs/2.1.0/formats/geoparquet#options).
 
 ```http
 POST /api/query

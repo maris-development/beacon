@@ -12,6 +12,24 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS
+  GEOPARQUET`, the `geoparquet` output format and `to_geoparquet` write a GeoArrow column, for
+  example from `ST_Point` or from a GeoParquet file, as it is. In 2.1.0 the writer always added a
+  `geometry` column, so a copy of a GeoParquet table failed with `Field "geometry" exists 2 times`.
+  A column of mixed geometry types is written as WKB. The column named `geometry`, else the first
+  geometry column, is the primary column. A PROJJSON CRS goes into the file. See
+  [GeoParquet](docs/docs/2.1.0/formats/geoparquet.md#write-with-copy-to).
+- **The GeoParquet writer finds the coordinate columns by the whole name.** The names are `lon`,
+  `long`, `lng`, `longitude` and `x`, and `lat`, `latitude` and `y`, in any case. In 2.1.0 a part of
+  the name was enough, so `salinity` or `platform` became the latitude. No match, or more than one
+  match, is now an error.
+- **`COPY ... STORED AS GEOPARQUET` reads its `OPTIONS`.** The keys are `longitude_column`,
+  `latitude_column` and the new `geometry_column`. In 2.1.0 the writer ignored them. Beacon refuses
+  an unknown key. The `geoparquet` output format also takes `geometry_column`, and
+  `to_geoparquet` takes `geometry`.
+- **A GeoParquet file without a non-null point reads back.** The writer leaves out the bounding box.
+  In 2.1.0 it wrote `[null, null, null, null]`, and the read failed.
+
 - **External tables follow the server type widening again.** An external table without the
   `type_widening` and `type_widening_on_conflict` keys uses `BEACON_TYPE_WIDENING_STRATEGY` and
   `BEACON_TYPE_WIDENING_ON_CONFLICT`, as in 2.0. In 2.1.0 such a table used `default` and `fail`, so
