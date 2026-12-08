@@ -167,11 +167,6 @@ def test_nd_netcdf_output_grid(client, output_reference, tmp_path):
                     assert got_s[t][d] == salinity[t][d], (t, d)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The grid writer fills an empty cell with the type minimum but writes no "
-    "_FillValue, so a reader sees -1.8e308 as a real value (grid.rs fill_primitive_slab).",
-)
 def test_nd_netcdf_output_masks_empty_cells(client, output_reference, tmp_path):
     """A null value and a missing row both read back as masked cells."""
     netCDF4 = pytest.importorskip("netCDF4")

@@ -22,6 +22,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `'type_widening_on_conflict' 'keep_first'` on a server with the `fail` rule failed each query with
   a parse error. The scan now reads such a file as text and gives null for a value that the first
   type cannot hold.
+- **N-dimensional NetCDF output marks empty cells.** A grid cell with no row or a null value holds
+  the largest value of its type, and the `_FillValue` attribute marks that value. In 2.1.0 such a
+  cell held the smallest value of its type, or the NetCDF default fill, with no `_FillValue`. A
+  reader then showed `-1.8e308` as data.
 
 ## [2.1.0] — 2026-12-07
 

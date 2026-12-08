@@ -165,6 +165,9 @@ Content-Type: application/json
 }
 ```
 
+A cell with no row or a null value holds the largest value of its type. The `_FillValue` attribute
+marks that value, so xarray and netCDF4 read the cell as missing.
+
 ### ODV (Ocean Data View)
 
 Exports the result as an Ocean Data View collection. Beacon returns a **ZIP archive**. ODV needs the
