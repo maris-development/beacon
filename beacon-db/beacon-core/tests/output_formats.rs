@@ -533,6 +533,31 @@ async fn geoparquet_output_reads_the_geometry_column_key() {
     assert!(footer_contains(&bytes, "\"primary_column\":\"geom\""));
 }
 
+/// The `geometry_encoding` key `wkb` writes the point column as WKB.
+#[tokio::test(flavor = "multi_thread")]
+async fn geoparquet_output_reads_the_geometry_encoding_key() {
+    let bytes = geoparquet_bytes(
+        "output-geoparquet-wkb",
+        "SELECT x_coord, y_coord FROM stations",
+        json!({
+            "longitude_column": "x_coord",
+            "latitude_column": "y_coord",
+            "geometry_encoding": "wkb"
+        }),
+    )
+    .await;
+    assert!(footer_contains(&bytes, "\"encoding\":\"WKB\""));
+}
+
+/// An unknown encoding is refused when the request is read.
+#[test]
+fn geoparquet_output_refuses_an_unknown_encoding() {
+    let parsed: Result<Output, _> = serde_json::from_value(json!({
+        "format": { "geoparquet": { "geometry_encoding": "wkt" } }
+    }));
+    assert!(parsed.is_err());
+}
+
 /// Regression guard for the GeoParquet COPY sink.
 ///
 /// The sink appends a `geometry` column, so its output schema is one wider than its input.

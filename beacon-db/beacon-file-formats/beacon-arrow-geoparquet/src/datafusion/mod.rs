@@ -45,11 +45,45 @@ pub struct GeoParquetOptions {
     /// The name of the primary geometry column.
     #[serde(default)]
     pub geometry_column: Option<String>,
+    /// The encoding of the geometry columns. `None` is [`GeometryEncoding::GeoArrow`].
+    #[serde(default)]
+    pub geometry_encoding: Option<GeometryEncoding>,
+}
+
+/// The encoding of the geometry columns in a GeoParquet file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeometryEncoding {
+    /// Native GeoArrow for a single geometry type, WKB for a mixed column.
+    #[default]
+    GeoArrow,
+    /// WKB for each geometry column.
+    Wkb,
+}
+
+impl std::str::FromStr for GeometryEncoding {
+    type Err = datafusion::error::DataFusionError;
+
+    fn from_str(value: &str) -> datafusion::error::Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "geoarrow" => Ok(GeometryEncoding::GeoArrow),
+            "wkb" => Ok(GeometryEncoding::Wkb),
+            other => Err(exec_datafusion_err!(
+                "GeoParquet has no geometry encoding '{other}'. The encodings are 'geoarrow' \
+                 and 'wkb'."
+            )),
+        }
+    }
 }
 
 impl GeoParquetOptions {
     /// The option keys, without the `format.` prefix.
-    pub const KEYS: [&str; 3] = ["longitude_column", "latitude_column", "geometry_column"];
+    pub const KEYS: [&str; 4] = [
+        "longitude_column",
+        "latitude_column",
+        "geometry_column",
+        "geometry_encoding",
+    ];
 
     /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
     /// wins over the value in `self`.
@@ -66,7 +100,7 @@ impl GeoParquetOptions {
             if !Self::KEYS.contains(&bare) {
                 return Err(exec_datafusion_err!(
                     "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
-                     'latitude_column' and 'geometry_column'."
+                     'latitude_column', 'geometry_column' and 'geometry_encoding'."
                 ));
             }
         }
@@ -79,6 +113,9 @@ impl GeoParquetOptions {
         }
         if let Some(column) = value("geometry_column") {
             self.geometry_column = Some(column);
+        }
+        if let Some(encoding) = value("geometry_encoding") {
+            self.geometry_encoding = Some(encoding.parse()?);
         }
         Ok(())
     }
@@ -269,12 +306,10 @@ impl FileFormat for GeoParquetFormat {
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
         let object_store = state.runtime_env().object_store(&conf.object_store_url)?;
         let geometry = WriteGeometry::plan(&input.schema(), &self.options)?;
-        let sink = Arc::new(sink::GeoParquetSink::new(
-            input.clone(),
-            conf,
-            object_store,
-            geometry,
-        )?) as Arc<dyn DataSink>;
+        let sink = Arc::new(
+            sink::GeoParquetSink::new(input.clone(), conf, object_store, geometry)?
+                .with_geometry_encoding(self.options.geometry_encoding.unwrap_or_default()),
+        ) as Arc<dyn DataSink>;
 
         Ok(Arc::new(DataSinkExec::new(input, sink, order_requirements)))
     }
@@ -903,6 +938,7 @@ mod tests {
             longitude_column: Some("east".to_string()),
             latitude_column: Some("north".to_string()),
             geometry_column: None,
+            geometry_encoding: None,
         };
         assert_eq!(
             WriteGeometry::plan(&schema, &options).unwrap(),
@@ -935,6 +971,7 @@ mod tests {
                 ("format.longitude_column".to_string(), "East".to_string()),
                 ("latitude_column".to_string(), "North".to_string()),
                 ("format.geometry_column".to_string(), "Geom".to_string()),
+                ("format.geometry_encoding".to_string(), " WKB ".to_string()),
                 (
                     "execution.keep_partition_by_columns".to_string(),
                     "true".to_string(),
@@ -944,6 +981,7 @@ mod tests {
         assert_eq!(options.longitude_column.as_deref(), Some("East"));
         assert_eq!(options.latitude_column.as_deref(), Some("North"));
         assert_eq!(options.geometry_column.as_deref(), Some("Geom"));
+        assert_eq!(options.geometry_encoding, Some(GeometryEncoding::Wkb));
     }
 
     #[test]
@@ -952,6 +990,7 @@ mod tests {
             longitude_column: Some("a".to_string()),
             latitude_column: Some("b".to_string()),
             geometry_column: None,
+            geometry_encoding: None,
         });
         let ctx = datafusion::prelude::SessionContext::new();
         let format = factory

@@ -10,6 +10,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ## [Unreleased]
 
+### Added
+
+- **GeoParquet `geometry_encoding` option.** `'geometry_encoding' 'wkb'` writes each geometry column
+  as WKB, for readers that do not read native GeoArrow. The default `geoarrow` keeps the native
+  encoding. The `geoparquet` output format takes the same key, and `to_geoparquet` takes
+  `encoding`. See [GeoParquet options](docs/docs/2.1.0/formats/geoparquet.md#options).
+
 ### Fixed
 
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS

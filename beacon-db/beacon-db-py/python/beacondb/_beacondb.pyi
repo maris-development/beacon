@@ -83,6 +83,7 @@ class Relation:
         longitude: str | None = None,
         latitude: str | None = None,
         geometry: str | None = None,
+        encoding: str | None = None,
     ) -> None: ...
     def to_odv(
         self,

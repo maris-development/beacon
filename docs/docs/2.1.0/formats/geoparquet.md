@@ -69,7 +69,8 @@ OPTIONS ('longitude_column' 'east', 'latitude_column' 'north');
 
 The primary geometry column of the file is the column named `geometry`. Without that column, it is
 the first geometry column. A point, line or polygon column keeps its native GeoArrow encoding. A
-column of mixed geometry types, for example from `ST_GeomFromText`, is written as WKB.
+column of mixed geometry types, for example from `ST_GeomFromText`, is written as WKB. To write
+each geometry column as WKB, set `'geometry_encoding' 'wkb'`. Some older readers read only WKB.
 
 A file without a non-null geometry has no bounding box in its `geo` metadata.
 
@@ -98,6 +99,7 @@ refuses an unknown key.
 | `longitude_column` | Not set | The column with the longitude (x) of the point. |
 | `latitude_column` | Not set | The column with the latitude (y) of the point. |
 | `geometry_column` | `geometry` | The name of the primary geometry column. With the coordinate columns, Beacon gives this name to the point column. With geometry columns in the result, the key selects the primary column. |
+| `geometry_encoding` | `geoarrow` | The encoding of the geometry columns. `geoarrow` writes a point, line or polygon column as native GeoArrow, and a mixed column as WKB. `wkb` writes each geometry column as WKB. In the HTTP API, write the value in lowercase. |
 
 When you set only one of the two coordinate keys, Beacon looks for the other column by name.
 

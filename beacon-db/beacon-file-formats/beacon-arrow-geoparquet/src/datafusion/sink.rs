@@ -27,6 +27,7 @@ use parquet::arrow::{AsyncArrowWriter, async_writer::ParquetObjectWriter};
 use parquet::file::metadata::KeyValue;
 use serde_json::Value;
 
+use super::GeometryEncoding;
 use super::geometry::{WriteGeometry, is_geoarrow_field};
 
 /// Maps longitude and latitude columns in an Arrow RecordBatch to a geometry column of Point type.
@@ -119,8 +120,12 @@ impl GeoMapper {
 /// The GeoParquet encoding of a GeoArrow column.
 ///
 /// GeoParquet has a native encoding only for the six single geometry types. A mixed geometry
-/// column, a collection or a serialized column goes in as WKB.
-fn column_encoding(field: &Field) -> GeoParquetWriterEncoding {
+/// column, a collection or a serialized column goes in as WKB. [`GeometryEncoding::Wkb`] makes
+/// each column WKB.
+fn column_encoding(field: &Field, encoding: GeometryEncoding) -> GeoParquetWriterEncoding {
+    if encoding == GeometryEncoding::Wkb {
+        return GeoParquetWriterEncoding::WKB;
+    }
     match GeoArrowType::try_from(field) {
         Ok(
             GeoArrowType::Point(_)
@@ -135,7 +140,11 @@ fn column_encoding(field: &Field) -> GeoParquetWriterEncoding {
 }
 
 /// The writer options for the GeoArrow columns of `schema`.
-fn writer_options(schema: &Schema, primary_column: &str) -> GeoParquetWriterOptions {
+fn writer_options(
+    schema: &Schema,
+    primary_column: &str,
+    encoding: GeometryEncoding,
+) -> GeoParquetWriterOptions {
     schema
         .fields()
         .iter()
@@ -145,7 +154,7 @@ fn writer_options(schema: &Schema, primary_column: &str) -> GeoParquetWriterOpti
                 .set_primary_column(primary_column.to_string())
                 .set_crs_transform(Box::new(GeoParquetCrs)),
             |builder, field| {
-                builder.set_column_encoding(field.name().clone(), column_encoding(field))
+                builder.set_column_encoding(field.name().clone(), column_encoding(field, encoding))
             },
         )
         .build()
@@ -223,6 +232,8 @@ pub struct GeoParquetSink {
     output_schema: SchemaRef,
     /// The primary geometry column of the file.
     primary_column: String,
+    /// The encoding of the geometry columns.
+    geometry_encoding: GeometryEncoding,
 }
 
 impl GeoParquetSink {
@@ -267,7 +278,14 @@ impl GeoParquetSink {
             mapper,
             output_schema,
             primary_column,
+            geometry_encoding: GeometryEncoding::default(),
         })
+    }
+
+    /// Sets the encoding of the geometry columns.
+    pub fn with_geometry_encoding(mut self, encoding: GeometryEncoding) -> Self {
+        self.geometry_encoding = encoding;
+        self
     }
 }
 
@@ -319,7 +337,11 @@ impl DataSink for GeoParquetSink {
         // The options are not `Send`, so they must not live across an `await`.
         let mut encoder = GeoParquetRecordBatchEncoder::try_new(
             &self.output_schema,
-            &writer_options(&self.output_schema, &self.primary_column),
+            &writer_options(
+                &self.output_schema,
+                &self.primary_column,
+                self.geometry_encoding,
+            ),
         )
         .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?;
 

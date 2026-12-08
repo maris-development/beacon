@@ -416,6 +416,104 @@ async fn the_geometry_column_option_picks_the_primary_column() {
     assert_eq!(geo_metadata(&path)["primary_column"], "a");
 }
 
+// ── geometry encoding ──────────────────────────────────────────────────
+
+/// True when column `name` of the file is a WKB binary column.
+fn is_binary(path: &str, name: &str) -> bool {
+    matches!(
+        parquet_rows(path).column_by_name(name).unwrap().data_type(),
+        DataType::Binary | DataType::LargeBinary
+    )
+}
+
+/// `geometry_encoding` `wkb` writes a generated point column as WKB.
+#[tokio::test]
+async fn the_wkb_encoding_writes_a_point_column_as_wkb() {
+    let ctx = session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "out.geoparquet");
+    copy_ok(
+        &ctx,
+        "SELECT 4.5 AS lon, 52.0 AS lat",
+        &path,
+        "OPTIONS ('geometry_encoding' 'wkb')",
+    )
+    .await;
+    let geo = geo_metadata(&path);
+    assert_eq!(geo["columns"]["geometry"]["encoding"], "WKB");
+    assert_eq!(
+        geo["columns"]["geometry"]["geometry_types"],
+        serde_json::json!(["Point"])
+    );
+    assert!(is_binary(&path, "geometry"));
+
+    // Beacon decodes the WKB back to a GeoArrow point.
+    register(&ctx, "t", &path).await;
+    let rows = ctx
+        .sql("SELECT ST_X(geometry) AS x, ST_Y(geometry) AS y FROM t")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let x = rows[0].column(0).as_primitive::<Float64Type>().value(0);
+    let y = rows[0].column(1).as_primitive::<Float64Type>().value(0);
+    assert_eq!((x, y), (4.5, 52.0));
+}
+
+/// The encoding applies to a geometry column of the result too, in any case.
+#[tokio::test]
+async fn the_wkb_encoding_writes_a_geometry_column_as_wkb() {
+    let ctx = session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "out.geoparquet");
+    copy_ok(
+        &ctx,
+        "SELECT ST_Point(4.5, 52.0) AS geom",
+        &path,
+        "OPTIONS ('geometry_encoding' 'WKB')",
+    )
+    .await;
+    assert_eq!(geo_metadata(&path)["columns"]["geom"]["encoding"], "WKB");
+    assert!(is_binary(&path, "geom"));
+}
+
+/// `geoarrow` is the default: a point column stays native.
+#[tokio::test]
+async fn the_geoarrow_encoding_keeps_a_point_column_native() {
+    let ctx = session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(&dir, "out.geoparquet");
+    copy_ok(
+        &ctx,
+        "SELECT 4.5 AS lon, 52.0 AS lat",
+        &path,
+        "OPTIONS ('geometry_encoding' 'geoarrow')",
+    )
+    .await;
+    assert_eq!(
+        geo_metadata(&path)["columns"]["geometry"]["encoding"],
+        "point"
+    );
+    assert_eq!(points(&path, "geometry"), vec![Some((4.5, 52.0))]);
+}
+
+#[tokio::test]
+async fn an_unknown_encoding_is_an_error() {
+    let ctx = session();
+    let dir = tempfile::tempdir().unwrap();
+    let error = copy_err(
+        &ctx,
+        "SELECT 4.5 AS lon, 52.0 AS lat",
+        &path_in(&dir, "out.geoparquet"),
+        "OPTIONS ('geometry_encoding' 'wkt')",
+    )
+    .await;
+    for word in ["wkt", "geoarrow", "wkb"] {
+        assert!(error.contains(word), "{word} missing from: {error}");
+    }
+}
+
 /// A mixed geometry column has no native GeoParquet encoding, so it is WKB.
 #[tokio::test]
 async fn a_mixed_geometry_column_is_written_as_wkb() {

@@ -345,3 +345,29 @@ def test_to_geoparquet_names_the_point_column(con, tmp_path):
         str(target), longitude="east", latitude="north", geometry="geom"
     )
     assert _geo(target)["primary_column"] == "geom"
+
+
+def test_the_wkb_encoding_writes_wkb(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT 1 AS station, ST_Point(4.5, 52.0) AS geometry",
+        "wkb.geoparquet",
+        "OPTIONS ('geometry_encoding' 'wkb')",
+    )
+    assert _geo(target)["columns"]["geometry"]["encoding"] == "WKB"
+    frame = gpd.read_parquet(target)
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+    rows = con.sql(
+        "SELECT ST_X(geometry), ST_Y(geometry) FROM read_geoparquet('out/wkb.geoparquet')"
+    ).fetchall()
+    assert rows == [(4.5, 52.0)]
+
+
+def test_to_geoparquet_takes_the_encoding(con, tmp_path):
+    target = tmp_path / "encoded.geoparquet"
+    con.sql("SELECT 4.5 AS lon, 52.0 AS lat").to_geoparquet(str(target), encoding="wkb")
+    assert _geo(target)["columns"]["geometry"]["encoding"] == "WKB"
+    with pytest.raises(Exception, match="geoarrow"):
+        con.sql("SELECT 4.5 AS lon, 52.0 AS lat").to_geoparquet(
+            str(tmp_path / "bad.geoparquet"), encoding="wkt"
+        )

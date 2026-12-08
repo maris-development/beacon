@@ -66,6 +66,7 @@ makes a point column from a longitude and a latitude column. It reads these keys
 | `longitude_column` | Not set | The column with the longitude (x) of the point. Without the key, Beacon looks for `lon`, `long`, `lng`, `longitude` or `x`. |
 | `latitude_column` | Not set | The column with the latitude (y) of the point. Without the key, Beacon looks for `lat`, `latitude` or `y`. |
 | `geometry_column` | `geometry` | The name of the primary geometry column. |
+| `geometry_encoding` | `geoarrow` | `geoarrow` or `wkb`. With `wkb`, Beacon writes each geometry column as WKB. |
 
 ```sql
 COPY (SELECT name, east, north FROM stations) TO 'exports/stations.geoparquet'

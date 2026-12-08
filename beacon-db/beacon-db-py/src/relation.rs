@@ -34,7 +34,7 @@ use std::path::PathBuf;
 
 use beacon_arrow_odv::writer::{ColumnInfo, OdvOptions};
 use beacon_core::embedded::Database;
-use beacon_core::query::output::OutputFormat;
+use beacon_core::query::output::{GeometryEncoding, OutputFormat};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyList, PyTuple};
 
@@ -361,8 +361,9 @@ impl Relation {
     /// Writes the relation to a GeoParquet file. The geometry columns of the relation are
     /// written as they are. Without a geometry column, Beacon makes a point column from the
     /// named longitude/latitude columns, or from the columns with a known coordinate name.
-    /// `geometry` sets the name of the primary geometry column.
-    #[pyo3(signature = (path, longitude=None, latitude=None, geometry=None))]
+    /// `geometry` sets the name of the primary geometry column. `encoding` is `"geoarrow"`
+    /// (the default) or `"wkb"`.
+    #[pyo3(signature = (path, longitude=None, latitude=None, geometry=None, encoding=None))]
     fn to_geoparquet(
         &self,
         py: Python<'_>,
@@ -370,13 +371,19 @@ impl Relation {
         longitude: Option<String>,
         latitude: Option<String>,
         geometry: Option<String>,
+        encoding: Option<String>,
     ) -> PyResult<()> {
+        let geometry_encoding = encoding
+            .map(|value| value.parse::<GeometryEncoding>())
+            .transpose()
+            .map_err(|e| programming_error(e.to_string()))?;
         self.write(
             py,
             OutputFormat::GeoParquet {
                 longitude_column: longitude,
                 latitude_column: latitude,
                 geometry_column: geometry,
+                geometry_encoding,
             },
             path,
         )
