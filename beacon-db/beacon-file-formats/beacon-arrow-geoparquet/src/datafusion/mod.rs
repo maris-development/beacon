@@ -84,7 +84,7 @@ impl GeoParquetOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GeoParquetFormatFactory {
     pub options: GeoParquetOptions,
 }
@@ -92,14 +92,6 @@ pub struct GeoParquetFormatFactory {
 impl GeoParquetFormatFactory {
     pub fn new(options: GeoParquetOptions) -> Self {
         Self { options }
-    }
-}
-
-impl Default for GeoParquetFormatFactory {
-    fn default() -> Self {
-        Self {
-            options: GeoParquetOptions::default(),
-        }
     }
 }
 
