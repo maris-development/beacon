@@ -219,8 +219,8 @@ These keys work on each [file table](#table-types). Other table types ignore the
 | --- | --- | ------- | ----------- |
 | `skip_invalid_files_on_scan` | Boolean | `false` | Skip a file that a query cannot open or read. See [Skip invalid files](#skip-invalid-files). |
 | `skip_invalid_files_on_inference` | Boolean | `false` | Skip a file that schema inference cannot read. See [Skip invalid files](#skip-invalid-files). |
-| `type_widening` | `default` or `numpy` | `default` | The rule that merges a column with two types across the files. See [Schema inference](#schema-inference). |
-| `type_widening_on_conflict` | `fail` or `keep_first` | `fail` | What Beacon does with two types that the rule cannot merge. See [Schema inference](#schema-inference). |
+| `type_widening` | `default` or `numpy` | Server setting | The rule that merges a column with two types across the files. See [Schema inference](#schema-inference). |
+| `type_widening_on_conflict` | `fail` or `keep_first` | Server setting | What Beacon does with two types that the rule cannot merge. See [Schema inference](#schema-inference). |
 | `parallel_schema_inference` | Boolean | `false` | Infer the schemas of the files on parallel tasks. See [Schema inference](#schema-inference). |
 | `use_statistics_pruning` | Boolean | `false` | Keep the file statistics of this table, and prune the files of a query on them. See [File statistics](#file-statistics). |
 | `statistics_columns` | List of columns | Each column with a range | The columns to keep a range for. A table with more than 1,000 range columns needs this key. |
@@ -356,8 +356,10 @@ LOCATION 'cruises/**/*.nc'
 OPTIONS ('type_widening' 'numpy', 'type_widening_on_conflict' 'keep_first')
 ```
 
-An external table takes these two rules from its own `OPTIONS`. The server variables
-`BEACON_TYPE_WIDENING_STRATEGY` and `BEACON_TYPE_WIDENING_ON_CONFLICT` do not change them.
+A table without these two keys uses the server variables `BEACON_TYPE_WIDENING_STRATEGY` and
+`BEACON_TYPE_WIDENING_ON_CONFLICT`. A change to the variables applies to that table at the next
+start of the server. A table with one of the keys uses its own rule, and the variables do not change
+it. A missing key then takes `default` or `fail`.
 [Configuration](/docs/2.1.0/server/configuration#query-engine) gives the full rule of each
 value.
 

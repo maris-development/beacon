@@ -10,6 +10,19 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ## [Unreleased]
 
+### Fixed
+
+- **External tables follow the server type widening again.** An external table without the
+  `type_widening` and `type_widening_on_conflict` keys uses `BEACON_TYPE_WIDENING_STRATEGY` and
+  `BEACON_TYPE_WIDENING_ON_CONFLICT`, as in 2.0. In 2.1.0 such a table used `default` and `fail`, so
+  a 2.0 table on a server with `numpy` or `keep_first` failed after the upgrade. A table with one of
+  the keys keeps its own rule. See
+  [Schema inference](docs/docs/2.1.0/sql/create-external-table.md#schema-inference).
+- **A CSV table reads with its own `type_widening_on_conflict`.** In 2.1.0 a CSV table with
+  `'type_widening_on_conflict' 'keep_first'` on a server with the `fail` rule failed each query with
+  a parse error. The scan now reads such a file as text and gives null for a value that the first
+  type cannot hold.
+
 ## [2.1.0] — 2026-12-07
 
 ### Added

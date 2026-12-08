@@ -142,7 +142,7 @@ OPTIONS ('type_widening_on_conflict' 'keep_first')
 
 The key `type_widening` takes `default` or `numpy` in the same way. See
 [Schema inference](/docs/2.1.0/sql/create-external-table#schema-inference). A `read_*()`
-function takes the rule from the server:
+function, and an external table without these keys, take the rule from the server:
 
 ```bash
 BEACON_TYPE_WIDENING_ON_CONFLICT=keep_first
