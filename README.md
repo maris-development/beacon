@@ -26,9 +26,6 @@ No download. No conversion. No ETL.
 <a href="https://github.com/maris-development/beacon/pkgs/container/beacon"><img src="https://img.shields.io/badge/docker-ghcr.io-2496ED?logo=docker&logoColor=white" alt="Docker image"></a>
 <a href="https://github.com/maris-development/beacon/pkgs/container/charts%2Fbeacon"><img src="https://img.shields.io/badge/helm-ghcr.io-0F1689?logo=helm&logoColor=white" alt="Helm chart"></a>
 <a href="https://pypi.org/project/beacondb/"><img src="https://img.shields.io/pypi/v/beacondb?label=beacondb&logo=pypi&logoColor=white&color=3775A9" alt="BeaconDB on PyPI"></a>
-<a href="https://pypi.org/project/beacon-api/"><img src="https://img.shields.io/pypi/v/beacon-api?label=beacon-api&logo=pypi&logoColor=white&color=3775A9" alt="Python client on PyPI"></a>
-<a href="https://www.npmjs.com/package/@maris-development/beacon-client"><img src="https://img.shields.io/npm/v/@maris-development/beacon-client?label=beacon-client&logo=npm&color=CB3837" alt="TypeScript client on npm"></a>
-<a href="https://pypi.org/project/beacon-datalake-cli/"><img src="https://img.shields.io/pypi/v/beacon-datalake-cli?label=beacon-datalake-cli&logo=pypi&logoColor=white&color=3775A9" alt="Terminal client on PyPI"></a>
 </p>
 
 <p>
