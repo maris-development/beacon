@@ -163,6 +163,30 @@ impl ListingFactory {
         }
     }
 
+    /// The URL that a `COPY TO` target writes to.
+    ///
+    /// Next to a datasets store, a target with no scheme is a path in the local
+    /// datasets directory, which `file://` reaches. The path follows the `LOCATION`
+    /// rule of [`beacon_object_store::resolve_location`]: a relative path, `/x` and
+    /// `C:\x` all resolve below the root. The working directory is never used.
+    /// Other targets, and every target in dynamic mode, stay unchanged.
+    pub fn copy_target(&self, target: &str) -> datafusion::error::Result<String> {
+        let Some(default) = &self.default_store else {
+            return Ok(target.to_string());
+        };
+        if scheme_of(target).is_some() {
+            return Ok(target.to_string());
+        }
+        let location = beacon_object_store::resolve_location(Some(&default.url), target)?;
+        // The URL parser reads `%`, `#` and `?` as syntax; keep them as file name characters.
+        let path = location
+            .path
+            .replace('%', "%25")
+            .replace('#', "%23")
+            .replace('?', "%3F");
+        Ok(format!("file:///{path}"))
+    }
+
     pub fn rewrite_path(&self, path: &str) -> String {
         match self.default_store.as_ref().map(|d| &d.root) {
             Some(RootStore::FileSystem(root_path)) => {
@@ -468,5 +492,48 @@ mod tests {
         );
         // Dynamic: the path passes through untouched.
         assert_eq!(ListingFactory::dynamic().rewrite_path("a/b.nc"), "a/b.nc");
+    }
+
+    // ---- copy_target -----------------------------------------------------
+
+    #[test]
+    fn copy_target_without_a_scheme_resolves_below_the_datasets_root() {
+        let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
+        for (target, expected) in [
+            ("ctd/x.nc", "file:///ctd/x.nc"),
+            ("/ctd/x.nc", "file:///ctd/x.nc"),
+            (r"\ctd\x.nc", "file:///ctd/x.nc"),
+            ("C:/ctd/x.nc", "file:///ctd/x.nc"),
+            (r"C:\ctd\x.nc", "file:///ctd/x.nc"),
+            ("out/", "file:///out/"),
+            ("a b#1?%.nc", "file:///a b%231%3F%25.nc"),
+        ] {
+            assert_eq!(factory.copy_target(target).unwrap(), expected, "{target}");
+        }
+    }
+
+    #[test]
+    fn copy_target_keeps_a_scheme_and_the_dynamic_mode() {
+        let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
+        for target in [
+            "tmp:///x.nc",
+            "s3://bucket/x.nc",
+            "file:///x.nc",
+            "datasets://x.nc",
+        ] {
+            assert_eq!(factory.copy_target(target).unwrap(), target);
+        }
+        let dynamic = ListingFactory::dynamic();
+        for target in ["ctd/x.nc", "/ctd/x.nc", r"C:\ctd\x.nc"] {
+            assert_eq!(dynamic.copy_target(target).unwrap(), target);
+        }
+    }
+
+    /// The URL keeps each special character as part of the object path.
+    #[test]
+    fn copy_target_url_decodes_to_the_same_object_path() {
+        let factory = configured(RootStore::FileSystem(PathBuf::from("/data/root")));
+        let url = ListingTableUrl::parse(factory.copy_target("odd name#1?%.nc").unwrap()).unwrap();
+        assert_eq!(url.prefix().as_ref(), "odd name#1?%.nc");
     }
 }
