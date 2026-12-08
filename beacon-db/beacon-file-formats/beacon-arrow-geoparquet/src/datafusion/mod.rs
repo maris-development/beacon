@@ -1,8 +1,9 @@
-use std::{fmt::Debug, sync::Arc};
+use std::{collections::HashMap, fmt::Debug, sync::Arc};
 
 use arrow::datatypes::SchemaRef;
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{DatasetMetadata, FileFormatFactoryExt, SchemaOptions};
+use beacon_datafusion_ext::format_options::format_option;
 use beacon_type_widening::{label_by_object, session_widening};
 use datafusion::{
     catalog::{Session, memory::DataSourceExec},
@@ -23,7 +24,10 @@ use object_store::{ObjectMeta, ObjectStore};
 
 use crate::datafusion::source::GeoParquetSource;
 
+pub use geometry::WriteGeometry;
+
 mod bbox;
+mod geometry;
 pub mod opener;
 mod reader;
 pub mod sink;
@@ -31,10 +35,53 @@ pub mod source;
 
 pub const GEOPARQUET_EXTENSION: &str = "geoparquet";
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// The write options of GeoParquet. The read uses none of them.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GeoParquetOptions {
+    /// The column with the longitude of the point column.
     pub longitude_column: Option<String>,
+    /// The column with the latitude of the point column.
     pub latitude_column: Option<String>,
+    /// The name of the primary geometry column.
+    #[serde(default)]
+    pub geometry_column: Option<String>,
+}
+
+impl GeoParquetOptions {
+    /// The option keys, without the `format.` prefix.
+    pub const KEYS: [&str; 3] = ["longitude_column", "latitude_column", "geometry_column"];
+
+    /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
+    /// wins over the value in `self`.
+    pub fn apply_format_options(
+        &mut self,
+        format_options: &HashMap<String, String>,
+    ) -> datafusion::error::Result<()> {
+        for key in format_options.keys() {
+            // DataFusion gives the `COPY` sink keys to the format too.
+            if key.starts_with("execution.") {
+                continue;
+            }
+            let bare = key.strip_prefix("format.").unwrap_or(key);
+            if !Self::KEYS.contains(&bare) {
+                return Err(exec_datafusion_err!(
+                    "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
+                     'latitude_column' and 'geometry_column'."
+                ));
+            }
+        }
+        let value = |key| format_option(format_options, key).cloned();
+        if let Some(column) = value("longitude_column") {
+            self.longitude_column = Some(column);
+        }
+        if let Some(column) = value("latitude_column") {
+            self.latitude_column = Some(column);
+        }
+        if let Some(column) = value("geometry_column") {
+            self.geometry_column = Some(column);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,10 +98,7 @@ impl GeoParquetFormatFactory {
 impl Default for GeoParquetFormatFactory {
     fn default() -> Self {
         Self {
-            options: GeoParquetOptions {
-                longitude_column: None,
-                latitude_column: None,
-            },
+            options: GeoParquetOptions::default(),
         }
     }
 }
@@ -63,9 +107,11 @@ impl FileFormatFactory for GeoParquetFormatFactory {
     fn create(
         &self,
         _state: &dyn Session,
-        _format_options: &std::collections::HashMap<String, String>,
+        format_options: &HashMap<String, String>,
     ) -> datafusion::error::Result<Arc<dyn FileFormat>> {
-        Ok(Arc::new(GeoParquetFormat::new(self.options.clone())))
+        let mut options = self.options.clone();
+        options.apply_format_options(format_options)?;
+        Ok(Arc::new(GeoParquetFormat::new(options)))
     }
 
     fn default(&self) -> Arc<dyn FileFormat> {
@@ -81,15 +127,14 @@ impl GetExt for GeoParquetFormatFactory {
 }
 
 impl FileFormatFactoryExt for GeoParquetFormatFactory {
-    /// GeoParquet opts into the schema cache on the two column names it may
-    /// build a geometry from. Naming a longitude and a latitude column replaces
-    /// them with one geometry column, so it changes the schema.
+    /// GeoParquet opts into the schema cache on its options.
     fn schema_options_fingerprint(&self, format: &dyn FileFormat) -> Option<u64> {
         let format = format.downcast_ref::<GeoParquetFormat>()?;
         Some(
             SchemaOptions::new("geoparquet")
                 .opt_str(format.options.longitude_column.as_deref())
                 .opt_str(format.options.latitude_column.as_deref())
+                .opt_str(format.options.geometry_column.as_deref())
                 .finish(),
         )
     }
@@ -231,60 +276,12 @@ impl FileFormat for GeoParquetFormat {
         order_requirements: Option<LexRequirement>,
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
         let object_store = state.runtime_env().object_store(&conf.object_store_url)?;
-
-        let schema = input.schema();
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|f| f.name().to_string())
-            .collect::<Vec<_>>();
-        // Find longitude column
-        let longitude = if let Some(lon_col) = &self.options.longitude_column {
-            if columns.iter().any(|c| c == lon_col) {
-                lon_col.clone()
-            } else {
-                return Err(datafusion::error::DataFusionError::Execution(format!(
-                    "Specified longitude column '{}' not found in input schema",
-                    lon_col
-                )));
-            }
-        } else {
-            match columns.iter().find(|c| is_lon_column(c)) {
-                Some(col) => col.clone(),
-                None => {
-                    return Err(datafusion::error::DataFusionError::Execution(
-                        "Could not automatically find longitude column. Please specify it in the options.".to_string(),
-                    ));
-                }
-            }
-        };
-        // Find latitude column
-        let latitude = if let Some(lat_col) = &self.options.latitude_column {
-            if columns.iter().any(|c| c == lat_col) {
-                lat_col.clone()
-            } else {
-                return Err(datafusion::error::DataFusionError::Execution(format!(
-                    "Specified latitude column '{}' not found in input schema",
-                    lat_col
-                )));
-            }
-        } else {
-            match columns.iter().find(|c| is_lat_column(c)) {
-                Some(col) => col.clone(),
-                None => {
-                    return Err(datafusion::error::DataFusionError::Execution(
-                        "Could not automatically find latitude column. Please specify it in the options.".to_string(),
-                    ));
-                }
-            }
-        };
-
+        let geometry = WriteGeometry::plan(&input.schema(), &self.options)?;
         let sink = Arc::new(sink::GeoParquetSink::new(
             input.clone(),
             conf,
             object_store,
-            &longitude,
-            &latitude,
+            geometry,
         )?) as Arc<dyn DataSink>;
 
         Ok(Arc::new(DataSinkExec::new(input, sink, order_requirements)))
@@ -351,20 +348,6 @@ fn reconcile_field_metadata(
         .collect::<Vec<_>>();
 
     arrow::datatypes::Schema::new_with_metadata(fields, merged.metadata().clone())
-}
-
-fn is_lat_column(name: &str) -> bool {
-    const LAT_VARIANTS: [&str; 4] = ["lat", "latitude", "y", "northing"];
-    let lower = name.to_lowercase();
-    LAT_VARIANTS.iter().any(|&pat| lower.contains(pat))
-}
-
-fn is_lon_column(name: &str) -> bool {
-    const LON_VARIANTS: [&str; 5] = ["lon", "long", "lng", "longitude", "easting"];
-    let lower = name.to_lowercase();
-    LON_VARIANTS
-        .iter()
-        .any(|&pat| lower.contains(pat) || lower == "x")
 }
 
 #[cfg(test)]
@@ -453,10 +436,7 @@ mod tests {
         let path = Path::from("test.geoparquet");
         let object = put_fixture(&store, &path).await;
 
-        let format = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        });
+        let format = GeoParquetFormat::new(GeoParquetOptions::default());
         let ctx = datafusion::prelude::SessionContext::new();
 
         let schema = format
@@ -611,13 +591,10 @@ mod tests {
         let second = put_fixture(&store, &Path::from("b.geoparquet")).await;
 
         let ctx = datafusion::prelude::SessionContext::new();
-        let schema = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        })
-        .infer_schema(&ctx.state(), &object_store, &[first, second])
-        .await
-        .expect("two equal geometry columns merge");
+        let schema = GeoParquetFormat::new(GeoParquetOptions::default())
+            .infer_schema(&ctx.state(), &object_store, &[first, second])
+            .await
+            .expect("two equal geometry columns merge");
 
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(
@@ -667,13 +644,10 @@ mod tests {
         .await;
 
         let ctx = datafusion::prelude::SessionContext::new();
-        let schema = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        })
-        .infer_schema(&ctx.state(), &object_store, &[first, second])
-        .await
-        .expect("the two fields are equal, so the merge succeeds");
+        let schema = GeoParquetFormat::new(GeoParquetOptions::default())
+            .infer_schema(&ctx.state(), &object_store, &[first, second])
+            .await
+            .expect("the two fields are equal, so the merge succeeds");
 
         let geometry = schema.field_with_name("geometry").expect("geometry field");
         assert!(matches!(geometry.data_type(), DataType::Struct(_)));
@@ -720,10 +694,7 @@ mod tests {
         let plain = put_bytes(&store, &Path::from("plain.parquet"), buf).await;
 
         let ctx = datafusion::prelude::SessionContext::new();
-        let format = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        });
+        let format = GeoParquetFormat::new(GeoParquetOptions::default());
         for pair in [[geometry.clone(), plain.clone()], [plain, geometry]] {
             assert!(
                 format
@@ -867,29 +838,139 @@ mod tests {
 
     // ── lon/lat column auto-detection ──────────────────────────────────
 
-    #[test]
-    fn coordinate_heuristics_recognise_common_names() {
-        for name in ["lat", "Latitude", "LAT_DEG", "northing", "y"] {
-            assert!(is_lat_column(name), "{name} should be detected as latitude");
-        }
-        for name in ["lon", "Longitude", "lng", "LONG", "easting", "x"] {
-            assert!(
-                is_lon_column(name),
-                "{name} should be detected as longitude"
-            );
+    fn float_schema(names: &[&str]) -> Schema {
+        Schema::new(
+            names
+                .iter()
+                .map(|name| Field::new(*name, DataType::Float64, true))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn point_plan(longitude: &str, latitude: &str) -> WriteGeometry {
+        WriteGeometry::Point {
+            longitude: longitude.to_string(),
+            latitude: latitude.to_string(),
+            name: "geometry".to_string(),
         }
     }
 
     #[test]
-    fn coordinate_heuristics_reject_unrelated_names() {
-        for name in ["id", "temperature", "pressure"] {
-            assert!(!is_lat_column(name), "{name} matched latitude");
-            assert!(!is_lon_column(name), "{name} matched longitude");
+    fn detection_knows_each_coordinate_name_in_any_case() {
+        for longitude in ["lon", "Long", "LNG", "longitude", "X"] {
+            for latitude in ["LAT", "Latitude", "y"] {
+                let schema = float_schema(&["id", longitude, latitude]);
+                assert_eq!(
+                    WriteGeometry::plan(&schema, &GeoParquetOptions::default()).unwrap(),
+                    point_plan(longitude, latitude)
+                );
+            }
         }
-        // A bare "x"/"y" is only longitude/latitude respectively — the longitude
-        // rule matches "x" by full equality, not as a substring.
-        assert!(!is_lon_column("max_depth"));
-        assert!(is_lon_column("x"));
+    }
+
+    #[test]
+    fn detection_skips_a_name_that_only_contains_a_coordinate_name() {
+        let schema = float_schema(&[
+            "salinity",
+            "platform",
+            "max_depth",
+            "easting",
+            "northing",
+            "lat_deg",
+            "lon",
+            "lat",
+        ]);
+        assert_eq!(
+            WriteGeometry::plan(&schema, &GeoParquetOptions::default()).unwrap(),
+            point_plan("lon", "lat")
+        );
+    }
+
+    #[test]
+    fn one_named_column_detects_the_other() {
+        let schema = float_schema(&["east", "lat"]);
+        let options = GeoParquetOptions {
+            longitude_column: Some("east".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            WriteGeometry::plan(&schema, &options).unwrap(),
+            point_plan("east", "lat")
+        );
+    }
+
+    #[test]
+    fn the_coordinate_options_win_over_a_geometry_column() {
+        let point = PointType::new(Dimension::XY, Arc::new(Metadata::default()));
+        let schema = Schema::new(vec![
+            Field::new("east", DataType::Float64, true),
+            Field::new("north", DataType::Float64, true),
+            point.to_field("shape", true),
+        ]);
+        let options = GeoParquetOptions {
+            longitude_column: Some("east".to_string()),
+            latitude_column: Some("north".to_string()),
+            geometry_column: None,
+        };
+        assert_eq!(
+            WriteGeometry::plan(&schema, &options).unwrap(),
+            point_plan("east", "north")
+        );
+    }
+
+    #[test]
+    fn a_geometry_column_option_that_names_no_geometry_column_is_an_error() {
+        let point = PointType::new(Dimension::XY, Arc::new(Metadata::default()));
+        let schema = Schema::new(vec![
+            Field::new("id", DataType::Int32, true),
+            point.to_field("shape", true),
+        ]);
+        let options = GeoParquetOptions {
+            geometry_column: Some("id".to_string()),
+            ..Default::default()
+        };
+        let error = WriteGeometry::plan(&schema, &options)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'id'") && error.contains("shape"), "{error}");
+    }
+
+    #[test]
+    fn options_read_the_bare_and_the_prefixed_keys() {
+        let mut options = GeoParquetOptions::default();
+        options
+            .apply_format_options(&HashMap::from([
+                ("format.longitude_column".to_string(), "East".to_string()),
+                ("latitude_column".to_string(), "North".to_string()),
+                ("format.geometry_column".to_string(), "Geom".to_string()),
+                (
+                    "execution.keep_partition_by_columns".to_string(),
+                    "true".to_string(),
+                ),
+            ]))
+            .unwrap();
+        assert_eq!(options.longitude_column.as_deref(), Some("East"));
+        assert_eq!(options.latitude_column.as_deref(), Some("North"));
+        assert_eq!(options.geometry_column.as_deref(), Some("Geom"));
+    }
+
+    #[test]
+    fn a_copy_option_wins_over_the_factory_option() {
+        let factory = GeoParquetFormatFactory::new(GeoParquetOptions {
+            longitude_column: Some("a".to_string()),
+            latitude_column: Some("b".to_string()),
+            geometry_column: None,
+        });
+        let ctx = datafusion::prelude::SessionContext::new();
+        let format = factory
+            .create(
+                &ctx.state(),
+                &HashMap::from([("format.latitude_column".to_string(), "c".to_string())]),
+            )
+            .unwrap();
+        let format = format.downcast_ref::<GeoParquetFormat>().unwrap();
+        assert_eq!(format.options.longitude_column.as_deref(), Some("a"));
+        assert_eq!(format.options.latitude_column.as_deref(), Some("c"));
     }
 
     #[tokio::test]
@@ -903,18 +984,14 @@ mod tests {
         ]));
         let input = Arc::new(EmptyExec::new(schema.clone()));
 
-        let format = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        });
+        let format = GeoParquetFormat::new(GeoParquetOptions::default());
         let conf = writer_sink_config(schema);
         let err = format
             .create_writer_physical_plan(input, &ctx.state(), conf, None)
             .await
             .expect_err("a schema without coordinates cannot be written as GeoParquet");
         assert!(
-            err.to_string()
-                .contains("Could not automatically find longitude column"),
+            err.to_string().contains("no longitude column"),
             "unexpected error: {err}"
         );
     }
@@ -934,7 +1011,7 @@ mod tests {
         // rather than silently falling back to the name heuristics.
         let format = GeoParquetFormat::new(GeoParquetOptions {
             longitude_column: Some("does_not_exist".to_string()),
-            latitude_column: None,
+            ..Default::default()
         });
         let conf = writer_sink_config(schema);
         let err = format
@@ -943,7 +1020,7 @@ mod tests {
             .expect_err("unknown explicit longitude column should error");
         assert!(
             err.to_string()
-                .contains("Specified longitude column 'does_not_exist' not found"),
+                .contains("'longitude_column' names 'does_not_exist'"),
             "unexpected error: {err}"
         );
     }

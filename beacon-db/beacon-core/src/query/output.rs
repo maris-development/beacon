@@ -104,12 +104,16 @@ pub enum OutputFormat {
         /// Columns to use as dimensions for the ND NetCDF output.
         dimension_columns: Vec<String>, // Cannot be empty
     },
-    /// GeoParquet format with optional longitude/latitude columns.
+    /// GeoParquet format. It writes the geometry columns of the result, or a point column from
+    /// a longitude and a latitude column.
     GeoParquet {
         /// Name of the longitude column, if any.
         longitude_column: Option<String>,
         /// Name of the latitude column, if any.
         latitude_column: Option<String>,
+        /// Name of the primary geometry column, if any.
+        #[serde(default)]
+        geometry_column: Option<String>,
     },
     /// Ocean Data View (ODV) archive, configured by [`OdvOptions`].
     Odv(OdvOptions),
@@ -278,10 +282,12 @@ impl OutputFormat {
             OutputFormat::GeoParquet {
                 longitude_column,
                 latitude_column,
+                geometry_column,
             } => Ok(format_as_file_type(Arc::new(GeoParquetFormatFactory::new(
                 GeoParquetOptions {
                     longitude_column: longitude_column.clone(),
                     latitude_column: latitude_column.clone(),
+                    geometry_column: geometry_column.clone(),
                 },
             )))),
             OutputFormat::NetCDF(options) => {

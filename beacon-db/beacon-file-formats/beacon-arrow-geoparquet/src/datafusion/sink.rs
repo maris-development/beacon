@@ -3,7 +3,7 @@ use std::{fmt::Formatter, sync::Arc};
 use arrow::{
     array::{ArrayRef, AsArray},
     compute::{CastOptions, cast_with_options},
-    datatypes::{DataType, Float64Type, Schema, SchemaRef},
+    datatypes::{DataType, Field, Float64Type, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
 use datafusion::{
@@ -17,9 +17,17 @@ use geoarrow::{
     datatypes::{Dimension, Metadata, PointType},
 };
 use geoarrow_array::GeoArrowArray;
-use geoparquet::writer::{GeoParquetRecordBatchEncoder, GeoParquetWriterOptionsBuilder};
+use geoarrow_schema::{Crs, GeoArrowType, crs::CrsTransform, error::GeoArrowResult};
+use geoparquet::writer::{
+    GeoParquetRecordBatchEncoder, GeoParquetWriterEncoding, GeoParquetWriterOptions,
+    GeoParquetWriterOptionsBuilder,
+};
 use object_store::ObjectStore;
 use parquet::arrow::{AsyncArrowWriter, async_writer::ParquetObjectWriter};
+use parquet::file::metadata::KeyValue;
+use serde_json::Value;
+
+use super::geometry::{WriteGeometry, is_geoarrow_field};
 
 /// Maps longitude and latitude columns in an Arrow RecordBatch to a geometry column of Point type.
 ///
@@ -37,11 +45,12 @@ pub struct GeoMapper {
 impl GeoMapper {
     /// Creates a new `GeoMapper` given an input schema and the names of longitude and latitude columns.
     ///
-    /// Adds a new geometry field to the output schema.
+    /// Adds a new point field with the name `geometry_column` to the output schema.
     pub fn new(
         input_schema: &Schema,
         longitude_column: &str,
         latitude_column: &str,
+        geometry_column: &str,
     ) -> datafusion::error::Result<Self> {
         let longitude_idx = input_schema.index_of(longitude_column).map_err(|_| {
             datafusion::error::DataFusionError::Plan(format!(
@@ -57,7 +66,7 @@ impl GeoMapper {
         // Clone fields and add geometry field
         let mut fields = input_schema.fields().clone().to_vec();
         let point_type = PointType::new(Dimension::XY, Arc::new(Metadata::default()));
-        let point_field = Arc::new(point_type.to_field("geometry", true));
+        let point_field = Arc::new(point_type.to_field(geometry_column, true));
         fields.push(point_field);
 
         let output_schema = Arc::new(Schema::new(fields));
@@ -107,10 +116,94 @@ impl GeoMapper {
         Ok(RecordBatch::try_new(self.output_schema.clone(), columns)?)
     }
 }
+/// The GeoParquet encoding of a GeoArrow column.
+///
+/// GeoParquet has a native encoding only for the six single geometry types. A mixed geometry
+/// column, a collection or a serialized column goes in as WKB.
+fn column_encoding(field: &Field) -> GeoParquetWriterEncoding {
+    match GeoArrowType::try_from(field) {
+        Ok(
+            GeoArrowType::Point(_)
+            | GeoArrowType::LineString(_)
+            | GeoArrowType::Polygon(_)
+            | GeoArrowType::MultiPoint(_)
+            | GeoArrowType::MultiLineString(_)
+            | GeoArrowType::MultiPolygon(_),
+        ) => GeoParquetWriterEncoding::GeoArrow,
+        _ => GeoParquetWriterEncoding::WKB,
+    }
+}
+
+/// The writer options for the GeoArrow columns of `schema`.
+fn writer_options(schema: &Schema, primary_column: &str) -> GeoParquetWriterOptions {
+    schema
+        .fields()
+        .iter()
+        .filter(|field| is_geoarrow_field(field))
+        .fold(
+            GeoParquetWriterOptionsBuilder::default()
+                .set_primary_column(primary_column.to_string())
+                .set_crs_transform(Box::new(GeoParquetCrs)),
+            |builder, field| {
+                builder.set_column_encoding(field.name().clone(), column_encoding(field))
+            },
+        )
+        .build()
+}
+
+/// Writes the CRS of a GeoArrow column as GeoParquet PROJJSON.
+///
+/// The encoder passes a PROJJSON CRS through without this transform. Beacon cannot convert an
+/// SRID or an authority code to PROJJSON, so only the codes of the GeoParquet default become no
+/// CRS. Any other CRS becomes `null`, which GeoParquet reads as an unknown CRS.
+#[derive(Debug)]
+struct GeoParquetCrs;
+
+impl CrsTransform for GeoParquetCrs {
+    fn _convert_to_projjson(&self, crs: &Crs) -> GeoArrowResult<Option<Value>> {
+        let code = match crs.crs_value() {
+            None => return Ok(None),
+            // A JSON object without a CRS type is PROJJSON.
+            Some(value @ Value::Object(_)) => return Ok(Some(value.clone())),
+            Some(Value::String(code)) => code.trim().to_ascii_uppercase(),
+            Some(Value::Number(code)) => code.to_string(),
+            Some(_) => return Ok(Some(Value::Null)),
+        };
+        match code.as_str() {
+            "4326" | "EPSG:4326" | "OGC:CRS84" | "CRS84" => Ok(None),
+            _ => Ok(Some(Value::Null)),
+        }
+    }
+
+    fn _convert_to_wkt(&self, _crs: &Crs) -> GeoArrowResult<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// The `geo` key of the file, without a bounding box that holds no point.
+///
+/// The encoder gives a column with no non-null geometry an infinite box. JSON writes each
+/// infinite value as `null`, and a reader then refuses the file.
+fn geo_key_value(encoder: GeoParquetRecordBatchEncoder) -> datafusion::error::Result<KeyValue> {
+    let mut metadata = encoder.into_geoparquet_metadata();
+    for column in metadata.columns.values_mut() {
+        if column
+            .bbox
+            .as_ref()
+            .is_some_and(|bbox| bbox.iter().any(|value| !value.is_finite()))
+        {
+            column.bbox = None;
+        }
+    }
+    let json = serde_json::to_string(&metadata)
+        .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?;
+    Ok(KeyValue::new("geo".to_string(), Some(json)))
+}
+
 /// A DataFusion sink for writing RecordBatches to GeoParquet format.
 ///
-/// This sink takes input batches, maps longitude and latitude columns to a geometry column,
-/// encodes them as GeoParquet, and writes to an object store.
+/// This sink writes the GeoArrow columns of its input, or adds a point column from a longitude
+/// and a latitude column. See [`WriteGeometry`].
 pub struct GeoParquetSink {
     /// The input execution plan.
     input: Arc<dyn ExecutionPlan>,
@@ -124,8 +217,12 @@ pub struct GeoParquetSink {
     file_sink_config: FileSinkConfig,
     /// The object store to write to.
     object_store: Arc<dyn ObjectStore>,
-    /// Mapper for converting lon/lat columns to geometry.
-    mapper: GeoMapper,
+    /// Mapper for converting lon/lat columns to geometry, for [`WriteGeometry::Point`].
+    mapper: Option<GeoMapper>,
+    /// The schema of the batches that go to the encoder.
+    output_schema: SchemaRef,
+    /// The primary geometry column of the file.
+    primary_column: String,
 }
 
 impl GeoParquetSink {
@@ -135,17 +232,32 @@ impl GeoParquetSink {
     /// * `input` - The input execution plan.
     /// * `file_sink_config` - Configuration for the file sink.
     /// * `object_store` - The object store to write to.
-    /// * `longitude_column` - Name of the longitude column.
-    /// * `latitude_column` - Name of the latitude column.
+    /// * `geometry` - The source of the geometry of the file.
     pub fn new(
         input: Arc<dyn ExecutionPlan>,
         file_sink_config: FileSinkConfig,
         object_store: Arc<dyn ObjectStore>,
-        longitude_column: &str,
-        latitude_column: &str,
+        geometry: WriteGeometry,
     ) -> datafusion::error::Result<Self> {
         let input_schema = input.schema();
-        let mapper = GeoMapper::new(input_schema.as_ref(), longitude_column, latitude_column)?;
+        let primary_column = geometry.primary_column().to_string();
+        let mapper = match &geometry {
+            WriteGeometry::Columns { .. } => None,
+            WriteGeometry::Point {
+                longitude,
+                latitude,
+                name,
+            } => Some(GeoMapper::new(
+                input_schema.as_ref(),
+                longitude,
+                latitude,
+                name,
+            )?),
+        };
+        let output_schema = mapper.as_ref().map_or_else(
+            || Arc::clone(&input_schema),
+            |m| Arc::clone(&m.output_schema),
+        );
 
         Ok(Self {
             input,
@@ -153,6 +265,8 @@ impl GeoParquetSink {
             file_sink_config,
             object_store,
             mapper,
+            output_schema,
+            primary_column,
         })
     }
 }
@@ -202,15 +316,12 @@ impl DataSink for GeoParquetSink {
         mut data: SendableRecordBatchStream,
         _context: &Arc<TaskContext>,
     ) -> datafusion::error::Result<u64> {
-        // Build GeoParquet encoder with GeoArrow encoding
-        let mut encoder = {
-            let options = GeoParquetWriterOptionsBuilder::default()
-                .set_encoding(geoparquet::writer::GeoParquetWriterEncoding::GeoArrow)
-                .build();
-
-            GeoParquetRecordBatchEncoder::try_new(&self.mapper.output_schema, &options)
-                .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?
-        };
+        // The options are not `Send`, so they must not live across an `await`.
+        let mut encoder = GeoParquetRecordBatchEncoder::try_new(
+            &self.output_schema,
+            &writer_options(&self.output_schema, &self.primary_column),
+        )
+        .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?;
 
         // Prepare output writer
         let output_path = self.file_sink_config.table_paths[0].prefix();
@@ -225,7 +336,10 @@ impl DataSink for GeoParquetSink {
 
         while let Some(batch) = data.next().await {
             let batch = batch?;
-            let mapped_batch = self.mapper.map(&batch)?;
+            let mapped_batch = match &self.mapper {
+                Some(mapper) => mapper.map(&batch)?,
+                None => batch,
+            };
             let encoded_batch = encoder
                 .encode_record_batch(&mapped_batch)
                 .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?;
@@ -237,10 +351,7 @@ impl DataSink for GeoParquetSink {
         }
 
         // The `geo` key makes the file GeoParquet; it holds the bbox of every batch written.
-        let geo_metadata = encoder
-            .into_keyvalue()
-            .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?;
-        arrow_writer.append_key_value_metadata(geo_metadata);
+        arrow_writer.append_key_value_metadata(geo_key_value(encoder)?);
 
         arrow_writer
             .finish()
@@ -287,6 +398,15 @@ mod tests {
         .unwrap()
     }
 
+    /// A point column `geometry` from `longitude` and `lat`.
+    fn lonlat_point(longitude: &str) -> WriteGeometry {
+        WriteGeometry::Point {
+            longitude: longitude.to_string(),
+            latitude: "lat".to_string(),
+            name: "geometry".to_string(),
+        }
+    }
+
     fn test_sink_config(schema: SchemaRef, path: &str) -> FileSinkConfig {
         FileSinkConfig {
             original_url: String::new(),
@@ -307,7 +427,7 @@ mod tests {
     #[test]
     fn geo_mapper_appends_geometry_field_to_schema() {
         let schema = lonlat_schema();
-        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat").unwrap();
+        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat", "geometry").unwrap();
         let out = &mapper.output_schema;
 
         // The input fields are preserved in order and `geometry` is appended.
@@ -338,11 +458,11 @@ mod tests {
     #[test]
     fn geo_mapper_errors_on_missing_columns() {
         let schema = lonlat_schema();
-        let Err(err) = GeoMapper::new(schema.as_ref(), "nope", "lat") else {
+        let Err(err) = GeoMapper::new(schema.as_ref(), "nope", "lat", "geometry") else {
             panic!("a missing longitude column must be rejected");
         };
         assert!(err.to_string().contains("Longitude column 'nope'"));
-        let Err(err) = GeoMapper::new(schema.as_ref(), "lon", "nope") else {
+        let Err(err) = GeoMapper::new(schema.as_ref(), "lon", "nope", "geometry") else {
             panic!("a missing latitude column must be rejected");
         };
         assert!(err.to_string().contains("Latitude column 'nope'"));
@@ -351,7 +471,7 @@ mod tests {
     #[test]
     fn geo_mapper_builds_points_and_nulls_incomplete_coordinates() {
         let schema = lonlat_schema();
-        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat").unwrap();
+        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat", "geometry").unwrap();
         let mapped = mapper.map(&lonlat_batch(&schema)).unwrap();
 
         assert_eq!(mapped.num_rows(), 3);
@@ -395,7 +515,7 @@ mod tests {
         )
         .unwrap();
 
-        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat").unwrap();
+        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat", "geometry").unwrap();
         let mapped = mapper.map(&batch).unwrap();
         let geom = mapped
             .column(mapped.schema().index_of("geometry").unwrap())
@@ -429,7 +549,7 @@ mod tests {
         )
         .unwrap();
 
-        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat").unwrap();
+        let mapper = GeoMapper::new(schema.as_ref(), "lon", "lat", "geometry").unwrap();
         let mapped = mapper.map(&batch).unwrap();
         // `safe: true` casting turns unparseable strings into nulls, which in
         // turn null out the geometry — this documents the lenient behaviour.
@@ -451,7 +571,7 @@ mod tests {
         let input = Arc::new(EmptyExec::new(schema.clone())) as Arc<dyn ExecutionPlan>;
         let conf = test_sink_config(schema.clone(), "memory:///out.geoparquet");
         let sink =
-            GeoParquetSink::new(input, conf, object_store.clone(), "lon", "lat").unwrap();
+            GeoParquetSink::new(input, conf, object_store.clone(), lonlat_point("lon")).unwrap();
 
         // The sink advertises its *input* schema (no geometry): DataFusion requires
         // `DataSink::schema()` to match the input plan's schema, and the geometry column is
@@ -503,7 +623,8 @@ mod tests {
         let schema = lonlat_schema();
         let input = Arc::new(EmptyExec::new(schema.clone())) as Arc<dyn ExecutionPlan>;
         let conf = test_sink_config(schema.clone(), "memory:///geo.geoparquet");
-        let sink = GeoParquetSink::new(input, conf, object_store.clone(), "lon", "lat").unwrap();
+        let sink =
+            GeoParquetSink::new(input, conf, object_store.clone(), lonlat_point("lon")).unwrap();
         let stream = Box::pin(RecordBatchStreamAdapter::new(
             schema.clone(),
             futures::stream::iter(vec![Ok(lonlat_batch(&schema))]),
@@ -536,7 +657,7 @@ mod tests {
         let schema = lonlat_schema();
         let input = Arc::new(EmptyExec::new(schema.clone())) as Arc<dyn ExecutionPlan>;
         let conf = test_sink_config(schema.clone(), "memory:///out.geoparquet");
-        let Err(err) = GeoParquetSink::new(input, conf, store, "missing_lon", "lat") else {
+        let Err(err) = GeoParquetSink::new(input, conf, store, lonlat_point("missing_lon")) else {
             panic!("a missing longitude column must be rejected");
         };
         assert!(err.to_string().contains("Longitude column 'missing_lon'"));

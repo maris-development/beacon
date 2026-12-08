@@ -78,7 +78,11 @@ class Relation:
     def to_hdf5(self, path: str) -> None: ...
     def to_nd_netcdf(self, path: str, dimensions: list[str]) -> None: ...
     def to_geoparquet(
-        self, path: str, longitude: str | None = None, latitude: str | None = None
+        self,
+        path: str,
+        longitude: str | None = None,
+        latitude: str | None = None,
+        geometry: str | None = None,
     ) -> None: ...
     def to_odv(
         self,

@@ -358,21 +358,25 @@ impl Relation {
         )
     }
 
-    /// Writes the relation to a GeoParquet file, encoding a geometry column from the named
-    /// longitude/latitude columns. With neither named, beacon auto-detects lon/lat columns.
-    #[pyo3(signature = (path, longitude=None, latitude=None))]
+    /// Writes the relation to a GeoParquet file. The geometry columns of the relation are
+    /// written as they are. Without a geometry column, Beacon makes a point column from the
+    /// named longitude/latitude columns, or from the columns with a known coordinate name.
+    /// `geometry` sets the name of the primary geometry column.
+    #[pyo3(signature = (path, longitude=None, latitude=None, geometry=None))]
     fn to_geoparquet(
         &self,
         py: Python<'_>,
         path: &str,
         longitude: Option<String>,
         latitude: Option<String>,
+        geometry: Option<String>,
     ) -> PyResult<()> {
         self.write(
             py,
             OutputFormat::GeoParquet {
                 longitude_column: longitude,
                 latitude_column: latitude,
+                geometry_column: geometry,
             },
             path,
         )

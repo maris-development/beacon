@@ -474,6 +474,65 @@ async fn geoparquet_output_uses_the_named_coordinate_columns() {
     assert!(matches!(result.query_output, QueryOutput::File(_)));
 }
 
+/// Runs `sql` with a GeoParquet output and returns the bytes of the file.
+async fn geoparquet_bytes(tag: &str, sql: &str, format: serde_json::Value) -> Vec<u8> {
+    let rt = runtime(tag).await;
+    rt.sql("CREATE TABLE stations (x_coord DOUBLE, y_coord DOUBLE)")
+        .await;
+    rt.sql("INSERT INTO stations VALUES (4.5, 52.0)").await;
+
+    let mut query = Query::sql(sql.to_string());
+    query.output = Some(
+        serde_json::from_value(json!({ "format": { "geoparquet": format } }))
+            .expect("valid geoparquet output spec"),
+    );
+    let result = rt
+        .runtime
+        .run_query(query, rt.admin())
+        .await
+        .expect("the GeoParquet output should run");
+    match result.query_output {
+        QueryOutput::File(file) => std::fs::read(file.path()).expect("a readable file"),
+        QueryOutput::Stream(_) => panic!("an output format should yield a file, not a stream"),
+    }
+}
+
+/// True when the file footer holds `text`. The `geo` key is plain JSON in the footer.
+fn footer_contains(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
+}
+
+/// The GeoParquet output writes a geometry column of the result and adds no point column.
+#[tokio::test(flavor = "multi_thread")]
+async fn geoparquet_output_writes_a_geometry_column_as_it_is() {
+    let bytes = geoparquet_bytes(
+        "output-geoparquet-column",
+        "SELECT ST_Point(x_coord, y_coord) AS shape FROM stations",
+        json!({}),
+    )
+    .await;
+    assert!(footer_contains(&bytes, "\"primary_column\":\"shape\""));
+    assert!(!footer_contains(&bytes, "\"geometry\""));
+}
+
+/// The `geometry_column` key names the point column of the output.
+#[tokio::test(flavor = "multi_thread")]
+async fn geoparquet_output_reads_the_geometry_column_key() {
+    let bytes = geoparquet_bytes(
+        "output-geoparquet-geometry-key",
+        "SELECT x_coord, y_coord FROM stations",
+        json!({
+            "longitude_column": "x_coord",
+            "latitude_column": "y_coord",
+            "geometry_column": "geom"
+        }),
+    )
+    .await;
+    assert!(footer_contains(&bytes, "\"primary_column\":\"geom\""));
+}
+
 /// Regression guard for the GeoParquet COPY sink.
 ///
 /// The sink appends a `geometry` column, so its output schema is one wider than its input.

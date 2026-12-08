@@ -101,6 +101,8 @@ export type SimpleOutputFormat =
 export interface GeoParquetOptions {
   longitude_column?: string | null;
   latitude_column?: string | null;
+  /** The name of the primary geometry column. The default is `geometry`. */
+  geometry_column?: string | null;
 }
 
 /** How a flat `netcdf` output combines `variable.attribute` columns. */
