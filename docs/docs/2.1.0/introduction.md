@@ -31,84 +31,27 @@ New here? Go to the **[Quick Start](/docs/2.1.0/quickstart)** for the server, or
 **[Getting started with BeaconDB](/docs/2.1.0/beacondb/getting-started)**. Each takes a few
 minutes.
 
-## How it fits together
+## Query files as tables
 
-One engine sits between your data and your tools. It reads files, object storage, SQL databases and
-other Beacon servers in place. You query all of them with the same SQL. The server adds the
-network interfaces, the access control and the admin UI around the engine. BeaconDB is the engine
-alone, in your process.
-
-<EngineDiagram />
-
-The rest of this page describes the server. For the Python package, see
-[BeaconDB](/docs/2.1.0/beacondb/).
-
-:::info Open source
-Beacon uses AGPL-3.0; the clients are Apache-2.0. Find the source here:
-[github.com/maris-development/beacon](https://github.com/maris-development/beacon)
-:::
-
-## Where the data is
-
-A server reads data from two kinds of places.
-
-**The [datasets directory](/docs/2.1.0/server/datasets#the-datasets-directory).** This is the directory that you mount into the server, or the S3 bucket that you connect at startup. **Every path
-in a query is relative to the datasets directory**, so the same SQL runs against a test server and
-against the production one:
+A read function opens files as one table. This query reads three NetCDF files with one glob:
 
 ```sql
-SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
+SELECT time, temperature, salinity
+FROM read_netcdf(['**/float_*.nc'])
+WHERE depth = 5
+ORDER BY time LIMIT 5;
 ```
 
-**S3 buckets.** A super-user registers an external table over the files in a bucket. Clients query
-that table by name. They never name the bucket and never hold its credentials. One server can thus
-serve tables from many buckets:
-
-```sql
-CREATE EXTERNAL TABLE obs STORED AS PARQUET LOCATION 's3://my-bucket/obs/**/*.parquet';
-```
-
-See [Query Data on S3](/docs/2.1.0/guides/query-s3) for the steps. An operator can also put
-the whole datasets directory on one bucket. See
-[Object Storage](/docs/2.1.0/data-sources/object-storage).
-
-## Four ways to name data
-
-Reading files by path suits an ad-hoc query. For anything you run twice, give it a name. Beacon has
-four kinds, and you query all of them the same way:
-
-| Kind | What it is | Beacon stores |
+| time | temperature | salinity |
 |---|---|---|
-| [External table](/docs/2.1.0/data-sources/external-tables) | A name over files in the datasets directory or in another bucket | The definition |
-| [View](/docs/2.1.0/sql/create-view) | A saved query | The definition |
-| [Materialized view](/docs/2.1.0/sql/create-materialized-view) | A saved query, with its result kept and refreshed | The definition and the rows |
-| [Managed table](/docs/2.1.0/sql/managed-tables) | A table Beacon owns and writes | The rows |
+| 2023-11-05 08:00:00 | 16.3 | NULL |
+| 2024-03-02 14:00:00 | 9.1 | 35.1 |
+| 2024-03-14 10:00:00 | 8.4 | 34.6 |
+| 2024-06-11 13:15:00 | 12.8 | 35.0 |
+| 2024-06-20 09:30:00 | 15.2 | 34.5 |
 
-```sql
-CREATE EXTERNAL TABLE obs STORED AS PARQUET LOCATION 'obs/**/*.parquet';
-CREATE VIEW warm AS SELECT * FROM obs WHERE temperature > 20;
-CREATE MATERIALIZED VIEW warm_cached AS SELECT * FROM obs WHERE temperature > 20;
-CREATE TABLE curated AS SELECT * FROM obs WHERE qc_flag = 1;
-```
-
-Only a managed table accepts `INSERT`, `UPDATE` and `DELETE`. The other three read from files that
-stay exactly as they are.
-
-## What Beacon owns
-
-Beacon reads most data in place. It does own some state, and most of that state lives in one
-`beacon.db` file:
-
-- **The catalog.** Every external table, view and materialized view definition above.
-- **Managed table rows.** The only data Beacon holds itself.
-- **Persistent secrets.** Credentials for other buckets and for other Beacon servers, encrypted
-  at rest. See [CREATE SECRET](/docs/2.1.0/sql/secrets).
-
-The server keeps the **users, roles and grants** in a second file, `beacon-auth.json`, next to
-`beacon.db`. See [Access Control](/docs/2.1.0/security/access-control).
-
-Everything else stays where it is. Beacon never copies your source files. See
-[Storage internals](/docs/2.1.0/internals/storage).
+Beacon decodes the CF time. One file has no salinity, so its row shows `NULL`. The files are the
+[sample data](/docs/2.1.0/sql/sample-data).
 
 ## One SQL, every source
 
@@ -122,39 +65,27 @@ JOIN remote_wod.stations AS b ON a.platform = b.platform
 WHERE a.temperature > 20;
 ```
 
-Read the [SQL reference](/docs/2.1.0/sql/) for the full dialect.
-
 <QueryFlow />
+
+For anything you run twice, give the data a name: an external table, a view or a managed table.
+See [Concepts](/docs/2.1.0/concepts#catalogs-schemas-and-tables).
+
+## How it fits together
+
+One engine sits between your data and your tools. It reads files, object storage, SQL databases and
+other Beacon servers in place. The server adds the network interfaces, the access control and the
+admin UI around the engine. BeaconDB is the engine alone, in your process.
+
+<EngineDiagram />
+
+:::info Open source
+Beacon uses AGPL-3.0; the clients are Apache-2.0. Find the source here:
+[github.com/maris-development/beacon](https://github.com/maris-development/beacon)
+:::
 
 ## Where to go next
 
-**Run a server**
-
-| You want to… | Read |
-|---|---|
-| Deploy one with Docker | [Getting Started](/docs/2.1.0/getting-started) |
-| Set ports, storage and limits | [Configuration](/docs/2.1.0/server/configuration) |
-| Register your data as tables | [Server Setup](/docs/2.1.0/server/) |
-| Decide who may read what | [Access Control](/docs/2.1.0/security/access-control) |
-| Make a slow query fast | [Performance Tuning](/docs/2.1.0/server/performance-tuning) |
-
-**Query a server**
-
-| You want to… | Read |
-|---|---|
-| Run your first query against a live server | [Quick Start](/docs/2.1.0/quickstart) |
-| Query from Python | [Python SDK](/docs/2.1.0/connect/python) |
-| Understand how a file becomes rows | [Arrays to tables](/docs/2.1.0/arrays-to-tables) |
-| Replace an xarray loop with SQL | [Coming from xarray](/docs/2.1.0/coming-from-xarray) |
-| See which formats support what | [File formats](/docs/2.1.0/formats/) |
-| Query the server of another institution | [ATTACH](/docs/2.1.0/data-sources/attach) |
-
-**Use BeaconDB**
-
-| You want to… | Read |
-|---|---|
-| Choose between the server and BeaconDB | [Server or BeaconDB?](/docs/2.1.0/server-or-beacondb) |
-| Install the package and run a query | [Getting started with BeaconDB](/docs/2.1.0/beacondb/getting-started) |
-| Read a bucket from Python | [Read from S3](/docs/2.1.0/beacondb/s3) |
-
-See [Concepts](/docs/2.1.0/concepts) for the engine, the `beacon.db` file, catalogs and tables.
+- [Quick Start](/docs/2.1.0/quickstart): deploy a server and run a first query.
+- [Getting started with BeaconDB](/docs/2.1.0/beacondb/getting-started): query from Python with no server.
+- [Server or BeaconDB?](/docs/2.1.0/server-or-beacondb): choose between the two forms.
+- [Concepts](/docs/2.1.0/concepts): the engine, the datasets directory, tables and the `beacon.db` file.
