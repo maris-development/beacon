@@ -36,6 +36,8 @@ pub struct ExternalTableSpec {
     pub constraints: Constraints,
     pub column_defaults: HashMap<String, Expr>,
     pub definition_sql: Option<String>,
+    /// The schema merge rule: the rule of the table, or the rule of the session.
+    pub type_widening: Arc<dyn ArrowTypeWideningStrategy>,
 }
 
 impl ExternalTableSpec {
@@ -64,7 +66,7 @@ impl ExternalTableSpec {
         let file_schema = if infer {
             self.infer_schema(
                 session,
-                &definition.type_widening,
+                &self.type_widening,
                 definition.parallel_schema_inference,
                 definition.skip_invalid_files_on_inference,
             )
@@ -432,6 +434,7 @@ mod tests {
             constraints: Constraints::default(),
             column_defaults: HashMap::new(),
             definition_sql: None,
+            type_widening: Arc::new(beacon_type_widening::DefaultArrowTypeWidening::new()),
         }
     }
 
