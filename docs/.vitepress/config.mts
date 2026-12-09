@@ -4,7 +4,7 @@ import { LATEST_VERSION, LATEST_ENTRY } from './theme/version.js'
 const SITE_URL = 'https://maris-development.github.io/beacon/'
 const OG_IMAGE = SITE_URL + 'og-image.png'
 const DESCRIPTION =
-  'Beacon is an open-source query engine for scientific data — query NetCDF, Zarr, Parquet, GeoTIFF, CSV, ODV and Arrow files in place over SQL and JSON APIs, on local storage or S3, with no download and no conversion.'
+  'Beacon is an open-source query engine for scientific data. Query NetCDF, Zarr, Parquet, GeoTIFF, CSV, ODV and Arrow files in place over SQL and JSON APIs, on local storage or S3, with no download and no conversion.'
 
 // Pages that are written but not released yet. They still build (so the team can
 // review them via their direct URL), but they are kept out of the sidebar, the
@@ -65,7 +65,7 @@ export default defineConfig({
     ['meta', { property: 'og:image', content: OG_IMAGE }],
     ['meta', { property: 'og:image:width', content: '1200' }],
     ['meta', { property: 'og:image:height', content: '630' }],
-    ['meta', { property: 'og:image:alt', content: 'Beacon, a query engine for scientific data' }],
+    ['meta', { property: 'og:image:alt', content: 'Beacon, a SQL query engine for scientific data' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:image', content: OG_IMAGE }],
     ['script', { type: 'application/ld+json' }, JSON.stringify(structuredData[0])],
@@ -107,7 +107,7 @@ export default defineConfig({
       !pageData.title ||
       pageData.title === 'Beacon'
     const title = isHome
-      ? 'Beacon — a query engine for scientific data'
+      ? 'Beacon: a SQL query engine for scientific data'
       : `${pageData.title} | Beacon`
     const description =
       pageData.description || pageData.frontmatter?.description || DESCRIPTION
