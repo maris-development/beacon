@@ -809,3 +809,127 @@ async fn pushdown_rule_splits_mixed_predicate() {
         "expected FilterExec → NdBroadcastExec → NdFilterExec:\n{rendered}"
     );
 }
+
+/// Builds `FilterExec[lat > -1, projection] → NdBroadcastExec`, the node
+/// DataFusion plans when a query reorders columns.
+fn filter_with_projection(
+    extra: Option<Arc<dyn PhysicalExpr>>,
+    projection: Vec<usize>,
+) -> Arc<dyn ExecutionPlan> {
+    use datafusion::physical_plan::filter::FilterExecBuilder;
+
+    let schema = test_source().schema();
+    let mut predicate =
+        binary(col("lat", &schema).unwrap(), Operator::Gt, lit(-1i32), &schema).unwrap();
+    if let Some(extra) = extra {
+        predicate = binary(predicate, Operator::And, extra, &schema).unwrap();
+    }
+    Arc::new(
+        FilterExecBuilder::new(
+            predicate,
+            Arc::new(NdBroadcastExec::try_new(test_source()).unwrap()),
+        )
+        .apply_projection(Some(projection))
+        .unwrap()
+        .build()
+        .unwrap(),
+    )
+}
+
+/// A filter with an embedded projection sinks completely: the predicate goes
+/// into an `NdFilterExec` and the projection into an `NdProjectionExec`.
+#[tokio::test]
+async fn pushdown_rule_sinks_filter_with_projection() {
+    use datafusion::common::config::ConfigOptions;
+    use datafusion::physical_optimizer::PhysicalOptimizerRule;
+    use datafusion::physical_plan::displayable;
+
+    // `SELECT sst, lat, lon ... WHERE lat > -1`: reorder and drop `time`.
+    let original = filter_with_projection(None, vec![3, 1, 2]);
+    let original_schema = original.schema();
+    let expected = run(original.clone()).await.unwrap();
+
+    let optimized = NdFilterPushdown::new()
+        .optimize(original, &ConfigOptions::default())
+        .unwrap();
+    assert_eq!(optimized.schema(), original_schema);
+
+    let rendered = displayable(optimized.as_ref()).indent(true).to_string();
+    let line_of = |needle: &str| {
+        rendered
+            .lines()
+            .position(|l| l.trim_start().starts_with(needle))
+    };
+    assert!(
+        line_of("FilterExec:").is_none() && line_of("ProjectionExec:").is_none(),
+        "no flat FilterExec or ProjectionExec should remain:\n{rendered}"
+    );
+    let broadcast = line_of("NdBroadcastExec");
+    let projection = line_of("NdProjectionExec");
+    let filter = line_of("NdFilterExec");
+    assert!(
+        broadcast.is_some() && broadcast < projection && projection < filter,
+        "expected NdBroadcastExec → NdProjectionExec → NdFilterExec:\n{rendered}"
+    );
+
+    let actual = run(optimized).await.unwrap();
+    assert_eq!(actual, expected);
+}
+
+/// With a residual conjunct, the projection stays a `ProjectionExec` above the
+/// residual `FilterExec`, and the pushable conjunct still sinks.
+#[tokio::test]
+async fn pushdown_rule_keeps_projection_above_residual_filter() {
+    use datafusion::common::config::ConfigOptions;
+    use datafusion::physical_optimizer::PhysicalOptimizerRule;
+    use datafusion::physical_plan::displayable;
+
+    // `sst > random()` is not pushable: `random()` is volatile.
+    let schema = test_source().schema();
+    let random = datafusion::functions::math::random();
+    let random_expr: Arc<dyn PhysicalExpr> = Arc::new(
+        datafusion::physical_expr::ScalarFunctionExpr::try_new(
+            random,
+            vec![],
+            &schema,
+            Arc::new(ConfigOptions::default()),
+        )
+        .unwrap(),
+    );
+    let residual = binary(
+        col("sst", &schema).unwrap(),
+        Operator::GtEq,
+        binary(random_expr, Operator::Multiply, lit(0.0f64), &schema).unwrap(),
+        &schema,
+    )
+    .unwrap();
+    let original = filter_with_projection(Some(residual), vec![3, 1, 2]);
+    let original_schema = original.schema();
+    let expected = run(original.clone()).await.unwrap();
+
+    let optimized = NdFilterPushdown::new()
+        .optimize(original, &ConfigOptions::default())
+        .unwrap();
+    assert_eq!(optimized.schema(), original_schema);
+
+    let rendered = displayable(optimized.as_ref()).indent(true).to_string();
+    let line_of = |needle: &str| {
+        rendered
+            .lines()
+            .position(|l| l.trim_start().starts_with(needle))
+    };
+    let projection = line_of("ProjectionExec:");
+    let residual = line_of("FilterExec:");
+    let broadcast = line_of("NdBroadcastExec");
+    let nd_filter = line_of("NdFilterExec:");
+    assert!(
+        projection.is_some()
+            && projection < residual
+            && residual < broadcast
+            && broadcast < nd_filter,
+        "expected ProjectionExec → FilterExec → NdBroadcastExec → NdFilterExec:\n{rendered}"
+    );
+
+    let actual = run(optimized).await.unwrap();
+    assert_eq!(actual, expected);
+}

@@ -521,12 +521,24 @@ async fn a_wrong_plan_schema_is_a_query_error() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plan_has_the_nd_nodes() {
     let ctx = nd_session(NdProbeFactory::new(1)).await;
-    // The filter rule leaves a filter that also projects, so the query reads its filter column.
     let rows = sql_rows(&ctx, "EXPLAIN SELECT lat, temp FROM t WHERE lat = 20.0").await;
     let plan = rows.join("\n");
     for node in ["NdBroadcastExec", "NdSourceExec", "NdFilterExec"] {
         assert!(plan.contains(node), "{plan}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_with_reordered_columns_sinks_into_the_nd_plan() {
+    let ctx = nd_session(NdProbeFactory::new(1)).await;
+    // The reordered select gives a filter with an embedded projection.
+    let sql = "SELECT temp, lat FROM t WHERE lat = 20.0";
+    let plan = sql_rows(&ctx, &format!("EXPLAIN {sql}")).await.join("\n");
+    assert!(plan.contains("NdFilterExec"), "{plan}");
+    assert!(!plan.contains(" FilterExec:"), "{plan}");
+    let mut rows = sql_rows(&ctx, sql).await;
+    rows.sort();
+    assert_eq!(rows, ["4,20.0", "5,20.0", "6,20.0"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

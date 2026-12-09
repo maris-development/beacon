@@ -31,7 +31,7 @@ use datafusion::physical_expr::{ScalarFunctionExpr, conjunction, split_conjuncti
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::filter::FilterExec;
-use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
 use datafusion::logical_expr::Volatility;
 
 use crate::exec::{NdBroadcastExec, NdFilterExec, NdProjectionExec};
@@ -57,38 +57,10 @@ impl PhysicalOptimizerRule for NdProjectionPushdown {
             let Some(projection) = node.downcast_ref::<ProjectionExec>() else {
                 return Ok(Transformed::no(node));
             };
-            let Some(broadcast) = projection
-                .input()
-                .downcast_ref::<NdBroadcastExec>()
-            else {
-                return Ok(Transformed::no(node));
-            };
-
-            // Only sink when every output expression is safe to evaluate before
-            // broadcast; a mixed projection is left in place.
-            if !projection
-                .expr()
-                .iter()
-                .all(|pe| is_pushable_expr(&pe.expr))
-            {
-                return Ok(Transformed::no(node));
+            match sink_projection(projection)? {
+                Some(rewritten) => Ok(Transformed::yes(rewritten)),
+                None => Ok(Transformed::no(node)),
             }
-
-            let exprs: Vec<(Arc<dyn PhysicalExpr>, String)> = projection
-                .expr()
-                .iter()
-                .map(|pe| (pe.expr.clone(), pe.alias.clone()))
-                .collect();
-
-            // Preserve the projection's exact output schema so the rewrite is
-            // schema-preserving for the optimizer's schema check.
-            let nd_projection = Arc::new(NdProjectionExec::try_new_with_schema(
-                broadcast.input().clone(),
-                exprs,
-                Some(projection.schema()),
-            )?);
-            let new_broadcast = Arc::new(NdBroadcastExec::try_new(nd_projection)?);
-            Ok(Transformed::yes(new_broadcast as Arc<dyn ExecutionPlan>))
         })
         .map(|t| t.data)
     }
@@ -100,6 +72,40 @@ impl PhysicalOptimizerRule for NdProjectionPushdown {
     fn schema_check(&self) -> bool {
         true
     }
+}
+
+/// Rewrites `ProjectionExec → NdBroadcastExec` into
+/// `NdBroadcastExec → NdProjectionExec`. Returns `None` when the input is not a
+/// broadcast or an output expression is not element-wise.
+fn sink_projection(projection: &ProjectionExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    let Some(broadcast) = projection.input().downcast_ref::<NdBroadcastExec>() else {
+        return Ok(None);
+    };
+
+    // Only sink when every output expression is safe to evaluate before
+    // broadcast; a mixed projection is left in place.
+    if !projection
+        .expr()
+        .iter()
+        .all(|pe| is_pushable_expr(&pe.expr))
+    {
+        return Ok(None);
+    }
+
+    let exprs: Vec<(Arc<dyn PhysicalExpr>, String)> = projection
+        .expr()
+        .iter()
+        .map(|pe| (pe.expr.clone(), pe.alias.clone()))
+        .collect();
+
+    // Preserve the projection's exact output schema so the rewrite is
+    // schema-preserving for the optimizer's schema check.
+    let nd_projection = Arc::new(NdProjectionExec::try_new_with_schema(
+        broadcast.input().clone(),
+        exprs,
+        Some(projection.schema()),
+    )?);
+    Ok(Some(Arc::new(NdBroadcastExec::try_new(nd_projection)?)))
 }
 
 /// Sinks the element-wise conjuncts of a `FilterExec` below an
@@ -122,8 +128,13 @@ impl PhysicalOptimizerRule for NdProjectionPushdown {
 ///
 /// where `a`, `b` are element-wise ([`is_pushable_expr`]) and `c` is not (e.g. a
 /// volatile function or a subquery). If every conjunct is pushable, the residual
-/// `FilterExec` is dropped entirely. The rewrite is schema-preserving: a filter
-/// never changes columns.
+/// `FilterExec` is dropped entirely.
+///
+/// DataFusion can embed a projection in a `FilterExec`, for example when the
+/// query reorders columns. The rule then splits the node: the projection becomes
+/// a column-only `ProjectionExec` above the rewritten filter, and sinks into an
+/// [`NdProjectionExec`] when no residual filter stays between it and the
+/// broadcast. The output schema does not change.
 #[derive(Debug, Default)]
 pub struct NdFilterPushdown;
 
@@ -143,12 +154,6 @@ impl PhysicalOptimizerRule for NdFilterPushdown {
             let Some(filter) = node.downcast_ref::<FilterExec>() else {
                 return Ok(Transformed::no(node));
             };
-            // A `FilterExec` carrying an embedded projection also changes the
-            // schema; leave those in place so the rewrite stays a pure row
-            // selection.
-            if filter.projection().is_some() {
-                return Ok(Transformed::no(node));
-            }
             let Some(broadcast) = filter.input().downcast_ref::<NdBroadcastExec>() else {
                 return Ok(Transformed::no(node));
             };
@@ -175,7 +180,25 @@ impl PhysicalOptimizerRule for NdFilterPushdown {
             } else {
                 Arc::new(FilterExec::try_new(conjunction(keep), new_broadcast)?)
             };
-            Ok(Transformed::yes(rewritten))
+            let Some(indices) = filter.projection() else {
+                return Ok(Transformed::yes(rewritten));
+            };
+
+            // Apply the embedded projection above the filter as plain columns.
+            let input_schema = rewritten.schema();
+            let exprs = indices.iter().map(|&i| {
+                let name = input_schema.field(i).name();
+                ProjectionExpr {
+                    expr: Arc::new(Column::new(name, i)) as Arc<dyn PhysicalExpr>,
+                    alias: name.clone(),
+                }
+            });
+            let projection = ProjectionExec::try_new(exprs, rewritten)?;
+            let projected = match sink_projection(&projection)? {
+                Some(sunk) => sunk,
+                None => Arc::new(projection),
+            };
+            Ok(Transformed::yes(projected))
         })
         .map(|t| t.data)
     }
