@@ -1216,6 +1216,7 @@ dependencies = [
  "object_store 0.13.2",
  "parquet",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

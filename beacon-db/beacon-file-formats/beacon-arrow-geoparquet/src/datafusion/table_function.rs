@@ -85,10 +85,7 @@ impl TableFunctionImpl for ReadGeoParquetFunc {
         }
 
         // Reading does not use the lon/lat write options; defaults are fine.
-        let file_format = GeoParquetFormat::new(GeoParquetOptions {
-            longitude_column: None,
-            latitude_column: None,
-        });
+        let file_format = GeoParquetFormat::new(GeoParquetOptions::default());
 
         let fast_object_table = tokio::task::block_in_place(|| {
             self.runtime_handle.block_on(async move {

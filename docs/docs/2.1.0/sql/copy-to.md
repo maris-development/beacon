@@ -33,7 +33,7 @@ The statement returns one row with the number of rows that it wrote.
 | `STORED AS` | Writes | Format page |
 | --- | --- | --- |
 | `PARQUET` | A Parquet file | [Parquet](/docs/2.1.0/formats/parquet) |
-| `GEOPARQUET` | A GeoParquet file with a point geometry | [GeoParquet](/docs/2.1.0/formats/geoparquet) |
+| `GEOPARQUET` | A GeoParquet file with the geometry columns of the result, or a point geometry | [GeoParquet](/docs/2.1.0/formats/geoparquet) |
 | `CSV` | A CSV file with a header row | [CSV / TSV](/docs/2.1.0/formats/csv) |
 | `ARROW` | An Arrow IPC file | [Arrow IPC](/docs/2.1.0/formats/arrow) |
 | `NC` | A NetCDF-4 file | [NetCDF](/docs/2.1.0/formats/netcdf) |
@@ -58,8 +58,24 @@ To add rows to a Delta table, use `INSERT INTO`. See
 
 ## Options
 
-`GEOPARQUET` finds the longitude and the latitude columns by name, for example `longitude` and
-`latitude`, or `lon` and `lat`. It needs no key.
+`GEOPARQUET` writes the geometry columns of the result as they are. Without a geometry column, it
+makes a point column from a longitude and a latitude column. It reads these keys:
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `longitude_column` | Not set | The column with the longitude (x) of the point. Without the key, Beacon looks for `lon`, `long`, `lng`, `longitude` or `x`. |
+| `latitude_column` | Not set | The column with the latitude (y) of the point. Without the key, Beacon looks for `lat`, `latitude` or `y`. |
+| `geometry_column` | `geometry` | The name of the primary geometry column. |
+| `geometry_encoding` | `geoarrow` | `geoarrow` or `wkb`. With `wkb`, Beacon writes each geometry column as WKB. |
+
+```sql
+COPY (SELECT name, east, north FROM stations) TO 'exports/stations.geoparquet'
+STORED AS GEOPARQUET
+OPTIONS ('longitude_column' 'east', 'latitude_column' 'north')
+```
+
+See [GeoParquet](/docs/2.1.0/formats/geoparquet#write-with-copy-to) for the order in which the
+writer finds the geometry.
 
 `NC` reads these keys:
 

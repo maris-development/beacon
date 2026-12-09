@@ -41,14 +41,67 @@ TO 'exports/stations.geoparquet'
 STORED AS GEOPARQUET;
 ```
 
-Beacon finds the longitude and latitude columns by name and writes a point geometry. See
-[`COPY TO`](/docs/2.1.0/sql/copy-to).
+The writer gets the geometry of the file in this order:
+
+1. **A geometry column of the result.** A column from a spatial function or from a GeoParquet file
+   is a geometry column. Beacon writes each geometry column as it is, and adds no point column. Use
+   an alias to set the name of the column.
+2. **The `longitude_column` and `latitude_column` options.** Beacon makes a point column from the
+   two named columns.
+3. **The column names.** Without a geometry column and without the options, Beacon looks for one
+   longitude column and one latitude column. The longitude names are `lon`, `long`, `lng`,
+   `longitude` and `x`. The latitude names are `lat`, `latitude` and `y`. The name must match as a
+   whole, in any case. Beacon refuses the `COPY` when it finds no column, or more than one column,
+   for an axis.
+
+Make a point column with `ST_Point`, or name the coordinate columns with the options:
+
+```sql
+COPY (SELECT name, ST_Point(east, north) AS geometry FROM stations)
+TO 'exports/stations.geoparquet'
+STORED AS GEOPARQUET;
+
+COPY (SELECT name, east, north FROM stations)
+TO 'exports/stations.geoparquet'
+STORED AS GEOPARQUET
+OPTIONS ('longitude_column' 'east', 'latitude_column' 'north');
+```
+
+The primary geometry column of the file is the column named `geometry`. Without that column, it is
+the first geometry column. A point, line or polygon column keeps its native GeoArrow encoding. A
+column of mixed geometry types, for example from `ST_GeomFromText`, is written as WKB. To write
+each geometry column as WKB, set `'geometry_encoding' 'wkb'`. Some older readers read only WKB.
+
+A file without a non-null geometry has no bounding box in its `geo` metadata.
+
+The writer takes the coordinate reference system (CRS) from the geometry column:
+
+| CRS of the column | CRS in the file |
+| --- | --- |
+| None | Not set. The GeoParquet default is `OGC:CRS84`. |
+| PROJJSON | The same PROJJSON |
+| SRID 4326, `EPSG:4326` or `OGC:CRS84` | Not set. The GeoParquet default is `OGC:CRS84`. |
+| Another SRID, for example from `ST_SetSRID` or `ST_Transform` | `null`, which means an unknown CRS |
+
+See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-GeoParquet has no format option for a read or a write. The
+The read has no format option. The
 [table keys](/docs/2.1.0/formats/#table-keys) work on a GeoParquet table, for example
 `use_statistics_pruning`.
+
+The write reads these keys. The HTTP API `geoparquet` output format takes the same keys. Beacon
+refuses an unknown key.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `longitude_column` | Not set | The column with the longitude (x) of the point. |
+| `latitude_column` | Not set | The column with the latitude (y) of the point. |
+| `geometry_column` | `geometry` | The name of the primary geometry column. With the coordinate columns, Beacon gives this name to the point column. With geometry columns in the result, the key selects the primary column. |
+| `geometry_encoding` | `geoarrow` | The encoding of the geometry columns. `geoarrow` writes a point, line or polygon column as native GeoArrow, and a mixed column as WKB. `wkb` writes each geometry column as WKB. In the HTTP API, write the value in lowercase. |
+
+When you set only one of the two coordinate keys, Beacon looks for the other column by name.
 
 ## Learn more
 
