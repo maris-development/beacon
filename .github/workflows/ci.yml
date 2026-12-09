@@ -104,17 +104,14 @@ jobs:
           RUST_BACKTRACE: "1"
         run: cargo test --workspace --no-fail-fast --lib --bins --tests
 
+      # The cache step that follows needs free space to pack the target folder.
       - name: Disk use after tests
         if: always()
-        run: df -h / && du -sh target
-
-      - name: Build
-        run: cargo build --workspace
-
-      # The cache step that follows needs free space to pack the target folder.
-      - name: Disk use after build
-        if: always()
-        run: df -h / && du -sh target
+        run: |
+          df -h /
+          du -h --max-depth=1 . | sort -rh | head -15
+          du -h --max-depth=2 target | sort -rh | head -30
+          find target -type f -size +200M -printf '%s\t%p\n' | sort -rn | head -40 | numfmt --to=iec --field=1
 
   helm:
     name: Helm lint and template
