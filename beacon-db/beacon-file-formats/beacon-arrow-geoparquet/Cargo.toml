@@ -20,6 +20,7 @@ datafusion-spatial-kernels = { workspace = true }
 geo = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 futures = { workspace = true }
 tracing = { workspace = true }
 

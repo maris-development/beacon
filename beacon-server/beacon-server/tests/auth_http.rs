@@ -149,6 +149,36 @@ async fn client_query_anonymous_reads_but_cannot_write() {
     );
 }
 
+/// Only a super-user runs `COPY TO`, and its relative path resolves in the datasets directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn client_query_copy_to_is_for_the_super_user_only() {
+    let (harness, config) = app(config(false)).await;
+    seed(&harness.server, "CREATE ROLE reader").await;
+    seed(&harness.server, "CREATE USER alice WITH PASSWORD 'pw'").await;
+    seed(&harness.server, "GRANT ROLE reader TO USER alice").await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    let alice = basic("alice", "pw");
+
+    for (caller, auth) in [("anonymous", None), ("alice", Some(alice.as_str()))] {
+        let sql = format!("COPY (SELECT 1 AS a) TO '{caller}/x.parquet' STORED AS PARQUET");
+        assert_eq!(
+            status(&router, post_query(&sql, auth)).await,
+            StatusCode::BAD_REQUEST,
+            "{caller} must not run COPY"
+        );
+        assert!(!harness.datasets_dir().join(caller).exists(), "{caller}");
+    }
+
+    let sql = "COPY (SELECT 1 AS a) TO 'ctd/x.parquet' STORED AS PARQUET";
+    assert_eq!(
+        status(&router, post_query(sql, Some(&admin))).await,
+        StatusCode::OK
+    );
+    let written = harness.datasets_dir().join("ctd").join("x.parquet");
+    assert!(written.is_file(), "no file at {}", written.display());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn enforced_http_query_respects_table_grants() {
     let (harness, config) = app(config(true)).await;

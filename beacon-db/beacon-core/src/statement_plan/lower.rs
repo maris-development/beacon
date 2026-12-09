@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 
+use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::{
     common::DFSchema,
     logical_expr::{
@@ -77,6 +78,22 @@ fn unparse_expr(expr: &Expr) -> Option<String> {
         .expr_to_sql(&unqualified)
         .ok()
         .map(|ast| ast.to_string())
+}
+
+/// Apply DataFusion type coercion to `expr` against `schema`, then unparse it
+/// with [`unparse_expr`]. Lance does not cast a string literal to a temporal
+/// column type, so `time = '2024-09-02T11:00:00'` must reach it as
+/// `time = CAST('2024-09-02T11:00:00' AS TIMESTAMP)`. `None` if either step fails.
+fn coerce_and_unparse(expr: &Expr, schema: &DFSchema) -> Option<String> {
+    use datafusion::common::tree_node::TreeNode;
+    use datafusion::optimizer::analyzer::type_coercion::TypeCoercionRewriter;
+
+    let coerced = expr
+        .clone()
+        .rewrite(&mut TypeCoercionRewriter::new(schema))
+        .ok()?
+        .data;
+    unparse_expr(&coerced)
 }
 
 /// Lower a parsed DataFusion statement to a logical plan. Permission checks are
@@ -152,8 +169,9 @@ pub(crate) async fn lower_df_statement(
 
     let definition = statement_definition(&statement);
     let state = session_ctx.state();
+    let factory = state.config().get_extension::<ListingFactory>();
     let plan = state.statement_to_plan(statement).await?;
-    rewrite_logical_plan(attach_definition(plan, definition))
+    rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
 }
 
 /// The name of a function, normalized as the planner normalizes function calls.
@@ -215,11 +233,14 @@ fn attach_definition(plan: LogicalPlan, definition: Option<String>) -> LogicalPl
 /// Rewrite only the statements the planner cannot handle from their standard
 /// form (copy-on-write `DELETE`/`UPDATE`, and `COPY`'s output path); pass
 /// everything else (DDL, `INSERT`, `SELECT`, ...) through unchanged.
-fn rewrite_logical_plan(plan: LogicalPlan) -> anyhow::Result<LogicalPlan> {
+fn rewrite_logical_plan(
+    plan: LogicalPlan,
+    factory: Option<&ListingFactory>,
+) -> anyhow::Result<LogicalPlan> {
     match plan {
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Delete) => delete_plan(dml),
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Update) => update_plan(dml),
-        LogicalPlan::Copy(copy) => Ok(rewrite_copy(copy)),
+        LogicalPlan::Copy(copy) => rewrite_copy(copy, factory),
         other => Ok(other),
     }
 }
@@ -275,7 +296,10 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     let (keep_plan, predicate) = match dml.input.as_ref() {
         LogicalPlan::Filter(filter) => {
             let keep = Filter::try_new(not(filter.predicate.clone()), filter.input.clone())?;
-            (LogicalPlan::Filter(keep), Some(filter.predicate.clone()))
+            (
+                LogicalPlan::Filter(keep),
+                Some((filter.predicate.clone(), filter.input.schema().clone())),
+            )
         }
         scan @ LogicalPlan::TableScan(_) => {
             // No WHERE clause: delete every row -> keep nothing.
@@ -293,7 +317,7 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     // Native delete spec (best-effort). A WHERE whose predicate cannot be
     // unparsed yields `None` -> copy-on-write (never a native delete-all).
     let mutation = match &predicate {
-        Some(expr) => unparse_expr(expr).map(|sql| Mutation::Delete {
+        Some((expr, schema)) => coerce_and_unparse(expr, schema).map(|sql| Mutation::Delete {
             predicate: Some(sql),
         }),
         None => Some(Mutation::Delete { predicate: None }),
@@ -376,11 +400,11 @@ fn update_mutation(projection: &datafusion::logical_expr::Projection) -> Option<
             continue;
         }
         let name = projection.schema.field(i).name().clone();
-        assignments.push((name, unparse_expr(&new_value)?));
+        assignments.push((name, coerce_and_unparse(&new_value, scan.schema())?));
     }
 
     let predicate = match predicate {
-        Some(expr) => Some(unparse_expr(&expr)?),
+        Some(expr) => Some(coerce_and_unparse(&expr, scan.schema())?),
         None => None,
     };
     Some(Mutation::Update {
@@ -402,9 +426,12 @@ fn replace_contents_plan(
 }
 
 /// `COPY ... TO` stays a standard DataFusion node (which it can plan + execute);
-/// only the output path is rewritten into the datasets object store.
-fn rewrite_copy(mut copy: CopyTo) -> LogicalPlan {
-    LogicalPlan::Copy(copy)
+/// only the output path is rewritten, see [`ListingFactory::copy_target`].
+fn rewrite_copy(mut copy: CopyTo, factory: Option<&ListingFactory>) -> anyhow::Result<LogicalPlan> {
+    if let Some(factory) = factory {
+        copy.output_url = factory.copy_target(&copy.output_url)?;
+    }
+    Ok(LogicalPlan::Copy(copy))
 }
 
 #[cfg(test)]
@@ -429,6 +456,19 @@ mod tests {
         let ctx = SessionContext::new();
         ctx.register_table("t", StdArc::new(MemTable::try_new(schema, vec![vec![]]).unwrap()))
             .unwrap();
+        let ts_schema = StdArc::new(Schema::new(vec![
+            Field::new(
+                "time",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
+                true,
+            ),
+            Field::new("v", DataType::Int32, true),
+        ]));
+        ctx.register_table(
+            "ts",
+            StdArc::new(MemTable::try_new(ts_schema, vec![vec![]]).unwrap()),
+        )
+        .unwrap();
         ctx
     }
 
@@ -436,7 +476,7 @@ mod tests {
     /// `ReplaceTableContentsNode` (every `DELETE`/`UPDATE` lowers to one).
     async fn replace_node(sql: &str) -> (LogicalPlan, Option<Mutation>) {
         let plan = session().state().create_logical_plan(sql).await.unwrap();
-        let lowered = rewrite_logical_plan(plan).expect("statement should lower");
+        let lowered = rewrite_logical_plan(plan, None).expect("statement should lower");
         let LogicalPlan::Extension(extension) = lowered else {
             panic!("`{sql}` did not lower to an extension node");
         };
@@ -542,6 +582,29 @@ mod tests {
         );
     }
 
+    /// Lance does not cast a string literal to a timestamp column, so the native
+    /// predicates must carry the cast that DataFusion type coercion adds.
+    #[tokio::test]
+    async fn native_predicates_cast_string_literals_to_the_column_type() {
+        let (_, mutation) = replace_node("DELETE FROM ts WHERE time = '2024-09-02T11:00:00'").await;
+        assert_eq!(
+            mutation,
+            Some(Mutation::Delete {
+                predicate: Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))".to_string())
+            })
+        );
+
+        let (_, mutation) =
+            replace_node("UPDATE ts SET v = 2 WHERE time = '2024-09-02T11:00:00'").await;
+        let Some(Mutation::Update { predicate, .. }) = mutation else {
+            panic!("expected a native update, got {mutation:?}");
+        };
+        assert_eq!(
+            predicate.as_deref(),
+            Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))")
+        );
+    }
+
     /// Only `DELETE`/`UPDATE`/`COPY` are rewritten; a `SELECT` must pass through
     /// untouched, or every ordinary query would be reshaped by the lowering pass.
     #[tokio::test]
@@ -551,7 +614,7 @@ mod tests {
             .create_logical_plan("SELECT id FROM t")
             .await
             .unwrap();
-        let lowered = rewrite_logical_plan(plan.clone()).unwrap();
+        let lowered = rewrite_logical_plan(plan.clone(), None).unwrap();
         assert_eq!(format!("{}", lowered.display_indent()), format!("{}", plan.display_indent()));
     }
 }

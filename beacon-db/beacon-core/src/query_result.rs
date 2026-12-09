@@ -165,6 +165,15 @@ impl ArrowOutputStream {
     }
 }
 
+impl Drop for ArrowOutputStream {
+    fn drop(&mut self) {
+        // A no-op when the query already logged its end.
+        if let Some((metrics, _)) = &self.recorder {
+            metrics.log_cancelled();
+        }
+    }
+}
+
 impl Stream for ArrowOutputStream {
     type Item = datafusion::error::Result<arrow::record_batch::RecordBatch>;
 
@@ -193,16 +202,13 @@ impl Stream for ArrowOutputStream {
                 metrics.add_output_rows(batch.num_rows() as u64);
                 metrics.add_output_bytes(batch.get_array_memory_size() as u64);
             }
+            std::task::Poll::Ready(Some(Err(error))) => metrics.log_failed(error),
             // When the stream is finished, record the consolidated metrics. The
             // write is polled on the next turn (below), so this poll yields
             // rather than reporting the end straight away.
             std::task::Poll::Ready(None) => {
                 let consolidated = metrics.get_consolidated_metrics();
-                tracing::info!(
-                    "Stream output size in bytes: {}",
-                    consolidated.result_size_in_bytes
-                );
-                tracing::info!("Stream output rows: {}", consolidated.result_num_rows);
+                metrics.log_finished(&consolidated);
                 let store = store.clone();
                 self.recording = Some(Box::pin(async move { store.record(consolidated).await }));
                 cx.waker().wake_by_ref();

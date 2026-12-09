@@ -4,6 +4,7 @@ use std::{borrow::Cow, collections::HashSet, fmt, sync::Arc};
 
 use anyhow::Context;
 use async_trait::async_trait;
+use beacon_type_widening::{ArrowTypeWidening, ArrowTypeWideningStrategy};
 use datafusion::{
     arrow::datatypes::{FieldRef, Schema, SchemaRef},
     catalog::{Session, TableProvider},
@@ -12,6 +13,7 @@ use datafusion::{
         TableType,
         listing::{ListingTable, ListingTableUrl},
     },
+    execution::SessionState,
     logical_expr::{Expr, LogicalPlan, TableProviderFilterPushDown, dml::InsertOp},
     physical_plan::ExecutionPlan,
 };
@@ -181,7 +183,7 @@ impl ExternalTable {
             )),
             columns: statistics_columns_from_options(&definition.options)?,
             refresh_interval: statistics_refresh_interval_from_options(&definition.options)?,
-            type_widening: Arc::clone(&definition.type_widening),
+            type_widening: Arc::clone(&self.spec.type_widening),
         })
     }
 
@@ -220,6 +222,26 @@ impl ExternalTable {
         let prune = self.state.read().definition.use_statistics_pruning;
         self.statistics_provider.clone().filter(|_| prune)
     }
+}
+
+/// A copy of `session` whose schema merge rule is `type_widening`.
+///
+/// Returns `None` when `session` is not a `SessionState`. The scan then plans with the session rule.
+fn session_with_rule(
+    session: &dyn Session,
+    type_widening: Arc<dyn ArrowTypeWideningStrategy>,
+) -> Option<SessionState> {
+    let Some(state) = session.as_any().downcast_ref::<SessionState>() else {
+        tracing::debug!(
+            "the table rule needs a SessionState; the scan plans with the session rule"
+        );
+        return None;
+    };
+    let mut state = state.clone();
+    state
+        .config_mut()
+        .set_extension(Arc::new(ArrowTypeWidening::new(type_widening)));
+    Some(state)
 }
 
 /// Whether `path` is strictly below `prefix`.
@@ -266,7 +288,7 @@ impl TableProvider for ExternalTable {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let (table, name, type_widening, errors) = {
+        let (table, name, type_widening, own_rule, errors) = {
             let current = self.state.read();
             let definition = &current.definition;
             let on_error = if definition.skip_invalid_files_on_scan {
@@ -278,9 +300,20 @@ impl TableProvider for ExternalTable {
             (
                 Arc::clone(&current.table),
                 definition.name.clone(),
-                Arc::clone(&definition.type_widening),
+                Arc::clone(&self.spec.type_widening),
+                definition.type_widening.is_some(),
                 ScanErrorPolicy::new(context, on_error),
             )
+        };
+        // A format can read the rule from the session, so a table with its own rule plans with that rule.
+        let table_session;
+        let state = if own_rule {
+            table_session = session_with_rule(state, Arc::clone(&type_widening));
+            table_session
+                .as_ref()
+                .map_or(state, |session| session as &dyn Session)
+        } else {
+            state
         };
         let provider = self.pruning_provider();
         let statistics = provider

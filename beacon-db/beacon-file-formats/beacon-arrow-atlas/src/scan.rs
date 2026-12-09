@@ -26,6 +26,7 @@ use object_store::{ObjectMeta, ObjectStore};
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::metrics::AtlasScanMetrics;
 use beacon_nd_array::dataset::UnbroadcastableDataset;
@@ -187,10 +188,14 @@ impl CollectionWalk {
         }
         let walk = Arc::clone(self);
         let scan_metrics = scan_metrics.clone();
-        tokio::spawn(async move {
-            // A failed open leaves the cell empty; the partition that opens it next reports the error.
-            let _ = walk.open(index, &scan_metrics).await;
-        });
+        // A spawned task does not inherit the span, so the open would log outside the query.
+        tokio::spawn(
+            async move {
+                // A failed open leaves the cell empty; the partition that opens it next reports the error.
+                let _ = walk.open(index, &scan_metrics).await;
+            }
+            .in_current_span(),
+        );
     }
 }
 

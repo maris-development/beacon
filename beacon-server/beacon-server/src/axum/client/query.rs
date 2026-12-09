@@ -24,7 +24,12 @@ use beacon_auth::AuthIdentity;
 /// The response is either an Arrow IPC stream (zstd-compressed) for in-memory
 /// results or a file download when the query produced a materialized output
 /// file (CSV, Parquet, Arrow, JSON, ODV, NetCDF, GeoParquet).
-#[tracing::instrument(level = "info", skip(state, identity))]
+// The query body stays off the span: each line of the read path would repeat it.
+#[tracing::instrument(
+    level = "info",
+    skip(state, identity, query_obj),
+    fields(query_id = tracing::field::Empty)
+)]
 #[utoipa::path(
     tag = "query",
     post,
@@ -80,6 +85,7 @@ pub(crate) async fn query(
             tracing::error!("Error running beacon query: {}", err);
             (StatusCode::BAD_REQUEST, Json(err.to_string()))
         })?;
+    tracing::Span::current().record("query_id", tracing::field::display(query_result.query_id));
 
     match query_result.query_output {
         beacon_core::query_result::QueryOutput::File(query_output_file) => {

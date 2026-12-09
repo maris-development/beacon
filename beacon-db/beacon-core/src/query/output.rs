@@ -8,6 +8,7 @@ use crate::query_result::{OutputFileKind, QueryOutputFile};
 use std::sync::Arc;
 
 use beacon_arrow_csv::datafusion::DEFAULT_CSV_EXTENSION;
+pub use beacon_arrow_geoparquet::datafusion::GeometryEncoding;
 use beacon_arrow_geoparquet::datafusion::{GeoParquetFormatFactory, GeoParquetOptions};
 use beacon_arrow_ipc::datafusion::{ArrowFormatFactory, DEFAULT_ARROW_EXTENSION};
 use beacon_arrow_netcdf::datafusion::NETCDF_EXTENSION;
@@ -104,18 +105,42 @@ pub enum OutputFormat {
         /// Columns to use as dimensions for the ND NetCDF output.
         dimension_columns: Vec<String>, // Cannot be empty
     },
-    /// GeoParquet format with optional longitude/latitude columns.
+    /// GeoParquet format. It writes the geometry columns of the result, or a point column from
+    /// a longitude and a latitude column.
     GeoParquet {
         /// Name of the longitude column, if any.
         longitude_column: Option<String>,
         /// Name of the latitude column, if any.
         latitude_column: Option<String>,
+        /// Name of the primary geometry column, if any.
+        #[serde(default)]
+        geometry_column: Option<String>,
+        /// Encoding of the geometry columns: `geoarrow` (the default) or `wkb`.
+        #[serde(default)]
+        #[schema(value_type = Option<String>)]
+        geometry_encoding: Option<GeometryEncoding>,
     },
     /// Ocean Data View (ODV) archive, configured by [`OdvOptions`].
     Odv(OdvOptions),
     /// Flat Zarr v3 store: each column is a 1-D array over one `obs`
     /// dimension. A store is a directory, so it is returned as a zip archive.
     Zarr,
+}
+
+impl OutputFormat {
+    /// The short name of the format, without its options.
+    pub fn name(&self) -> &'static str {
+        match self {
+            OutputFormat::Csv => "csv",
+            OutputFormat::Ipc => "ipc",
+            OutputFormat::Parquet => "parquet",
+            OutputFormat::NetCDF(_) => "netcdf",
+            OutputFormat::NdNetCDF { .. } => "ndnetcdf",
+            OutputFormat::GeoParquet { .. } => "geoparquet",
+            OutputFormat::Odv(_) => "odv",
+            OutputFormat::Zarr => "zarr",
+        }
+    }
 }
 
 /// Format names that select the flat NetCDF output.
@@ -262,10 +287,14 @@ impl OutputFormat {
             OutputFormat::GeoParquet {
                 longitude_column,
                 latitude_column,
+                geometry_column,
+                geometry_encoding,
             } => Ok(format_as_file_type(Arc::new(GeoParquetFormatFactory::new(
                 GeoParquetOptions {
                     longitude_column: longitude_column.clone(),
                     latitude_column: latitude_column.clone(),
+                    geometry_column: geometry_column.clone(),
+                    geometry_encoding: *geometry_encoding,
                 },
             )))),
             OutputFormat::NetCDF(options) => {

@@ -87,10 +87,7 @@ fn write_fixture(path: &std::path::Path, groups: usize) {
 }
 
 fn format() -> Arc<GeoParquetFormat> {
-    Arc::new(GeoParquetFormat::new(GeoParquetOptions {
-        longitude_column: None,
-        latitude_column: None,
-    }))
+    Arc::new(GeoParquetFormat::new(GeoParquetOptions::default()))
 }
 
 /// A session over one GeoParquet file, with the spatial functions registered.

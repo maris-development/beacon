@@ -234,3 +234,140 @@ def test_an_external_table_survives_a_restart(datasets, tmp_path):
         # And the extension metadata has to survive the restart.
         table = con.sql("SELECT * FROM stations").arrow()
         assert (table.schema.field("geometry").metadata or {}).get(b"ARROW:extension:name") == b"geoarrow.point"
+
+
+# --- writing ------------------------------------------------------------------
+
+
+def _geo(path: Path) -> dict:
+    import json
+
+    import pyarrow.parquet as pq
+
+    return json.loads(pq.ParquetFile(path).metadata.metadata[b"geo"])
+
+
+def _copy(con, datasets: Path, query: str, name: str, options: str = "") -> Path:
+    con.sql(f"COPY ({query}) TO 'out/{name}' STORED AS GEOPARQUET {options}").fetchall()
+    return datasets / "out" / name
+
+
+def test_the_writer_matches_whole_column_names(con, datasets):
+    """`salinity` and `platform` hold no latitude, so the point comes from `lon` and `lat`."""
+    target = _copy(
+        con, datasets,
+        "SELECT 35.1 AS salinity, 'p1' AS platform, 4.5 AS lon, 52.0 AS lat",
+        "names.geoparquet",
+    )
+    frame = gpd.read_parquet(target)
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+
+
+def test_the_writer_reads_the_copy_options(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT 4.5 AS east, 52.0 AS north",
+        "options.geoparquet",
+        "OPTIONS ('longitude_column' 'east', 'latitude_column' 'north', 'geometry_column' 'geom')",
+    )
+    assert _geo(target)["primary_column"] == "geom"
+    frame = gpd.read_parquet(target)
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+
+
+def test_the_writer_refuses_an_unknown_option(con):
+    with pytest.raises(Exception, match="longitude_column"):
+        con.sql(
+            "COPY (SELECT 4.5 AS lon, 52.0 AS lat) TO 'out/unknown.geoparquet' "
+            "STORED AS GEOPARQUET OPTIONS ('longitude' 'lon')"
+        ).fetchall()
+
+
+def test_the_writer_writes_a_geometry_column_as_it_is(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT 1 AS station, ST_Point(4.5, 52.0) AS geom",
+        "point.geoparquet",
+    )
+    geo = _geo(target)
+    assert geo["primary_column"] == "geom"
+    assert list(geo["columns"]) == ["geom"]
+    frame = gpd.read_parquet(target)
+    assert list(frame.columns) == ["station", "geom"]
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+
+
+def test_the_writer_writes_a_mixed_geometry_as_wkb(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT ST_GeomFromText('LINESTRING (0 0, 2 3)') AS geometry",
+        "line.geoparquet",
+    )
+    assert _geo(target)["columns"]["geometry"]["encoding"] == "WKB"
+    frame = gpd.read_parquet(target)
+    assert list(frame.geometry.iloc[0].coords) == [(0.0, 0.0), (2.0, 3.0)]
+
+
+def test_a_copy_of_a_geoparquet_file_keeps_one_geometry_and_its_crs(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT * FROM read_geoparquet('wkb.parquet') ORDER BY station",
+        "copy.geoparquet",
+    )
+    frame = gpd.read_parquet(target)
+    assert list(frame.columns) == ["station", "reading", "geometry"]
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == POINTS
+    assert frame.crs.to_epsg() == 4326
+    assert con.sql("SELECT count(*) FROM read_geoparquet('out/copy.geoparquet')").fetchall() == [(ROWS,)]
+
+
+def test_a_file_without_a_point_has_no_bbox_and_reads_back(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT 1 AS station, CAST(NULL AS DOUBLE) AS lon, CAST(NULL AS DOUBLE) AS lat",
+        "empty.geoparquet",
+    )
+    assert "bbox" not in _geo(target)["columns"]["geometry"]
+    assert con.sql("SELECT count(*) FROM read_geoparquet('out/empty.geoparquet')").fetchall() == [(1,)]
+
+
+def test_to_geoparquet_writes_a_geometry_column(con, tmp_path):
+    target = tmp_path / "relation.geoparquet"
+    con.sql("SELECT 1 AS station, ST_Point(4.5, 52.0) AS geometry").to_geoparquet(str(target))
+    frame = gpd.read_parquet(target)
+    assert list(frame.columns) == ["station", "geometry"]
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+
+
+def test_to_geoparquet_names_the_point_column(con, tmp_path):
+    target = tmp_path / "named.geoparquet"
+    con.sql("SELECT 4.5 AS east, 52.0 AS north").to_geoparquet(
+        str(target), longitude="east", latitude="north", geometry="geom"
+    )
+    assert _geo(target)["primary_column"] == "geom"
+
+
+def test_the_wkb_encoding_writes_wkb(con, datasets):
+    target = _copy(
+        con, datasets,
+        "SELECT 1 AS station, ST_Point(4.5, 52.0) AS geometry",
+        "wkb.geoparquet",
+        "OPTIONS ('geometry_encoding' 'wkb')",
+    )
+    assert _geo(target)["columns"]["geometry"]["encoding"] == "WKB"
+    frame = gpd.read_parquet(target)
+    assert list(zip(frame.geometry.x, frame.geometry.y)) == [(4.5, 52.0)]
+    rows = con.sql(
+        "SELECT ST_X(geometry), ST_Y(geometry) FROM read_geoparquet('out/wkb.geoparquet')"
+    ).fetchall()
+    assert rows == [(4.5, 52.0)]
+
+
+def test_to_geoparquet_takes_the_encoding(con, tmp_path):
+    target = tmp_path / "encoded.geoparquet"
+    con.sql("SELECT 4.5 AS lon, 52.0 AS lat").to_geoparquet(str(target), encoding="wkb")
+    assert _geo(target)["columns"]["geometry"]["encoding"] == "WKB"
+    with pytest.raises(Exception, match="geoarrow"):
+        con.sql("SELECT 4.5 AS lon, 52.0 AS lat").to_geoparquet(
+            str(tmp_path / "bad.geoparquet"), encoding="wkt"
+        )

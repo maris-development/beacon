@@ -1,10 +1,66 @@
 # Changelog
 
-> **Release posts:** [Upgrade from 1.8.0 to 2.0](/docs/2.0.2/upgrade) · [What's new in 1.8.0](/docs/changelog/release-1.8.0) · [What's new since 1.7.0](/docs/changelog/release-1.7.0) · [What's new in 1.6.0](/docs/changelog/release-1.6.0)
+> **Release posts:** [What's new in 1.8.0](/docs/changelog/release-1.8.0) · [What's new since 1.7.0](/docs/changelog/release-1.7.0) · [What's new in 1.6.0](/docs/changelog/release-1.6.0)
 
 All notable changes to Beacon are documented here, newest first. Entries are
 grouped into **Added** (new features), **Changed** (behaviour or internal
 changes), and **Fixed** (bug fixes).
+
+## v2.1.0 — 2026-12-07 {#v2-1-0}
+
+Beacon 2.1.0 is a minor release. Some changes can break a setup. Read the **Breaking** items
+below and [Upgrade from 2.0.2](/docs/2.1.0/upgrade) before the upgrade. The
+[full changelog](https://github.com/maris-development/beacon/blob/main/CHANGELOG.md) lists each
+change.
+
+### Added
+
+- **SQL functions.** `CREATE FUNCTION` makes a function from one scalar expression. Functions
+  survive a restart. See [CREATE FUNCTION](/docs/2.1.0/sql/create-function).
+- **ERDDAP tables.** `STORED AS ERDDAP` reads an ERDDAP tabledap dataset. Beacon sends filters and
+  columns to ERDDAP. See [ERDDAP](/docs/2.1.0/data-sources/erddap) and
+  [Coming from ERDDAP](/docs/2.1.0/coming-from-erddap).
+- **Ragged NetCDF files.** `STORED AS NC` and `read_netcdf` read a file with CF contiguous ragged
+  arrays, for example a World Ocean Database file. See
+  [Ragged files](/docs/2.1.0/formats/netcdf-reference#ragged-files).
+- **Tables over other buckets and storage secrets.** A `LOCATION` such as `s3://other-bucket/obs/`
+  reads that store. `CREATE SECRET` gives the credentials of one bucket. See
+  [Object Storage](/docs/2.1.0/data-sources/object-storage) and [Secrets](/docs/2.1.0/sql/secrets).
+- **NetCDF output options.** `combine_attrs` writes unique column values as NetCDF attributes.
+  `compression` writes each variable with deflate. See
+  [NetCDF output options](/docs/2.1.0/formats/netcdf-reference#netcdf-output-options).
+- **Datasets directory cache.** `BEACON_DATASETS_CACHE_ENABLED=true` keeps the files of a mounted
+  datasets directory open between reads. See [Configuration](/docs/2.1.0/server/configuration).
+- **External table options.** Options skip invalid files, set the type widening and infer schemas
+  in parallel. See [CREATE EXTERNAL TABLE](/docs/2.1.0/sql/create-external-table).
+
+### Changed
+
+- **Breaking: the server owns users and roles.** The server keeps users, roles and grants in
+  `tables/beacon-auth.json`, next to `beacon.db`. The first start moves them from `beacon.db`.
+  Include the file in your backup.
+- **Breaking: NetCDF, HDF5 and TIFF read through the ND framework.** A CF time column is
+  `Timestamp(Microsecond)`, and packed values get the float type of their attributes. Refresh a
+  stored NetCDF or HDF5 table with `REFRESH`. These tables do not support `PARTITIONED BY` now. See
+  [CF decoding](/docs/2.1.0/cf-decoding).
+- **Breaking: plugin SDK ABI 7.** Rebuild each native plugin with the new SDK. See
+  [Plugins](/docs/2.1.0/server/plugins).
+- **File statistics belong to an external table.** Set `'use_statistics_pruning' 'true'` on a table.
+  `ANALYZE FILES` refreshes the statistics. See [File statistics](/docs/2.1.0/internals/file-statistics).
+- **Only a super-user can read by URL scheme.** For other callers, the `read_*` functions refuse a
+  path with a URL scheme. A read of a table needs only the table grant.
+- **The NetCDF writer is pure Rust.** A build of Beacon or `beacondb` needs no netCDF-C or HDF5
+  library.
+
+### Removed
+
+- **Breaking: BBF.** `STORED AS BBF` and `read_bbf` are gone. Convert BBF data with an earlier
+  release before the upgrade.
+- **Breaking: users in the embedded database.** `beacondb.connect()` has no user arguments. Use the
+  Beacon server for users and roles.
+- **The datasets-wide file statistics.** `beacon.system.file_stats` and `file_statistics(path)` are
+  gone. Use `table_statistics('<table>')`.
+- **`COUNT(*)` on NetCDF tables.** Use `COUNT(column)`.
 
 ## v2.0.2 — 2026-10-13 {#v2-0-2}
 
@@ -62,9 +118,7 @@ change.
 
 ## v2.0.0 — 2026-09-29 {#v2-0-0}
 
-Beacon 2.0.0 is a major release. A 1.8.0 server does not upgrade in place. A 2.0.0 server does not
-read the table definitions of a 1.8.0 server, so create your tables again. Read
-[Upgrade from 1.8.0](/docs/2.0.2/upgrade) before you change the image tag. The
+Beacon 2.0.0 is a major release. The
 [full changelog](https://github.com/maris-development/beacon/blob/main/CHANGELOG.md) lists each
 change.
 
