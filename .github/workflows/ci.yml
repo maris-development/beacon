@@ -25,6 +25,11 @@ jobs:
     name: Clippy, test, and build (Rust ${{ matrix.toolchain }})
     runs-on: ubuntu-latest
 
+    # Debug data in the target folder fills the runner disk, so CI builds without it.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+
     strategy:
       # Report both legs; one failing shouldn't hide the other's result.
       fail-fast: false
@@ -90,13 +95,26 @@ jobs:
         if: matrix.lint
         run: cargo clippy --workspace --lib --bins --tests
 
+      - name: Disk use after clippy
+        if: always()
+        run: df -h / && du -sh target
+
       - name: Run tests
         env:
           RUST_BACKTRACE: "1"
         run: cargo test --workspace --no-fail-fast --lib --bins --tests
 
+      - name: Disk use after tests
+        if: always()
+        run: df -h / && du -sh target
+
       - name: Build
         run: cargo build --workspace
+
+      # The cache step that follows needs free space to pack the target folder.
+      - name: Disk use after build
+        if: always()
+        run: df -h / && du -sh target
 
   helm:
     name: Helm lint and template
