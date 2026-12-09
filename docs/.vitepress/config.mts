@@ -271,7 +271,7 @@ export default defineConfig({
                 { text: 'Object Storage (S3)', link: '/docs/2.1.0/data-sources/object-storage' },
                 { text: 'SQL Databases', link: '/docs/2.1.0/data-sources/sql-databases' },
                 { text: 'Remote Tables', link: '/docs/2.1.0/data-sources/remote-tables' },
-                { text: 'ERDDAP', link: '/docs/2.1.0/data-sources/erddap' },
+                { text: 'ERDDAP (beta)', link: '/docs/2.1.0/data-sources/erddap' },
                 { text: 'ATTACH another server', link: '/docs/2.1.0/data-sources/attach' },
                 { text: 'Secrets', link: '/docs/2.1.0/sql/secrets' },
               ]
@@ -286,7 +286,7 @@ export default defineConfig({
             { text: 'Arrays to tables', link: '/docs/2.1.0/arrays-to-tables' },
             { text: 'CF decoding', link: '/docs/2.1.0/cf-decoding' },
             { text: 'Coming from xarray', link: '/docs/2.1.0/coming-from-xarray' },
-            { text: 'Coming from ERDDAP', link: '/docs/2.1.0/coming-from-erddap' },
+            { text: 'Coming from ERDDAP (beta)', link: '/docs/2.1.0/coming-from-erddap' },
           ]
         },
         {

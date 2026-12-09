@@ -67,7 +67,7 @@ description: Beacon documentation. Install Beacon, query NetCDF, Zarr and Parque
       <li><a href="docs/2.1.0/guides/export-results">Export a subset</a></li>
       <li><a href="docs/2.1.0/guides/speed-up-queries">Speed up a query</a></li>
       <li><a href="docs/2.1.0/coming-from-xarray">Coming from xarray</a></li>
-      <li><a href="docs/2.1.0/coming-from-erddap">Coming from ERDDAP</a></li>
+      <li><a href="docs/2.1.0/coming-from-erddap">Coming from ERDDAP (beta)</a></li>
     </ul>
   </section>
   <section class="dcol">
@@ -228,7 +228,7 @@ df
       <a class="dwork" href="docs/2.1.0/data-sources/object-storage#read-another-bucket"><span class="dwork-mark"><img src="/logos/googlecloudstorage.svg" alt=""></span><span class="dwork-name">Google Cloud Storage</span><span class="dwork-tag">gs://</span></a>
       <a class="dwork" href="docs/2.1.0/data-sources/object-storage#read-another-bucket"><span class="dwork-mark"><img src="/logos/azure-storage.svg" alt=""></span><span class="dwork-name">Azure Blob Storage</span><span class="dwork-tag">az://</span></a>
       <a class="dwork" href="docs/2.1.0/data-sources/sql-databases"><span class="dwork-mark"><img src="/logos/postgresql.svg" alt=""></span><span class="dwork-name">PostgreSQL and MySQL</span><span class="dwork-tag">federated</span></a>
-      <a class="dwork" href="docs/2.1.0/data-sources/erddap"><span class="dwork-mark">ED</span><span class="dwork-name">ERDDAP</span><span class="dwork-tag">tabledap</span></a>
+      <a class="dwork" href="docs/2.1.0/data-sources/erddap"><span class="dwork-mark">ED</span><span class="dwork-name">ERDDAP</span><span class="dwork-tag">tabledap, beta</span></a>
       <a class="dwork" href="docs/2.1.0/data-sources/remote-tables"><span class="dwork-mark"><img src="/beacon-logo-small.png" alt=""></span><span class="dwork-name">Other Beacon servers</span><span class="dwork-tag">REMOTE, ATTACH</span></a>
     </div>
   </div>
@@ -258,7 +258,7 @@ df
     <span class="dtile-text"><code>CREATE FUNCTION</code> saves an expression as a function.</span>
   </a>
   <a class="dtile" href="docs/2.1.0/data-sources/erddap">
-    <span class="dtile-title">ERDDAP tables</span>
+    <span class="dtile-title">ERDDAP tables (beta)</span>
     <span class="dtile-text">Read an ERDDAP tabledap dataset as a table.</span>
   </a>
   <a class="dtile" href="docs/2.1.0/formats/netcdf-reference#ragged-files">

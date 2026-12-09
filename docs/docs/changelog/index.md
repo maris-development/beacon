@@ -17,8 +17,8 @@ change.
 
 - **SQL functions.** `CREATE FUNCTION` makes a function from one scalar expression. Functions
   survive a restart. See [CREATE FUNCTION](/docs/2.1.0/sql/create-function).
-- **ERDDAP tables.** `STORED AS ERDDAP` reads an ERDDAP tabledap dataset. Beacon sends filters and
-  columns to ERDDAP. See [ERDDAP](/docs/2.1.0/data-sources/erddap) and
+- **ERDDAP tables (beta).** `STORED AS ERDDAP` reads an ERDDAP tabledap dataset. Beacon sends filters and
+  columns to ERDDAP. This feature can change in a new release. See [ERDDAP](/docs/2.1.0/data-sources/erddap) and
   [Coming from ERDDAP](/docs/2.1.0/coming-from-erddap).
 - **Ragged NetCDF files.** `STORED AS NC` and `read_netcdf` read a file with CF contiguous ragged
   arrays, for example a World Ocean Database file. See

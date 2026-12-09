@@ -63,7 +63,7 @@ into the datasets directory.
 | [An Icechunk repository](/docs/2.1.0/formats/icechunk#as-an-external-table) | `ICECHUNK` | `'sst/repo'` |
 | [A PostgreSQL or MySQL table](/docs/2.1.0/data-sources/sql-databases#as-an-external-table) | `POSTGRES`, `MYSQL` | `'public.orders'` |
 | [A table on another Beacon server](/docs/2.1.0/data-sources/remote-tables#as-an-external-table) | `REMOTE` | `'beacon://other-beacon:32011/orders'` |
-| [An ERDDAP tabledap dataset](/docs/2.1.0/data-sources/erddap#as-an-external-table) | `ERDDAP` | `'https://host/erddap/tabledap/<id>'` |
+| [An ERDDAP tabledap dataset](/docs/2.1.0/data-sources/erddap#as-an-external-table) (beta) | `ERDDAP` | `'https://host/erddap/tabledap/<id>'` |
 
 Each link opens the external table section of that type. The section gives the `LOCATION` rules,
 the `OPTIONS` keys and examples. See

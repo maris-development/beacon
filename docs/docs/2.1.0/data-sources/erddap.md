@@ -1,4 +1,14 @@
-# ERDDAP <Badge type="tip" text="New in 2.1" />
+---
+description: Beta. Read an ERDDAP tabledap dataset as an external table. Beacon sends the column list and the filters to ERDDAP.
+---
+
+# ERDDAP <Badge type="warning" text="beta" /> <Badge type="tip" text="New in 2.1" />
+
+::: warning Beta. In development
+ERDDAP tables are in development. The options, the column types and the pushdown rules can change
+in a new release without notice. Do not build production workflows on them yet. Report problems in
+the [Beacon issue tracker](https://github.com/maris-development/beacon/issues).
+:::
 
 Beacon reads tabledap datasets from an ERDDAP server.
 An ERDDAP dataset is available as an external table only.

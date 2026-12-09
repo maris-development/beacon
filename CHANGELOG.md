@@ -67,7 +67,7 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `COMMENT ON FUNCTION` complete the set. `SHOW FUNCTIONS` shows the argument names and the comment.
   Functions survive a restart. Only the admin can create or drop one, and any user can call it.
   ([#597](https://github.com/maris-development/beacon/issues/597))
-- **ERDDAP tables.** `CREATE EXTERNAL TABLE t STORED AS ERDDAP LOCATION 'https://host/erddap/tabledap/<id>'`
+- **ERDDAP tables (beta).** `CREATE EXTERNAL TABLE t STORED AS ERDDAP LOCATION 'https://host/erddap/tabledap/<id>'`
   reads an ERDDAP tabledap dataset. Beacon sends filters and columns to ERDDAP. The ERDDAP
   attributes are table and column metadata, and `title`, `long_name` and `units` give the comments.
 - **NetCDF attributes on write.** `combine_attrs` on a `netcdf` output writes a `<variable>.<attribute>`
