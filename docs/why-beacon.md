@@ -249,6 +249,6 @@ CSV or ODV. See [How it works](/docs/2.1.0/how-it-works).
 | | |
 |---|---|
 | **Try it. No setup** | [Query the public server](/docs/2.1.0/quickstart#query-the-public-node) |
-| **Deploy a server** | [Quick Start](/docs/2.1.0/quickstart#deploy-a-server) · [Getting Started](/docs/2.1.0/getting-started) |
+| **Deploy a server** | [Quick Start](/docs/2.1.0/quickstart#deploy-a-server) · [Deploy a Server](/docs/2.1.0/getting-started) |
 | **See the full model** | [Introduction](/docs/2.1.0/introduction) |
 | **Move from Python** | [Coming from xarray](/docs/2.1.0/coming-from-xarray) |

@@ -29,6 +29,18 @@ FROM read_netcdf('ctd/*.nc')
 WHERE temperature > 20;
 ```
 
+## The datasets directory
+
+A server reads its files from the
+[datasets directory](/docs/2.1.0/server/datasets#the-datasets-directory). This is the directory
+that you mount into the server, or the S3 bucket that you connect at startup. **Every path in a
+query is relative to the datasets directory.** The same SQL thus runs against a test server and
+against the production server:
+
+```sql
+SELECT * FROM read_parquet('obs/*.parquet') LIMIT 10;
+```
+
 ## Catalogs, schemas, and tables
 
 Beacon has a catalog with an information schema. There are several table types. You query all of
@@ -44,6 +56,25 @@ them in the same way:
 - **Remote tables and catalogs**: tables on *another* Beacon. Beacon reaches them over Flight SQL and
   pushes filters, joins and aggregates down. See
   [`ATTACH`](/docs/2.1.0/sql/remote-tables).
+
+A path in a read function suits an ad-hoc query. For anything you run twice, give the data a name:
+
+| Kind | What it is | Beacon stores |
+|---|---|---|
+| [External table](/docs/2.1.0/data-sources/external-tables) | A name over files in the datasets directory or in another bucket | The definition |
+| [View](/docs/2.1.0/sql/create-view) | A saved query | The definition |
+| [Materialized view](/docs/2.1.0/sql/create-materialized-view) | A saved query, with its result kept and refreshed | The definition and the rows |
+| [Managed table](/docs/2.1.0/sql/managed-tables) | A table Beacon owns and writes | The rows |
+
+```sql
+CREATE EXTERNAL TABLE obs STORED AS PARQUET LOCATION 'obs/**/*.parquet';
+CREATE VIEW warm AS SELECT * FROM obs WHERE temperature > 20;
+CREATE MATERIALIZED VIEW warm_cached AS SELECT * FROM obs WHERE temperature > 20;
+CREATE TABLE curated AS SELECT * FROM obs WHERE qc_flag = 1;
+```
+
+Only a managed table accepts `INSERT`, `UPDATE` and `DELETE`. The other three read from files that
+stay exactly as they are.
 
 ## The `beacon.db` file
 
@@ -77,5 +108,6 @@ HTTP API. The web UI and the SDKs send this payload. Both forms compile to the s
 ## Auth
 
 Beacon has role-based access control with users, roles and grants. It controls who reads which
-table and which path. Grants deny first: a deny always wins over a grant. See
+table and which path. Grants deny first: a deny always wins over a grant. The server keeps the
+users, roles and grants in a second file, `beacon-auth.json`, next to `beacon.db`. See
 [Access Control](/docs/2.1.0/security/access-control).

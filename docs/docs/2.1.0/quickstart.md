@@ -59,8 +59,16 @@ Copy supported files into `./datasets`. Supported files include `.parquet`, `.nc
 Beacon now serves on [http://localhost:5001](http://localhost:5001). That page is the home page. It
 links to the admin UI, the API docs and this documentation.
 
-Open the admin UI at [http://localhost:5001/admin](http://localhost:5001/admin) and log in with
-the credentials above. It lists the datasets it found and gives you a query editor.
+Open the [admin UI](/docs/2.1.0/connect/web-admin-ui) at
+[http://localhost:5001/admin](http://localhost:5001/admin) and log in with the credentials above.
+It lists the datasets it found and gives you a query editor.
+
+::: tip SELinux hosts
+On a host with SELinux, such as Fedora or RHEL, add `:z` to each bind mount. An example is
+`-v ./tables:/beacon/data/tables:z`. Without the flag, Beacon logs `Permission denied` on the
+mounted folders. See
+[Troubleshooting](/docs/2.1.0/troubleshooting#the-container-reports-permission-denied-on-a-mounted-folder).
+:::
 
 ::: info Paths are relative to the datasets directory
 That mounted `./datasets` directory **is** the root, so a file at `./datasets/obs/a.parquet` is
@@ -70,8 +78,8 @@ names this [datasets directory](/docs/2.1.0/server/datasets#the-datasets-directo
 :::
 
 That command starts one server. Put it on a workstation to try it. The same image runs in production
-behind a real archive. Continue to **[Getting Started](/docs/2.1.0/getting-started)** for Docker
-Compose, an S3 store, access control and performance.
+behind a real archive. Continue to **[Deploy a Server](/docs/2.1.0/getting-started)** for Docker
+Compose, an S3 store and Kubernetes.
 
 ## Query a server
 
@@ -92,6 +100,7 @@ SQL puts text in single quotes. Double quotes name a column. The heredoc (`<<'EO
 JSON as it is, so the single quotes need no escape.
 
 Set `output.format` to `parquet`, `netcdf` or `ipc` to get the result in that format instead.
+The interactive API docs are at <http://localhost:5001/swagger/>.
 
 From Python, use the client. You then write no HTTP request by hand:
 
@@ -192,7 +201,7 @@ catalog.
 
 | | |
 |---|---|
-| **Run it properly** | [Getting Started](/docs/2.1.0/getting-started) · [Configuration](/docs/2.1.0/server/configuration) |
+| **Run it properly** | [Deploy a Server](/docs/2.1.0/getting-started) · [Configuration](/docs/2.1.0/server/configuration) |
 | **Name your data** | [Server Setup](/docs/2.1.0/server/) |
 | **Write queries** | [SQL Reference](/docs/2.1.0/sql/) |
 | **Coming from Python** | [Coming from xarray](/docs/2.1.0/coming-from-xarray) |

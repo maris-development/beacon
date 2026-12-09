@@ -340,7 +340,6 @@ export default defineConfig({
               link: '/docs/2.1.0/getting-started',
               collapsed: true,
               items: [
-                { text: 'Docker', link: '/docs/2.1.0/getting-started#quick-start' },
                 { text: 'Local', link: '/docs/2.1.0/getting-started#local' },
                 { text: 'S3 / Object Storage', link: '/docs/2.1.0/getting-started#s3-compatible-object-storage' },
                 { text: 'Kubernetes', link: '/docs/2.1.0/getting-started#kubernetes' },

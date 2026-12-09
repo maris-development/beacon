@@ -95,4 +95,4 @@ change who reaches the engine, not what it does. The planner, the readers, the f
 dialect are the same on every transport.
 
 See [Access Control](/docs/2.1.0/security/access-control) for the grant model, and
-[Getting Started](/docs/2.1.0/getting-started) to run a server.
+[Deploy a Server](/docs/2.1.0/getting-started) to run a server.
