@@ -94,6 +94,79 @@ async fn a_streamed_query_logs_its_start_and_its_end_with_its_id() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_start_event_holds_the_sql_text_one_time() {
+    logs();
+    let rt = runtime("query-logs-sql-text").await;
+
+    let result = rt
+        .runtime
+        .run_query(
+            sql("SELECT v AS sql_text_marker\nFROM (VALUES (1)) AS t(v)"),
+            rt.admin(),
+        )
+        .await
+        .expect("the query runs");
+    let query_id = result.query_id;
+    let _: Vec<_> = result
+        .into_record_stream()
+        .expect("a row stream")
+        .try_collect()
+        .await
+        .expect("the stream drains");
+
+    let lines = lines_of(query_id);
+    let with_text: Vec<_> = lines.iter().filter(|l| l.contains("sql_text_marker")).collect();
+    assert_eq!(with_text.len(), 1, "one line holds the text:\n{lines:#?}");
+    assert!(with_text[0].contains("query started"), "{}", with_text[0]);
+    assert!(
+        with_text[0].contains(r#"sql="SELECT v AS sql_text_marker\nFROM (VALUES (1)) AS t(v)""#),
+        "the text is one escaped field: {}",
+        with_text[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_that_does_not_parse_logs_its_text() {
+    logs();
+    let rt = runtime("query-logs-no-parse").await;
+
+    rt.runtime
+        .run_query(sql("SELEC no_parse_log_marker"), rt.admin())
+        .await
+        .err()
+        .expect("the query fails");
+
+    let text = String::from_utf8(logs().0.lock().clone()).unwrap();
+    assert!(
+        text.lines().any(|l| l.contains("query started")
+            && l.contains(r#"sql="SELEC no_parse_log_marker""#)),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_query_logs_its_body_in_the_query_field() {
+    logs();
+    let rt = runtime("query-logs-json").await;
+
+    // The table does not exist. The start event comes before the plan.
+    let query: Query = serde_json::from_value(serde_json::json!({
+        "select": [{ "column": "json_log_marker" }],
+        "from": "no_such_table_for_json_logs"
+    }))
+    .expect("a JSON query");
+    let _ = rt.runtime.run_query(query, rt.admin()).await;
+
+    let text = String::from_utf8(logs().0.lock().clone()).unwrap();
+    assert!(
+        text.lines().any(|l| l.contains("query started")
+            && l.contains("query=")
+            && l.contains("json_log_marker")),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_result_logs_a_cancel() {
     logs();
     let rt = runtime("query-logs-cancel").await;
