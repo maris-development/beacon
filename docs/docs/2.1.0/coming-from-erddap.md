@@ -1,8 +1,13 @@
 ---
-description: Use Beacon next to ERDDAP. Read ERDDAP tabledap datasets as tables, translate a tabledap request to SQL, and combine ERDDAP data with other data.
+description: Beta. Use Beacon next to ERDDAP. Read ERDDAP tabledap datasets as tables, translate a tabledap request to SQL, and combine ERDDAP data with other data.
 ---
 
-# Coming from ERDDAP
+# Coming from ERDDAP <Badge type="warning" text="beta" />
+
+::: warning Beta. In development
+ERDDAP tables are in development. They can change in a new release without notice. See
+[ERDDAP data source](/docs/2.1.0/data-sources/erddap).
+:::
 
 If you know ERDDAP, you know most of the ideas of Beacon. A tabledap dataset is a table. A
 constraint in the URL is a `WHERE` clause. Beacon does not replace ERDDAP. Beacon reads an ERDDAP
