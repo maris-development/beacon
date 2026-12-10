@@ -101,10 +101,18 @@ pub(crate) fn checked_plan(
     }))
 }
 
-/// Puts the nd nodes on `plan`, the plugin scan of the columns `projection` of `encoded`.
+/// Gives the columns that the plugin scan reads for the query columns `projection`.
 ///
-/// The output has the element types, broadcast to rows. `grid` gives the grid of each
-/// nd record batch.
+/// A query of no column, such as `COUNT(*)`, reads all columns. The grid needs them.
+pub(crate) fn scan_columns(projection: Option<&Vec<usize>>) -> Option<&Vec<usize>> {
+    projection.filter(|indices| !indices.is_empty())
+}
+
+/// Puts the nd nodes on `plan`, the plugin scan of the columns
+/// `scan_columns(projection)` of `encoded`.
+///
+/// The output has the element types of the columns `projection`, broadcast to rows.
+/// `grid` gives the grid of each nd record batch.
 pub(crate) fn nd_plan(
     table: &str,
     encoded: &Schema,
@@ -112,30 +120,18 @@ pub(crate) fn nd_plan(
     plan: Arc<dyn ExecutionPlan>,
     grid: &GridMode,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let want = match projection {
+    let want = match scan_columns(projection) {
         Some(indices) => encoded.project(indices)?,
         None => encoded.clone(),
     };
     let plan = checked_plan(table, &want, plan)?;
-    let source = Arc::new(NdSourceExec::try_new_with_grid(plan, grid.clone(), table)?);
-    Ok(Arc::new(NdBroadcastExec::try_new(source)?))
-}
-
-/// Puts the nd nodes on `plan`, the plugin scan of all columns of `encoded`, for a
-/// scan that reads no column, such as `COUNT(*)`.
-///
-/// The output has no column. Its rows are the rows of the broadcast, so the nd nodes
-/// count them and no column gets its values.
-pub(crate) fn nd_row_plan(
-    table: &str,
-    encoded: &Schema,
-    plan: Arc<dyn ExecutionPlan>,
-    grid: &GridMode,
-) -> Result<Arc<dyn ExecutionPlan>> {
-    let plan = checked_plan(table, encoded, plan)?;
-    let source = Arc::new(NdSourceExec::try_new_with_grid(plan, grid.clone(), table)?);
-    let no_column = Arc::new(NdProjectionExec::try_new(source, Vec::new())?);
-    Ok(Arc::new(NdBroadcastExec::try_new(no_column)?))
+    let mut nd: Arc<dyn ExecutionPlan> =
+        Arc::new(NdSourceExec::try_new_with_grid(plan, grid.clone(), table)?);
+    if projection.is_some_and(|indices| indices.is_empty()) {
+        // Drop the grid columns, so the broadcast gives rows of no column.
+        nd = Arc::new(NdProjectionExec::try_new(nd, Vec::new())?);
+    }
+    Ok(Arc::new(NdBroadcastExec::try_new(nd)?))
 }
 
 /// Passes the batches of a plugin scan, and fails on a batch with other columns than

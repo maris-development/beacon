@@ -18,7 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
-use crate::nd::{TableKind, detect_kind, nd_plan, nd_row_plan};
+use crate::nd::{TableKind, detect_kind, nd_plan, scan_columns};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -149,13 +149,9 @@ impl TableProvider for PluginTable {
             return self.inner.scan(state, projection, &sent, limit).await;
         };
         let table = &self.definition.name;
-        if projection.is_some_and(|indices| indices.is_empty()) {
-            // A scan of no column needs all columns for the grid.
-            let plan = self.inner.scan(state, None, &sent, None).await?;
-            return nd_row_plan(table, encoded, plan, grid);
-        }
         // A limit in the plugin counts nd batches, so it does not go there.
-        let plan = self.inner.scan(state, projection, &sent, None).await?;
+        let read = scan_columns(projection);
+        let plan = self.inner.scan(state, read, &sent, None).await?;
 
         nd_plan(table, encoded, projection, plan, grid)
     }
