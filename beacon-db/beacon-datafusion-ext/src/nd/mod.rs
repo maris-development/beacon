@@ -7,6 +7,7 @@
 pub use beacon_nd_encoding::{array, batch, dimensions, encoding};
 
 pub use beacon_nd_encoding::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
+pub use beacon_nd_encoding::{GridMode, decode_row_on_grid};
 pub use beacon_nd_encoding::encoding::{
     decode_nd_record_batch, encode_flat_batch_as_nd, encode_nd_record_batch, encoded_schema,
     infer_target, is_nd_encoded, logical_schema, nd_encoded_field, nd_encoded_field_of,

@@ -12,7 +12,7 @@ use datafusion::logical_expr::CreateExternalTable;
 use datafusion::prelude::SessionContext;
 
 use crate::install::InstalledTableTypes;
-use crate::table::create_plugin_table;
+use crate::table::restore_plugin_table;
 
 /// The persisted configuration of a plugin table.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -80,7 +80,7 @@ impl TableDefinition for PluginTableDefinition {
             .get_extension::<InstalledTableTypes>()
             .ok_or_else(|| anyhow::anyhow!("plugin table types are not set up in this session"))?;
         let cmd = self.to_command()?;
-        create_plugin_table(&state, &installed, &cmd)
+        restore_plugin_table(&state, &installed, &cmd)
             .await?
             .ok_or_else(|| {
                 anyhow::anyhow!(
