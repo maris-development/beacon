@@ -25,7 +25,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 - **Nd plugin tables refuse columns with no common grid.** A plugin table with `beacon.nd` columns
   of different dimensions gave the cross product of those dimensions. Such a query now fails,
-  until the table has one of the grid options.
+  until the table has one of the grid options. The check uses the columns of the query, so
+  `SELECT lat, lon` with `lat(lat)` and `lon(lon)` fails, and `COUNT(*)` fails on a table with
+  columns of different grids.
 
 ### Fixed
 

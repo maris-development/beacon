@@ -17,7 +17,7 @@ use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 
 use crate::definition::PluginTableDefinition;
-use crate::filters::pushable;
+use crate::filters::{null_strict, pushable};
 use crate::install::InstalledTableTypes;
 use crate::nd::{NdGridCountExec, TableKind, checked_plan, detect_kind, nd_plan};
 
@@ -51,6 +51,21 @@ impl PluginTable {
             self.definition.name,
             self.plugin
         )
+    }
+
+    /// True when `filter` can go to the plugin.
+    ///
+    /// A grid mode that gives nulls for a column changes values after the plugin scan,
+    /// so only a filter that a null cannot make true goes to the plugin then.
+    fn sends(&self, filter: &Expr) -> bool {
+        let gives_nulls = matches!(
+            &self.kind,
+            TableKind::Nd {
+                grid: Ok(GridMode::Inferred | GridMode::Given { .. }),
+                ..
+            }
+        );
+        pushable(filter) && (!gives_nulls || null_strict(filter))
     }
 
     /// The grid mode of an nd table, and `None` for a flat table.
@@ -144,7 +159,7 @@ impl TableProvider for PluginTable {
         &self,
         filters: &[&Expr],
     ) -> Result<Vec<TableProviderFilterPushDown>> {
-        let sent: Vec<&Expr> = filters.iter().copied().filter(|f| pushable(f)).collect();
+        let sent: Vec<&Expr> = filters.iter().copied().filter(|f| self.sends(f)).collect();
         let answers = match self.inner.supports_filters_pushdown(&sent) {
             Ok(answers) => answers,
             Err(error) => {
@@ -165,7 +180,7 @@ impl TableProvider for PluginTable {
         // Put the plugin answers back in the input order.
         Ok(filters
             .iter()
-            .map(|filter| match pushable(filter) {
+            .map(|filter| match self.sends(filter) {
                 true => answers
                     .next()
                     .unwrap_or(TableProviderFilterPushDown::Unsupported),
@@ -183,7 +198,7 @@ impl TableProvider for PluginTable {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
-        let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
+        let sent: Vec<Expr> = filters.iter().filter(|f| self.sends(f)).cloned().collect();
         let TableKind::Nd { encoded, .. } = &self.kind else {
             return self.inner.scan(state, projection, &sent, limit).await;
         };

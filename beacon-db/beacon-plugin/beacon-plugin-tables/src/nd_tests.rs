@@ -768,3 +768,29 @@ async fn the_plan_shows_the_grid_mode() {
     let plan = sql_rows(&ctx, "EXPLAIN SELECT lat FROM t").await.join("\n");
     assert!(plan.contains("NdSourceExec: grid=strict"), "{plan}");
 }
+
+/// The count of filters that the plugin got in the last scan of `sql`.
+async fn filters_sent(options: &str, sql: &str) -> usize {
+    let factory = profiles();
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session_with(factory, options).await.unwrap();
+    sql_rows(&ctx, sql).await;
+    let sent = probe.filters.lock().unwrap();
+    *sent.last().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_gives_nulls_keeps_null_filters_from_the_plugin() {
+    let null_filter = "SELECT pres FROM t WHERE param IS NULL";
+    let value_filter = "SELECT pres FROM t WHERE pres > 2";
+    for options in [
+        "'skip_inferred_unbroadcastable' 'true'",
+        "'read_dimensions' 'prof,level'",
+    ] {
+        assert_eq!(filters_sent(options, null_filter).await, 0, "{options}");
+        assert_eq!(filters_sent(options, value_filter).await, 1, "{options}");
+    }
+    // The strict modes change no value, so each filter goes to the plugin.
+    let strict = "'skip_unbroadcastable' 'true'";
+    assert_eq!(filters_sent(strict, "SELECT pres FROM t WHERE pres IS NULL").await, 1);
+}
