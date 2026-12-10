@@ -15,3 +15,4 @@ pub mod grid;
 pub use array::NdArrowArray;
 pub use batch::NdRecordBatch;
 pub use dimensions::{Dimension, Dimensions};
+pub use grid::{GridMode, decode_row_on_grid};
