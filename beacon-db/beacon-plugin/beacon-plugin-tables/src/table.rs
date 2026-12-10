@@ -61,26 +61,11 @@ impl PluginTable {
         let gives_nulls = matches!(
             &self.kind,
             TableKind::Nd {
-                grid: Ok(GridMode::Inferred | GridMode::Given { .. }),
+                grid: GridMode::Inferred | GridMode::Given { .. },
                 ..
             }
         );
         pushable(filter) && (!gives_nulls || null_strict(filter))
-    }
-
-    /// The grid mode of an nd table, and `None` for a flat table.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the grid options of the table do not go together.
-    fn grid(&self) -> Result<Option<&GridMode>> {
-        match &self.kind {
-            TableKind::Flat => Ok(None),
-            TableKind::Nd { grid: Ok(grid), .. } => Ok(Some(grid)),
-            TableKind::Nd {
-                grid: Err(message), ..
-            } => plan_err!("table '{}': {message}", self.definition.name),
-        }
     }
 }
 
@@ -96,42 +81,19 @@ pub async fn create_plugin_table(
     installed: &InstalledTableTypes,
     cmd: &CreateExternalTable,
 ) -> anyhow::Result<Option<Arc<dyn TableProvider>>> {
-    let Some(table) = build_plugin_table(state, installed, cmd).await? else {
-        return Ok(None);
-    };
-    table.grid()?;
-    Ok(Some(Arc::new(table)))
-}
-
-/// As [`create_plugin_table`], for a persisted table. An error in the grid options
-/// waits for the first scan, so the table still loads.
-pub(crate) async fn restore_plugin_table(
-    state: &SessionState,
-    installed: &InstalledTableTypes,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<Option<Arc<dyn TableProvider>>> {
-    let table = build_plugin_table(state, installed, cmd).await?;
-    Ok(table.map(|table| Arc::new(table) as Arc<dyn TableProvider>))
-}
-
-async fn build_plugin_table(
-    state: &SessionState,
-    installed: &InstalledTableTypes,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<Option<PluginTable>> {
     let Some((plugin, table_type)) = installed.find(&cmd.file_type) else {
         return Ok(None);
     };
     let definition = PluginTableDefinition::from_command(cmd, table_type.name())?;
     let inner = table_type.factory().create(state, cmd).await?;
     let kind = detect_kind(&definition.name, &inner.schema(), &definition.options)?;
-    Ok(Some(PluginTable {
+    Ok(Some(Arc::new(PluginTable {
         definition,
         plugin,
         installed: table_type.installed_flag(),
         inner,
         kind,
-    }))
+    })))
 }
 
 #[async_trait]
@@ -199,11 +161,8 @@ impl TableProvider for PluginTable {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
         let sent: Vec<Expr> = filters.iter().filter(|f| self.sends(f)).cloned().collect();
-        let TableKind::Nd { encoded, .. } = &self.kind else {
+        let TableKind::Nd { encoded, grid, .. } = &self.kind else {
             return self.inner.scan(state, projection, &sent, limit).await;
-        };
-        let Some(grid) = self.grid()? else {
-            return plan_err!("an nd table has a grid mode");
         };
         let table = &self.definition.name;
         if projection.is_some_and(|indices| indices.is_empty()) {

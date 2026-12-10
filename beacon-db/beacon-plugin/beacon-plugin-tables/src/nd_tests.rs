@@ -739,22 +739,20 @@ async fn a_bad_bool_fails_at_create() {
     assert!(error.contains("has the value 'maybe'"), "{error}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restored_table_with_two_options_fails_in_the_scan() {
-    let (ctx, installed) = nd_context(NdProbeFactory::new(1));
-    let sql = "CREATE EXTERNAL TABLE t STORED AS ndprobe LOCATION 'x' \
-               OPTIONS ('skip_unbroadcastable' 'true', 'read_dimensions' 'lat')";
-    let cmd = command(&ctx, sql).await;
-    let table = crate::table::restore_plugin_table(&ctx.state(), &installed, &cmd)
-        .await
-        .unwrap()
-        .unwrap();
-    ctx.register_table("t", table).unwrap();
-    for sql in ["SELECT lat FROM t", "SELECT COUNT(*) FROM t"] {
-        let error = sql_error(&ctx, sql).await;
-        assert!(error.contains("table 't'"), "{error}");
-        assert!(error.contains("are both enabled"), "{error}");
-    }
+#[test]
+fn an_nd_schema_with_two_options_is_an_error() {
+    let options = HashMap::from([
+        ("skip_unbroadcastable".to_string(), "true".to_string()),
+        ("read_dimensions".to_string(), "lat".to_string()),
+    ]);
+    let encoded = encoded_schema(&logical());
+    let error = detect_kind("t", &encoded, &options)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("table 't'"), "{error}");
+    assert!(error.contains("are both enabled"), "{error}");
+    // A flat table does not read these options.
+    assert!(detect_kind("t", &logical(), &options).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

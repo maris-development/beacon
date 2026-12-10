@@ -31,12 +31,11 @@ pub(crate) enum TableKind {
     /// Normal Arrow columns.
     Flat,
     /// `beacon.nd` columns: `encoded` is the plugin schema at `CREATE`, and `logical`
-    /// has its element types. `grid` is the grid mode of the table options, or the
-    /// error text of those options.
+    /// has its element types. `grid` is the grid mode of the table options.
     Nd {
         encoded: SchemaRef,
         logical: SchemaRef,
-        grid: std::result::Result<GridMode, String>,
+        grid: GridMode,
     },
 }
 
@@ -44,7 +43,7 @@ pub(crate) enum TableKind {
 ///
 /// A table is nd when each column is a `beacon.nd` field. A schema with `beacon.nd`
 /// columns and other columns is an error. Only an nd table reads the grid options of
-/// `options`, and an error in them stays in the kind.
+/// `options`, and an error in them is an error here.
 pub(crate) fn detect_kind(
     table: &str,
     schema: &Schema,
@@ -56,7 +55,7 @@ pub(crate) fn detect_kind(
         (true, None) => Ok(TableKind::Nd {
             encoded: Arc::new(schema.clone()),
             logical: logical_schema(schema)?,
-            grid: grid_mode(options),
+            grid: grid_mode(options).or_else(|message| plan_err!("table '{table}': {message}"))?,
         }),
         (true, Some(field)) => plan_err!(
             "table '{table}': column '{}' is not a `beacon.nd` column, and other columns are. \
