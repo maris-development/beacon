@@ -778,17 +778,15 @@ async fn filters_sent(options: &str, sql: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mode_that_gives_nulls_keeps_null_filters_from_the_plugin() {
-    let null_filter = "SELECT pres FROM t WHERE param IS NULL";
-    let value_filter = "SELECT pres FROM t WHERE pres > 2";
+async fn each_grid_mode_sends_the_filters_to_the_plugin() {
     for options in [
+        "'skip_unbroadcastable' 'true'",
         "'skip_inferred_unbroadcastable' 'true'",
         "'read_dimensions' 'prof,level'",
     ] {
-        assert_eq!(filters_sent(options, null_filter).await, 0, "{options}");
-        assert_eq!(filters_sent(options, value_filter).await, 1, "{options}");
+        for filter in ["param IS NULL", "pres > 2"] {
+            let sql = format!("SELECT pres FROM t WHERE {filter}");
+            assert_eq!(filters_sent(options, &sql).await, 1, "{options}: {filter}");
+        }
     }
-    // The strict modes change no value, so each filter goes to the plugin.
-    let strict = "'skip_unbroadcastable' 'true'";
-    assert_eq!(filters_sent(strict, "SELECT pres FROM t WHERE pres IS NULL").await, 1);
 }

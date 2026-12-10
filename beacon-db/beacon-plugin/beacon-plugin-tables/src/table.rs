@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use beacon_datafusion_ext::nd::GridMode;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{Statistics, plan_err};
@@ -17,9 +16,9 @@ use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 
 use crate::definition::PluginTableDefinition;
-use crate::filters::{null_strict, pushable};
+use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
-use crate::nd::{NdGridCountExec, TableKind, checked_plan, detect_kind, nd_plan};
+use crate::nd::{TableKind, detect_kind, nd_plan, nd_row_plan};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -51,21 +50,6 @@ impl PluginTable {
             self.definition.name,
             self.plugin
         )
-    }
-
-    /// True when `filter` can go to the plugin.
-    ///
-    /// A grid mode that gives nulls for a column changes values after the plugin scan,
-    /// so only a filter that a null cannot make true goes to the plugin then.
-    fn sends(&self, filter: &Expr) -> bool {
-        let gives_nulls = matches!(
-            &self.kind,
-            TableKind::Nd {
-                grid: GridMode::Inferred | GridMode::Given { .. },
-                ..
-            }
-        );
-        pushable(filter) && (!gives_nulls || null_strict(filter))
     }
 }
 
@@ -121,7 +105,7 @@ impl TableProvider for PluginTable {
         &self,
         filters: &[&Expr],
     ) -> Result<Vec<TableProviderFilterPushDown>> {
-        let sent: Vec<&Expr> = filters.iter().copied().filter(|f| self.sends(f)).collect();
+        let sent: Vec<&Expr> = filters.iter().copied().filter(|f| pushable(f)).collect();
         let answers = match self.inner.supports_filters_pushdown(&sent) {
             Ok(answers) => answers,
             Err(error) => {
@@ -142,7 +126,7 @@ impl TableProvider for PluginTable {
         // Put the plugin answers back in the input order.
         Ok(filters
             .iter()
-            .map(|filter| match self.sends(filter) {
+            .map(|filter| match pushable(filter) {
                 true => answers
                     .next()
                     .unwrap_or(TableProviderFilterPushDown::Unsupported),
@@ -160,16 +144,15 @@ impl TableProvider for PluginTable {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
-        let sent: Vec<Expr> = filters.iter().filter(|f| self.sends(f)).cloned().collect();
+        let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
         let TableKind::Nd { encoded, grid, .. } = &self.kind else {
             return self.inner.scan(state, projection, &sent, limit).await;
         };
         let table = &self.definition.name;
         if projection.is_some_and(|indices| indices.is_empty()) {
-            // A scan of no column needs all columns for the grid size.
+            // A scan of no column needs all columns for the grid.
             let plan = self.inner.scan(state, None, &sent, None).await?;
-            let plan = checked_plan(table, encoded, plan)?;
-            return Ok(Arc::new(NdGridCountExec::new(plan, grid.clone(), table)));
+            return nd_row_plan(table, encoded, plan, grid);
         }
         // A limit in the plugin counts nd batches, so it does not go there.
         let plan = self.inner.scan(state, projection, &sent, None).await?;

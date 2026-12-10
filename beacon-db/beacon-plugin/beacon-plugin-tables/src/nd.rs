@@ -3,27 +3,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use beacon_datafusion_ext::nd::encoding::{is_nd_encoded, logical_schema, nd_batch_count};
-use beacon_datafusion_ext::nd::{GridMode, decode_row_on_grid};
-use beacon_nd_execution::exec::{NdBroadcastExec, NdSourceExec};
-use datafusion::arrow::array::{RecordBatch, RecordBatchOptions};
+use beacon_datafusion_ext::nd::GridMode;
+use beacon_datafusion_ext::nd::encoding::{is_nd_encoded, logical_schema};
+use beacon_nd_execution::exec::{NdBroadcastExec, NdProjectionExec, NdSourceExec};
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
-use datafusion::physical_plan::metrics::{
-    Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet,
-};
 
 use crate::grid::grid_mode;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{exec_err, plan_err};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
-use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
-    PlanProperties, SendableRecordBatchStream,
+    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
 };
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 
 /// What the scan of a plugin table returns.
 #[derive(Debug, Clone)]
@@ -126,6 +121,23 @@ pub(crate) fn nd_plan(
     Ok(Arc::new(NdBroadcastExec::try_new(source)?))
 }
 
+/// Puts the nd nodes on `plan`, the plugin scan of all columns of `encoded`, for a
+/// scan that reads no column, such as `COUNT(*)`.
+///
+/// The output has no column. Its rows are the rows of the broadcast, so the nd nodes
+/// count them and no column gets its values.
+pub(crate) fn nd_row_plan(
+    table: &str,
+    encoded: &Schema,
+    plan: Arc<dyn ExecutionPlan>,
+    grid: &GridMode,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let plan = checked_plan(table, encoded, plan)?;
+    let source = Arc::new(NdSourceExec::try_new_with_grid(plan, grid.clone(), table)?);
+    let no_column = Arc::new(NdProjectionExec::try_new(source, Vec::new())?);
+    Ok(Arc::new(NdBroadcastExec::try_new(no_column)?))
+}
+
 /// Passes the batches of a plugin scan, and fails on a batch with other columns than
 /// the plan reports. The nd decode trusts the columns of each batch.
 ///
@@ -196,130 +208,5 @@ impl ExecutionPlan for NdBatchCheckExec {
             Ok(batch)
         });
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
-    }
-}
-
-/// The scan of an nd table that reads no column, such as `COUNT(*)`.
-///
-/// The input is the plugin scan of all columns. Each nd batch becomes a batch of no
-/// column, with the grid size as its row count. `grid` gives the grid of each nd batch.
-#[derive(Debug, Clone)]
-pub(crate) struct NdGridCountExec {
-    input: Arc<dyn ExecutionPlan>,
-    properties: Arc<PlanProperties>,
-    grid: GridMode,
-    table: Arc<str>,
-    metrics: ExecutionPlanMetricsSet,
-}
-
-impl NdGridCountExec {
-    pub(crate) fn new(input: Arc<dyn ExecutionPlan>, grid: GridMode, table: &str) -> Self {
-        let schema = Arc::new(Schema::empty());
-        let partitions = input.output_partitioning().partition_count();
-        let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(schema),
-            Partitioning::UnknownPartitioning(partitions),
-            input.pipeline_behavior(),
-            input.boundedness(),
-        ));
-        Self {
-            input,
-            properties,
-            grid,
-            table: table.into(),
-            metrics: ExecutionPlanMetricsSet::new(),
-        }
-    }
-}
-
-/// One batch of no column for each nd batch in `batch`, with the grid size as its row
-/// count. A batch that `grid` skips adds one to `skipped`.
-fn count_on_grid(
-    batch: &RecordBatch,
-    schema: &SchemaRef,
-    grid: &GridMode,
-    table: &str,
-    skipped: &Count,
-) -> Result<Vec<RecordBatch>> {
-    let mut out = Vec::new();
-    if batch.num_rows() == 0 {
-        return Ok(out);
-    }
-    for row in 0..nd_batch_count(batch) {
-        let Some(nd) = decode_row_on_grid(batch, row, grid, table)? else {
-            skipped.add(1);
-            tracing::warn!(table = %table, "skip an nd record batch with no common grid");
-            continue;
-        };
-        let options = RecordBatchOptions::new().with_row_count(Some(nd.num_rows()));
-        out.push(RecordBatch::try_new_with_options(
-            Arc::clone(schema),
-            Vec::new(),
-            &options,
-        )?);
-    }
-    Ok(out)
-}
-
-impl DisplayAs for NdGridCountExec {
-    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NdGridCountExec")
-    }
-}
-
-impl ExecutionPlan for NdGridCountExec {
-    // The node owns no physical expression.
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
-    ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
-    }
-
-    fn name(&self) -> &str {
-        "NdGridCountExec"
-    }
-
-    fn properties(&self) -> &Arc<PlanProperties> {
-        &self.properties
-    }
-
-    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![&self.input]
-    }
-
-    fn with_new_children(
-        self: Arc<Self>,
-        children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        let [input] = <[_; 1]>::try_from(children).map_err(|_| {
-            DataFusionError::Internal("NdGridCountExec expects exactly one child".to_string())
-        })?;
-        Ok(Arc::new(Self::new(input, self.grid.clone(), &self.table)))
-    }
-
-    fn execute(
-        &self,
-        partition: usize,
-        context: Arc<TaskContext>,
-    ) -> Result<SendableRecordBatchStream> {
-        let schema = self.schema();
-        let counted = Arc::clone(&schema);
-        let grid = self.grid.clone();
-        let table = Arc::clone(&self.table);
-        let skipped = MetricBuilder::new(&self.metrics).counter("nd_batches_skipped", partition);
-        let stream = self
-            .input
-            .execute(partition, context)?
-            .map(move |batch| {
-                batch.and_then(|batch| count_on_grid(&batch, &counted, &grid, &table, &skipped))
-            })
-            .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
-            .try_flatten();
-        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
-    }
-
-    fn metrics(&self) -> Option<MetricsSet> {
-        Some(self.metrics.clone_inner())
     }
 }

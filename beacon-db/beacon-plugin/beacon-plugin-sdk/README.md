@@ -304,7 +304,7 @@ A table option selects the result for a batch with a column that does not fit. T
 - Enable only one of the three options. `CREATE` fails for two.
 - The check uses the columns of the query, not all columns of the table. `SELECT lat, temp` with `lat(lat)` and `temp(lat, lon)` has one grid. `SELECT lat, lon` with `lat(lat)` and `lon(lon)` has no common grid.
 - `COUNT(*)` reads all columns. With no option, it fails on a table with columns of different grids. Use `COUNT(<column>)`.
-- With `skip_inferred_unbroadcastable` or `read_dimensions`, `scan` gets only filters of comparisons, arithmetic, casts and `AND`, `OR`, `NOT`. A filter such as `x IS NULL` stays in Beacon, because Beacon can make a column null after the scan.
+- `scan` gets the same filters in each mode. With `skip_inferred_unbroadcastable` or `read_dimensions`, Beacon can make a column null after the scan. Do not skip data on a filter such as `x IS NULL` for a table with one of these options.
 - Beacon sees only the columns of the query. With `skip_inferred_unbroadcastable`, the grid can change with the column list. `read_dimensions` gives a fixed grid.
 - The NetCDF and Zarr readers of Beacon find the grid without an option. A plugin table needs `skip_inferred_unbroadcastable` for that result.
 - A skip adds one to the metric `nd_batches_skipped` of the scan and writes a warning. `EXPLAIN ANALYZE` shows the metric.
