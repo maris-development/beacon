@@ -18,7 +18,8 @@ use datafusion::physical_plan::{
 };
 use futures::{StreamExt, TryStreamExt};
 
-use beacon_nd_encoding::encoding::{decode_nd_record_batch_row, logical_schema, nd_batch_count};
+use beacon_nd_encoding::encoding::{logical_schema, nd_batch_count};
+use beacon_nd_encoding::{GridMode, decode_row_on_grid};
 
 use super::{NdBroadcastExec, NdExecutionPlan, SendableNdBatchStream};
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -35,11 +36,25 @@ pub struct NdSourceExec {
     input: Arc<dyn ExecutionPlan>,
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
+    /// How the node finds the grid of each nd record batch.
+    grid: GridMode,
+    /// The table name, for errors and warnings.
+    table: Arc<str>,
 }
 
 impl NdSourceExec {
     /// Wrap a child plan whose output columns are `beacon.nd`-encoded structs.
     pub fn try_new(input: Arc<dyn ExecutionPlan>) -> Result<Self> {
+        Self::try_new_with_grid(input, GridMode::Union, "")
+    }
+
+    /// Wraps a child plan as [`NdSourceExec::try_new`], with `grid` for the grid of
+    /// each nd record batch. `table` is the table name for errors and warnings.
+    pub fn try_new_with_grid(
+        input: Arc<dyn ExecutionPlan>,
+        grid: GridMode,
+        table: impl Into<Arc<str>>,
+    ) -> Result<Self> {
         let logical_schema = logical_schema(&input.schema())?;
         // Same partitioning/emission/boundedness as the child; only the schema
         // changes (encoded structs → logical value types).
@@ -54,17 +69,32 @@ impl NdSourceExec {
             input,
             properties,
             metrics: ExecutionPlanMetricsSet::new(),
+            grid,
+            table: table.into(),
         })
     }
 
     pub fn input(&self) -> &Arc<dyn ExecutionPlan> {
         &self.input
     }
+
+    /// How the node finds the grid of each nd record batch.
+    pub fn grid_mode(&self) -> &GridMode {
+        &self.grid
+    }
 }
 
 impl DisplayAs for NdSourceExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NdSourceExec")
+        match &self.grid {
+            GridMode::Union => write!(f, "NdSourceExec"),
+            GridMode::Strict { skip: false } => write!(f, "NdSourceExec: grid=strict"),
+            GridMode::Strict { skip: true } => write!(f, "NdSourceExec: grid=strict, skip"),
+            GridMode::Inferred => write!(f, "NdSourceExec: grid=inferred"),
+            GridMode::Given { names } => {
+                write!(f, "NdSourceExec: grid=given[{}]", names.join(", "))
+            }
+        }
     }
 }
 
@@ -96,7 +126,11 @@ impl ExecutionPlan for NdSourceExec {
         let [input] = <[_; 1]>::try_from(children).map_err(|_| {
             DataFusionError::Internal("NdSourceExec expects exactly one child".to_string())
         })?;
-        Ok(Arc::new(Self::try_new(input)?))
+        Ok(Arc::new(Self::try_new_with_grid(
+            input,
+            self.grid.clone(),
+            Arc::clone(&self.table),
+        )?))
     }
 
     fn execute(
@@ -143,6 +177,10 @@ impl NdExecutionPlan for NdSourceExec {
     ) -> Result<SendableNdBatchStream> {
         let baseline = BaselineMetrics::new(&self.metrics, partition);
         let nd_batches: Count = MetricBuilder::new(&self.metrics).counter("nd_batches", partition);
+        let skipped: Count =
+            MetricBuilder::new(&self.metrics).counter("nd_batches_skipped", partition);
+        let grid = self.grid.clone();
+        let table = Arc::clone(&self.table);
 
         let input = self.input.execute(partition, context)?;
         let stream = input
@@ -160,7 +198,14 @@ impl NdExecutionPlan for NdSourceExec {
                         let count = nd_batch_count(&batch);
                         let mut decoded = Vec::with_capacity(count);
                         for row in 0..count {
-                            let nd = decode_nd_record_batch_row(&batch, row)?;
+                            let Some(nd) = decode_row_on_grid(&batch, row, &grid, &table)? else {
+                                skipped.add(1);
+                                tracing::warn!(
+                                    table = %table,
+                                    "skip an nd record batch with no common grid"
+                                );
+                                continue;
+                            };
                             nd_batches.add(1);
                             baseline.record_output(nd.num_rows());
                             decoded.push(nd);
