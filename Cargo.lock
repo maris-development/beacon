@@ -1979,6 +1979,7 @@ version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
+ "beacon-nd-encoding",
  "indexmap 2.14.0",
  "nd-arrow-array",
  "thiserror 2.0.20",

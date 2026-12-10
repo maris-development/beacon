@@ -10,6 +10,7 @@ pub mod array;
 pub mod batch;
 pub mod dimensions;
 pub mod encoding;
+pub mod grid;
 
 pub use array::NdArrowArray;
 pub use batch::NdRecordBatch;
