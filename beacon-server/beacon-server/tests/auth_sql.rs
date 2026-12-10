@@ -94,6 +94,28 @@ async fn bearer_credential_without_oidc_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bearer_credential_reaches_the_oidc_provider_when_oidc_is_on() {
+    let mut config = config(false);
+    config.oidc.enabled = true;
+    config.oidc.issuer = "https://issuer.example".to_string();
+    // The token fails at the header, so the server does not fetch this URL.
+    config.oidc.jwks_url = "http://127.0.0.1:1/jwks".to_string();
+    let ts = server_with(config).await;
+
+    let err = ts
+        .server
+        .authenticate(&Credential::bearer("not-a-jwt"))
+        .await
+        .unwrap_err()
+        .to_string();
+    // The local provider refuses a bearer token with a different message.
+    assert!(err.contains("token header"), "got: {err}");
+
+    // The local super-user still logs in next to OIDC.
+    assert!(ts.admin().await.is_super_user);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn anonymous_enabled_resolves_to_roleless_identity() {
     let ts = auth_server(false, true).await;
     assert!(ts.server.auth().anonymous_enabled());
