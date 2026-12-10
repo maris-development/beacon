@@ -219,3 +219,40 @@ async fn an_nd_plugin_table_broadcasts_to_rows() {
     let rt = rt.restart().await;
     assert_eq!(total_rows(&rt.sql("SELECT lat, temp FROM g").await), 6);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nd_plugin_table_applies_its_grid_option() {
+    let rt = runtime_with_plugin("tables-nd-grid").await;
+    let create = |name: &str, options: &str| {
+        format!("CREATE EXTERNAL TABLE {name} STORED AS exnd LOCATION 'profiles' {options}")
+    };
+    rt.sql(&create("strict", "")).await;
+    let error = sql_error(&rt, "SELECT pres, param FROM strict").await;
+    assert!(error.contains("have no common grid"), "{error}");
+
+    rt.sql(&create("skipped", "OPTIONS ('skip_unbroadcastable' 'true')"))
+        .await;
+    let rows = rt.sql("SELECT pres, param FROM skipped").await;
+    assert_eq!(total_rows(&rows), 0);
+
+    let options = "OPTIONS ('skip_inferred_unbroadcastable' 'true')";
+    rt.sql(&create("inferred", options)).await;
+    // pres keeps its grid of 6 cells, with the values 1 to 6.
+    let sql = "SELECT sum(pres) FROM inferred WHERE param IS NULL";
+    assert_eq!(scalar_i64(&rt.sql(sql).await), 21);
+
+    rt.sql(&create("given", "OPTIONS ('read_dimensions' 'prof,calib')"))
+        .await;
+    // param keeps its grid of 4 cells, with the values 1 to 4.
+    let sql = "SELECT sum(param) FROM given WHERE pres IS NULL";
+    assert_eq!(scalar_i64(&rt.sql(sql).await), 10);
+
+    let options = "OPTIONS ('read_dimensions' 'prof', 'skip_unbroadcastable' 'true')";
+    let error = sql_error(&rt, &create("bad", options)).await;
+    assert!(error.contains("are both enabled"), "{error}");
+
+    let rt = rt.restart().await;
+    assert_eq!(total_rows(&rt.sql("SELECT param FROM given").await), 4);
+    let error = sql_error(&rt, "SELECT pres, param FROM strict").await;
+    assert!(error.contains("have no common grid"), "{error}");
+}
