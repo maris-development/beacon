@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use beacon_nd_encoding::grid::pick_grid;
 use indexmap::IndexSet;
 use nd_arrow_array::{Attributes, Dimensions};
 
@@ -136,6 +135,9 @@ pub fn select_columns(dataset: Arc<dyn NdDataset>, names: &[&str]) -> Arc<dyn Nd
     })
 }
 
+/// The key of a candidate grid. Tuples compare in order, and a larger key wins.
+type GridKey = (bool, u128, u128, u128);
+
 /// The grid for a scan with no given grid.
 ///
 /// `None` when each variable broadcasts onto the variable of the highest
@@ -163,15 +165,65 @@ fn grid_of(dataset: &dyn NdDataset, variables: &[Arc<dyn NdVariable>]) -> Option
         .map(|variable| variable.dimensions().names())
         .collect();
 
+    // `max_by_key` gives the last variable of the highest rank.
+    let max_dims = variables.iter().max_by_key(|dims| dims.len())?;
+    let needs_narrowing = variables
+        .iter()
+        .any(|dims| !dims.iter().all(|d| max_dims.contains(d)));
+    if !needs_narrowing {
+        return None;
+    }
+
+    let mut candidates: Vec<&Vec<&str>> = Vec::new();
+    for dims in &variables {
+        if !dims.is_empty() && !candidates.contains(&dims) {
+            candidates.push(dims);
+        }
+    }
+
+    // Rank-0 variables fit each grid, so they do not count.
+    let score = |c: &[&str]| -> u128 {
+        variables
+            .iter()
+            .filter(|dims| !dims.is_empty() && dims.iter().all(|d| c.contains(d)))
+            .count() as u128
+    };
+    let exact_count =
+        |c: &[&str]| -> u128 { variables.iter().filter(|dims| *dims == c).count() as u128 };
+    // A row count that does not fit stays at the maximum.
+    let grid_rows = |c: &[&str]| -> u128 {
+        c.iter()
+            .map(|d| dataset.dimensions().size_of(d).unwrap_or(0) as u128)
+            .fold(1, u128::saturating_mul)
+    };
     let invented = dataset.invented_dimensions();
     let names_no_dimension = !invented.is_empty()
         && dataset
             .dimensions()
             .iter()
             .all(|d| invented.iter().any(|i| &**i == d.name()));
-    let size_of = |name: &str| dataset.dimensions().size_of(name).unwrap_or(0);
-    pick_grid(&variables, &size_of, names_no_dimension)
-        .map(|dims| dims.iter().map(|name| name.to_string()).collect())
+
+    let key = |c: &[&str]| -> GridKey {
+        let rows = grid_rows(c);
+        if names_no_dimension {
+            (rows > 0, rows, score(c), exact_count(c))
+        } else {
+            (rows > 0, score(c), exact_count(c), rows)
+        }
+    };
+
+    let mut best: Option<(GridKey, &Vec<&str>)> = None;
+    for candidate in candidates {
+        let candidate_key = key(candidate);
+        // An equal key keeps the earlier candidate.
+        if best
+            .as_ref()
+            .is_none_or(|(best_key, _)| candidate_key > *best_key)
+        {
+            best = Some((candidate_key, candidate));
+        }
+    }
+    best.map(|(_, dims)| dims.iter().map(|name| name.to_string()).collect())
 }
 
 #[cfg(test)]

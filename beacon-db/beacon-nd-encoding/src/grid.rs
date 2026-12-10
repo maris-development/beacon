@@ -145,6 +145,9 @@ type GridKey = (bool, u128, u128, u128);
 /// The dimension list that a scan with no given grid reads, or `None` when each
 /// list is inside the longest list.
 ///
+/// This is the rule of `default_grid` in `beacon-nd-dataset`, as a second copy: the
+/// file formats keep their own code.
+///
 /// `lists` has the dimension names of each variable. `size_of` gives the size of a
 /// dimension. Each list of rank 1 or more is a candidate, and a later candidate wins
 /// only with a strictly larger key: (1) more than 0 rows, (2) the count of variables
