@@ -115,7 +115,12 @@ The list always contains the query that reads it. Each query has these fields:
 | `result_num_rows` | The rows that the client has received. |
 | `query` | The query as JSON. |
 
-A client that disconnects also stops its query. This includes a query with an output format.
+A client that disconnects also stops its query. This includes a query with an output format. A
+statement that changes data or tables, such as `DROP TABLE`, is different. It completes after a
+disconnect, so a lost connection does not leave it half applied. Only the super-user can stop it,
+with the `DELETE` route.
+
+The list also shows a query from `/api/explain-analyze-query`.
 
 ## Default response: Arrow IPC stream
 

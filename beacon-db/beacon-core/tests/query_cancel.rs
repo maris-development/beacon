@@ -215,3 +215,72 @@ async fn a_failed_plan_leaves_no_entry() {
     assert!(rt.try_sql("SELECT * FROM no_such_table").await.is_err());
     assert!(rt.runtime.running_queries().is_empty());
 }
+
+/// About 2e8 join matches: some seconds of work in a statement without rows.
+const WRITE_STATEMENT: &str = "CREATE MATERIALIZED VIEW kept_view AS SELECT count(*) AS n FROM \
+    (SELECT value % 2 AS k FROM generate_series(1, 20000)) a JOIN \
+    (SELECT value % 2 AS k FROM generate_series(1, 20000)) b USING (k)";
+
+/// A write statement completes when its caller leaves, so it is never half applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_request_does_not_stop_a_write_statement() {
+    let rt = runtime("query-cancel-write-drop").await;
+    let (task, _) = spawn_listed(&rt.runtime, Query::sql(WRITE_STATEMENT.to_string())).await;
+
+    task.abort();
+
+    let start = Instant::now();
+    while !rt.runtime.running_queries().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(120), "the statement ends");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let batches = rt.sql("SELECT n FROM kept_view").await;
+    assert_eq!(common::total_rows(&batches), 1);
+}
+
+/// An admin cancel still stops a write statement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_stops_a_write_statement() {
+    let rt = runtime("query-cancel-write").await;
+    let sql = format!("CREATE MATERIALIZED VIEW stopped_view AS {SLOW_COUNT}");
+    let (task, query_id) = spawn_listed(&rt.runtime, Query::sql(sql)).await;
+
+    assert!(rt.runtime.cancel_query(query_id));
+
+    let error = tokio::time::timeout(DEADLINE, task)
+        .await
+        .expect("the cancel ends the statement")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("query cancelled"), "{error}");
+}
+
+/// `explain_analyze_query` runs the plan in full, so the list shows it and a cancel stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn explain_analyze_is_listed_and_cancelled() {
+    let rt = runtime("query-cancel-explain-analyze").await;
+    let task = tokio::spawn({
+        let runtime = rt.runtime.clone();
+        let validator = rt.admin();
+        async move {
+            runtime
+                .explain_analyze_query(Query::sql(SLOW_COUNT.to_string()), validator)
+                .await
+        }
+    });
+    wait_until("the explain analyze is listed", || {
+        rt.runtime.running_queries().len() == 1
+    })
+    .await;
+    let query_id = rt.runtime.running_queries()[0].query_id;
+
+    assert!(rt.runtime.cancel_query(query_id));
+
+    let error = tokio::time::timeout(DEADLINE, task)
+        .await
+        .expect("the cancel ends the explain analyze")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("query cancelled"), "{error}");
+    assert!(rt.runtime.running_queries().is_empty());
+}

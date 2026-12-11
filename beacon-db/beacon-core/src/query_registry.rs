@@ -6,7 +6,7 @@
 //! when every query worker is busy.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -72,9 +72,17 @@ struct LiveQuery {
     state: AtomicU8,
     cpu_meter: Arc<QueryCpuMeter>,
     tracker: OnceLock<Arc<MetricsTracker>>,
+    /// True for a write statement, which completes when its caller leaves.
+    outlives_caller: AtomicBool,
 }
 
 impl LiveQuery {
+    fn cancel(&self) {
+        self.state
+            .store(QueryState::Cancelling as u8, Ordering::Release);
+        self.cpu_meter.cancellation().cancel();
+    }
+
     fn snapshot(&self) -> RunningQuery {
         RunningQuery {
             query_id: self.query_id,
@@ -121,6 +129,7 @@ impl QueryRegistry {
             state: AtomicU8::new(QueryState::Planning as u8),
             cpu_meter,
             tracker: OnceLock::new(),
+            outlives_caller: AtomicBool::new(false),
         });
         self.queries.write().insert(query_id, query.clone());
         LiveQueryGuard {
@@ -154,11 +163,19 @@ impl QueryRegistry {
         let Some(query) = self.queries.read().get(&query_id).cloned() else {
             return false;
         };
-        query
-            .state
-            .store(QueryState::Cancelling as u8, Ordering::Release);
-        query.cpu_meter.cancellation().cancel();
+        query.cancel();
         true
+    }
+
+    /// Cancels `query_id` because its caller left. A write statement continues,
+    /// so a lost connection never leaves it half applied.
+    pub(crate) fn cancel_abandoned(&self, query_id: uuid::Uuid) {
+        let Some(query) = self.queries.read().get(&query_id).cloned() else {
+            return;
+        };
+        if !query.outlives_caller.load(Ordering::Acquire) {
+            query.cancel();
+        }
     }
 }
 
@@ -175,9 +192,24 @@ impl LiveQueryGuard {
         self.query.cpu_meter.cancellation()
     }
 
+    /// The id of the query.
+    pub(crate) fn query_id(&self) -> uuid::Uuid {
+        self.query.query_id
+    }
+
+    /// Marks the query as a write statement: it continues when its caller leaves.
+    pub(crate) fn set_outlives_caller(&self) {
+        self.query.outlives_caller.store(true, Ordering::Release);
+    }
+
     /// Marks the plan step as done and connects the counters of the query.
     pub(crate) fn set_running(&self, tracker: Arc<MetricsTracker>) {
         let _ = self.query.tracker.set(tracker);
+        self.mark_running();
+    }
+
+    /// Marks the plan step as done.
+    pub(crate) fn mark_running(&self) {
         // A cancel that came first keeps its state.
         let _ = self.query.state.compare_exchange(
             QueryState::Planning as u8,
@@ -235,6 +267,22 @@ mod tests {
         drop(guard);
         assert!(!registry.cancel(id), "an ended query is unknown");
         assert!(!registry.cancel(uuid::Uuid::new_v4()));
+    }
+
+    #[test]
+    fn a_lost_caller_cancels_a_read_and_keeps_a_write() {
+        let registry = Arc::new(QueryRegistry::default());
+        let (read, read_guard) = registered(&registry);
+        let (write, write_guard) = registered(&registry);
+        write_guard.set_outlives_caller();
+
+        registry.cancel_abandoned(read);
+        registry.cancel_abandoned(write);
+
+        assert!(read_guard.cancellation().is_cancelled());
+        assert!(!write_guard.cancellation().is_cancelled());
+        assert!(registry.cancel(write), "an admin still cancels the write");
+        assert!(write_guard.cancellation().is_cancelled());
     }
 
     #[test]
