@@ -288,6 +288,31 @@ let batch = encode_nd_record_batch(&nd_record_batch)?;
 - Beacon ignores `statistics()` of an nd table.
 - `insert_into` gets normal rows, not `beacon.nd` columns.
 
+#### The grid of a batch
+
+Beacon broadcasts the columns of one batch onto one grid. The column with the most dimensions gives the grid.
+A column fits the grid when each of its dimensions is in the grid. A rank-0 array always fits.
+A table option selects the result for a batch with a column that does not fit. The user sets the option in `CREATE EXTERNAL TABLE`:
+
+| Option | Result |
+| --- | --- |
+| None | The query fails. The error names the columns and their dimensions. |
+| `'skip_unbroadcastable' 'true'` | Beacon skips the batch. |
+| `'skip_inferred_unbroadcastable' 'true'` | Beacon finds the dimension list that keeps the most columns. The other columns are null. |
+| `'read_dimensions' 'time,lat'` | The grid is this list. A column with another dimension is null. |
+
+- Enable only one of the three options. `CREATE` fails for two.
+- The check uses the columns of the query, not all columns of the table. `SELECT lat, temp` with `lat(lat)` and `temp(lat, lon)` has one grid. `SELECT lat, lon` with `lat(lat)` and `lon(lon)` has no common grid.
+- `COUNT(*)` reads all columns. With no option, it fails on a table with columns of different grids. Use `COUNT(<column>)`.
+- `scan` gets the same filters in each mode. With `skip_inferred_unbroadcastable` or `read_dimensions`, Beacon can make a column null after the scan. Do not skip data on a filter such as `x IS NULL` for a table with one of these options.
+- Beacon sees only the columns of the query. With `skip_inferred_unbroadcastable`, the grid can change with the column list. `read_dimensions` gives a fixed grid.
+- The NetCDF and Zarr readers of Beacon find the grid without an option. A plugin table needs `skip_inferred_unbroadcastable` for that result.
+- A skip adds one to the metric `nd_batches_skipped` of the scan and writes a warning. `EXPLAIN ANALYZE` shows the metric.
+- The same dimension name with two sizes in one batch is an error.
+- For a batch whose columns have no common grid, give `infer_target(&columns)` as the target of `NdRecordBatch::try_new`.
+- Beacon also gives the three options to the table factory, in `cmd.options`.
+- Do not use these three option names for another purpose in an nd table.
+
 ### Object stores in table code
 
 `Host` is the Beacon server that runs the table code. Get it from the session with `Host::of`.

@@ -449,3 +449,20 @@ async fn plugin_table_keeps_the_location_text() {
     let table = table.downcast_ref::<crate::PluginTable>().unwrap();
     assert_eq!(table.definition().location, "obs/a.txt");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flat_table_ignores_the_grid_options() {
+    let installed = Arc::new(InstalledTableTypes::default());
+    installed.insert("p", foreign_types());
+    let ctx = session(installed.clone());
+    let sql = "CREATE EXTERNAL TABLE t STORED AS greedy LOCATION 'x' \
+               OPTIONS ('skip_unbroadcastable' 'maybe', 'read_dimensions' 'x')";
+    let cmd = command(&ctx, sql).await;
+    let table = create_plugin_table(&ctx.state(), &installed, &cmd)
+        .await
+        .unwrap()
+        .unwrap();
+    ctx.register_table("t", table).unwrap();
+    let batches = ctx.sql("SELECT a FROM t").await.unwrap().collect().await.unwrap();
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+}

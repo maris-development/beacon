@@ -20,7 +20,7 @@ use beacon_plugin_sdk::datafusion::physical_plan::ExecutionPlan;
 use beacon_plugin_sdk::datafusion::arrow::array::{
     Float64Array, Int64Array, RecordBatch, StringArray,
 };
-use beacon_plugin_sdk::nd::encoding::encode_nd_record_batch;
+use beacon_plugin_sdk::nd::encoding::{encode_nd_array, encode_nd_record_batch, nd_encoded_field};
 use beacon_plugin_sdk::nd::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
 use beacon_plugin_sdk::datafusion::arrow::datatypes::{DataType, Field, Schema};
 use beacon_plugin_sdk::datafusion::datasource::MemTable;
@@ -160,7 +160,37 @@ fn nd_grid() -> Result<RecordBatch> {
     encode_nd_record_batch(&NdRecordBatch::try_new(schema, columns, grid)?)
 }
 
+/// One nd batch with `pres(prof=2, level=3)`, `param(prof=2, calib=2)` and a rank-0
+/// `station`. `pres` and `param` have no common grid.
+fn nd_profiles() -> Result<RecordBatch> {
+    let dims = |spec: &[(&str, usize)]| {
+        let dims = spec.iter().map(|(name, size)| Dimension::new(*name, *size));
+        Dimensions::try_new(dims.collect())
+    };
+    let columns = [
+        NdArrowArray::try_new(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
+            dims(&[("prof", 2), ("level", 3)])?,
+        )?,
+        NdArrowArray::try_new(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4])),
+            dims(&[("prof", 2), ("calib", 2)])?,
+        )?,
+        NdArrowArray::try_new(Arc::new(StringArray::from(vec!["S1"])), Dimensions::scalar())?,
+    ];
+    let schema = Schema::new(vec![
+        nd_encoded_field("pres", &DataType::Int64),
+        nd_encoded_field("param", &DataType::Int64),
+        nd_encoded_field("station", &DataType::Utf8),
+    ]);
+    let arrays = columns.iter().map(encode_nd_array).collect();
+    Ok(RecordBatch::try_new(Arc::new(schema), arrays)?)
+}
+
 /// Makes a table with `beacon.nd` columns. Beacon broadcasts them to rows.
+///
+/// `LOCATION 'profiles'` gives the batch of `nd_profiles`. Each other location gives
+/// the batch of `nd_grid`.
 #[derive(Debug)]
 struct NdFactory;
 
@@ -169,9 +199,13 @@ impl TableProviderFactory for NdFactory {
     async fn create(
         &self,
         _state: &dyn Session,
-        _cmd: &CreateExternalTable,
+        cmd: &CreateExternalTable,
     ) -> Result<Arc<dyn TableProvider>> {
-        let batch = nd_grid()?;
+        let batch = if location(cmd)?.ends_with("profiles") {
+            nd_profiles()?
+        } else {
+            nd_grid()?
+        };
         Ok(Arc::new(MemTable::try_new(batch.schema(), vec![vec![batch]])?))
     }
 }

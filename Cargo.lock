@@ -2004,6 +2004,7 @@ dependencies = [
  "datafusion",
  "futures",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

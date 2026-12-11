@@ -6,6 +6,7 @@
 
 mod definition;
 mod filters;
+mod grid;
 mod host;
 mod install;
 mod nd;
