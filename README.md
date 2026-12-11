@@ -16,7 +16,7 @@ No download. No conversion. No ETL.
 <p>
 <a href="https://github.com/maris-development/beacon/releases"><img src="https://img.shields.io/github/v/release/maris-development/beacon?label=release&color=success" alt="Release"></a>
 <a href="https://github.com/maris-development/beacon/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/maris-development/beacon/ci.yml?branch=main&label=CI" alt="CI"></a>
-<a href="https://maris-development.github.io/beacon/"><img src="https://img.shields.io/github/actions/workflow/status/maris-development/beacon/pages.yml?label=docs" alt="Docs"></a>
+<a href="https://docs.beacon-datalake.org/"><img src="https://img.shields.io/github/actions/workflow/status/maris-development/beacon/pages.yml?label=docs" alt="Docs"></a>
 <a href="https://codecov.io/gh/maris-development/beacon"><img src="https://codecov.io/gh/maris-development/beacon/branch/main/graph/badge.svg" alt="codecov"></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/maris-development/beacon" alt="License"></a>
 <a href="https://beacontechnic-wwa5548.slack.com/join/shared_invite/zt-2dp1vv56r-tj_KFac0sAKNuAgUKPPDRg"><img src="https://img.shields.io/badge/slack-join-4A154B?logo=slack&logoColor=white" alt="Slack"></a>
@@ -31,8 +31,8 @@ No download. No conversion. No ETL.
 <p>
 <a href="#beacon-server"><b>Start a server</b></a> &nbsp;·&nbsp;
 <a href="#beacondb-beta"><b>Use BeaconDB</b></a> &nbsp;·&nbsp;
-<a href="https://maris-development.github.io/beacon/why-beacon">Why Beacon</a> &nbsp;·&nbsp;
-<a href="https://maris-development.github.io/beacon/">Documentation</a> &nbsp;·&nbsp;
+<a href="https://docs.beacon-datalake.org/why-beacon">Why Beacon</a> &nbsp;·&nbsp;
+<a href="https://docs.beacon-datalake.org/">Documentation</a> &nbsp;·&nbsp;
 <a href="#query-a-public-server">Try a live server</a>
 </p>
 
@@ -50,7 +50,7 @@ Beacon is one engine in two forms. Both forms read the same formats and run the 
 | Use it when | Many users need the same data, or you control who reads which table. | You query files from a script or a notebook, and you want no server. |
 | Install | `docker run ghcr.io/maris-development/beacon` | `pip install beacondb` |
 
-See [Server or BeaconDB?](https://maris-development.github.io/beacon/docs/2.1.0/server-or-beacondb)
+See [Server or BeaconDB?](https://docs.beacon-datalake.org/docs/2.1.0/server-or-beacondb)
 
 ## Beacon server
 
@@ -82,7 +82,7 @@ new container has no tables or users. Without the `./plugins` volume, it has no 
 ### 2. Point it at your data
 
 Beacon reads files from its
-[datasets directory](https://maris-development.github.io/beacon/docs/2.1.0/server/datasets#the-datasets-directory).
+[datasets directory](https://docs.beacon-datalake.org/docs/2.1.0/server/datasets#the-datasets-directory).
 This is the directory that you mount at `/beacon/data/datasets`, or an S3 bucket that you connect at
 startup. A path in a query is relative to the datasets directory.
 
@@ -111,12 +111,12 @@ CREATE EXTERNAL TABLE ctd_s3 STORED AS NC LOCATION 's3://my-bucket/ctd/*.nc';
 
 The admin user can also read a bucket by URL, for example
 `read_netcdf('s3://my-bucket/ctd/*.nc')`. Other users get "permission denied". See
-[Query Data on S3](https://maris-development.github.io/beacon/docs/2.1.0/guides/query-s3).
+[Query Data on S3](https://docs.beacon-datalake.org/docs/2.1.0/guides/query-s3).
 
 **The whole archive on S3.** Connect the bucket as the datasets directory. Set
 `BEACON_S3_DATASETS=true` and `BEACON_S3_BUCKET`, and give the credentials in the `AWS_*`
 variables. A path such as `ctd/cast_001.nc` then reads `s3://<bucket>/ctd/cast_001.nc`. See
-[Configuration](https://maris-development.github.io/beacon/docs/2.1.0/server/configuration#s3-object-storage).
+[Configuration](https://docs.beacon-datalake.org/docs/2.1.0/server/configuration#s3-object-storage).
 
 ### 3. Query it from Python
 
@@ -178,13 +178,13 @@ curl -X POST http://localhost:5001/api/query \
 ```
 
 Both interfaces compile to the same plan. See the
-[JSON Query DSL](https://maris-development.github.io/beacon/docs/2.1.0/api/querying/json).
+[JSON Query DSL](https://docs.beacon-datalake.org/docs/2.1.0/api/querying/json).
 
 ### Other clients
 
 There is a
-[TypeScript SDK](https://maris-development.github.io/beacon/docs/2.1.0/connect/typescript), a
-[terminal client](https://maris-development.github.io/beacon/docs/2.1.0/connect/cli), and an
+[TypeScript SDK](https://docs.beacon-datalake.org/docs/2.1.0/connect/typescript), a
+[terminal client](https://docs.beacon-datalake.org/docs/2.1.0/connect/cli), and an
 Arrow Flight SQL endpoint for JDBC and ADBC tools.
 
 ## BeaconDB (beta)
@@ -215,8 +215,8 @@ con.sql("SELECT * FROM read_netcdf('s3://my-bucket/ctd/*.nc') WHERE depth < 100"
 
 Read a result as rows with `fetchall()`, as Arrow with `.arrow()`, or as a dataframe with `.df()`
 or `.pl()`. BeaconDB can also `ATTACH` a Beacon server and join your files with its tables. See
-[Getting started with BeaconDB](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
-and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3).
+[Getting started with BeaconDB](https://docs.beacon-datalake.org/docs/2.1.0/beacondb/getting-started)
+and [Read from S3](https://docs.beacon-datalake.org/docs/2.1.0/beacondb/s3).
 
 ## Formats
 
@@ -227,20 +227,20 @@ and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacond
 | Versioned tables | Delta Lake, Apache Iceberg, Icechunk |
 
 Each format reads from a local disk and from S3. See
-[All formats](https://maris-development.github.io/beacon/docs/2.1.0/formats/). A
-[plugin](https://maris-development.github.io/beacon/docs/2.1.0/sql/plugins) can add a format.
+[All formats](https://docs.beacon-datalake.org/docs/2.1.0/formats/). A
+[plugin](https://docs.beacon-datalake.org/docs/2.1.0/sql/plugins) can add a format.
 
 ## Next steps
 
 | | |
 | --- | --- |
-| Name your files as tables and views | [External Tables](https://maris-development.github.io/beacon/docs/2.1.0/data-sources/external-tables) · [Views](https://maris-development.github.io/beacon/docs/2.1.0/server/view) |
-| Set ports, storage and limits | [Configuration](https://maris-development.github.io/beacon/docs/2.1.0/server/configuration) |
-| Decide who reads what | [Access Control](https://maris-development.github.io/beacon/docs/2.1.0/security/access-control) |
-| Write queries | [SQL Reference](https://maris-development.github.io/beacon/docs/2.1.0/sql/) · [REST API](https://maris-development.github.io/beacon/docs/2.1.0/api/querying/) |
-| Move from an xarray loop | [Coming from xarray](https://maris-development.github.io/beacon/docs/2.1.0/coming-from-xarray) |
+| Name your files as tables and views | [External Tables](https://docs.beacon-datalake.org/docs/2.1.0/data-sources/external-tables) · [Views](https://docs.beacon-datalake.org/docs/2.1.0/server/view) |
+| Set ports, storage and limits | [Configuration](https://docs.beacon-datalake.org/docs/2.1.0/server/configuration) |
+| Decide who reads what | [Access Control](https://docs.beacon-datalake.org/docs/2.1.0/security/access-control) |
+| Write queries | [SQL Reference](https://docs.beacon-datalake.org/docs/2.1.0/sql/) · [REST API](https://docs.beacon-datalake.org/docs/2.1.0/api/querying/) |
+| Move from an xarray loop | [Coming from xarray](https://docs.beacon-datalake.org/docs/2.1.0/coming-from-xarray) |
 
-Documentation home: <https://maris-development.github.io/beacon/>
+Documentation home: <https://docs.beacon-datalake.org/>
 
 ## Contributing
 
@@ -256,7 +256,7 @@ cargo test
 
 The server binary is `target/release/beacon-server`. To build BeaconDB, run `maturin develop` in
 `beacon-db/beacon-db-py`. See
-[Building from source](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/building).
+[Building from source](https://docs.beacon-datalake.org/docs/2.1.0/beacondb/building).
 
 Send issues and pull requests to [GitHub](https://github.com/maris-development/beacon/issues). Open
 an issue first for a large change. The issue lets you discuss the approach.

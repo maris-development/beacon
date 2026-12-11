@@ -47,7 +47,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/maris-development/beacon"
 Repository = "https://github.com/maris-development/beacon"
-Documentation = "https://maris-development.github.io/beacon/"
+Documentation = "https://docs.beacon-datalake.org/"
 Issues = "https://github.com/maris-development/beacon/issues"
 Source = "https://github.com/maris-development/beacon/tree/main/beacon-clients/beacon-datalake-cli"
 

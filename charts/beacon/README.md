@@ -42,7 +42,7 @@ kubectl -n beacon get secret beacon-admin \
 
 All settings live under `values.yaml`. The chart maps values to the server's
 `BEACON_*` / `AWS_*` environment variables (see the
-[configuration reference](https://maris-development.github.io/beacon/)).
+[configuration reference](https://docs.beacon-datalake.org/)).
 
 | Key | Description | Default |
 |-----|-------------|---------|

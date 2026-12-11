@@ -13,7 +13,7 @@ import { LATEST_VERSION, LATEST_ENTRY } from '../version.js'
 const redirecting = ref(false)
 
 onMounted(() => {
-  const base = withBase('/')                       // e.g. "/beacon/"
+  const base = withBase('/')                       // the site base path
   const path = window.location.pathname
   const suffix = window.location.search + window.location.hash
 

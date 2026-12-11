@@ -8,7 +8,7 @@
 const TEMPLATE: &str = include_str!("../../assets/home.html");
 
 /// Root of the published documentation, one directory per released version.
-const DOCS_BASE: &str = "https://maris-development.github.io/beacon/docs";
+const DOCS_BASE: &str = "https://docs.beacon-datalake.org/docs";
 
 /// Landing page of a documentation version. No version directory holds an
 /// `index.md`, so a bare directory URL is a 404.
@@ -140,13 +140,13 @@ mod tests {
     fn the_docs_link_points_at_the_running_version() {
         let page = render("Beacon", "2.0.0-rc.6", "", false, false);
         assert!(page.contains(
-            "href=\"https://maris-development.github.io/beacon/docs/2.0.0-rc6/introduction\""
+            "href=\"https://docs.beacon-datalake.org/docs/2.0.0-rc6/introduction\""
         ));
 
         // A stable version publishes under its own number, dots intact.
         assert_eq!(
             docs_url("1.8.0"),
-            "https://maris-development.github.io/beacon/docs/1.8.0/introduction"
+            "https://docs.beacon-datalake.org/docs/1.8.0/introduction"
         );
         // Build metadata names no directory.
         assert_eq!(docs_directory("2.0.0-rc.6+abc123"), "2.0.0-rc6");

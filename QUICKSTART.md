@@ -2,7 +2,7 @@
 
 Get a Beacon query engine running and query your first dataset in a couple of
 minutes. For the full picture, see the [README](README.md) and the
-[documentation](https://maris-development.github.io/beacon/).
+[documentation](https://docs.beacon-datalake.org/).
 
 ## 1. Run Beacon
 
@@ -69,7 +69,7 @@ Interactive API docs are at <http://localhost:5001/swagger/>.
 ## Next steps
 
 - [README](README.md): start a server, point it at data, query it from Python.
-- [Quick Start](https://maris-development.github.io/beacon/docs/2.1.0/quickstart): the same steps, with a public server to try.
-- [Documentation](https://maris-development.github.io/beacon/): full data model and API reference.
-- [Configuration reference](https://maris-development.github.io/beacon/docs/2.1.0/server/configuration.html): all `BEACON_*` settings.
+- [Quick Start](https://docs.beacon-datalake.org/docs/2.1.0/quickstart): the same steps, with a public server to try.
+- [Documentation](https://docs.beacon-datalake.org/): full data model and API reference.
+- [Configuration reference](https://docs.beacon-datalake.org/docs/2.1.0/server/configuration.html): all `BEACON_*` settings.
 - Community [Slack](https://beacontechnic-wwa5548.slack.com/join/shared_invite/zt-2dp1vv56r-tj_KFac0sAKNuAgUKPPDRg).
