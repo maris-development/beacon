@@ -1,5 +1,6 @@
 /** Authenticated administrative endpoints (`/api/admin/*`). */
 
+import { ApiError } from "./errors.js";
 import type { Http } from "./http.js";
 import type { Crawler, ExternalTableSpec, TableDefinition } from "./types.js";
 
@@ -72,25 +73,25 @@ export class AdminClient {
     });
   }
 
-  // -- dataset files ----------------------------------------------------------
+  // -- files ------------------------------------------------------------------
 
   /**
    * Uploads a file into the datasets store.
    *
    * `path` is the destination key relative to the datasets root (e.g.
-   * `ctd/cruise42/a.nc`). The server validates the path, checks the extension
-   * against the readable-format allowlist, and enforces `BEACON_MAX_UPLOAD_BYTES`.
+   * `ctd/cruise42/a.nc`). The server validates the path and enforces
+   * `BEACON_MAX_UPLOAD_BYTES`. The server accepts each file format.
    * By default an existing file is rejected with `409`; pass `overwrite` to
    * replace it.
    *
    * Files at or below `thresholdBytes` (default 50 MiB) are sent in a single
-   * streaming `POST /api/admin/datasets/upload`. Larger files switch to the
+   * streaming `POST /api/admin/files/upload`. Larger files switch to the
    * chunked, resumable protocol (initiate → part × N → complete), slicing the
    * file into server-advertised parts; a failed part is retried (the server
    * treats a resent part as idempotent), and the session is aborted on giving up.
    * The request timeout is disabled by default so large uploads are not cut short.
    */
-  uploadDataset(
+  uploadFile(
     path: string,
     data: Blob | ArrayBuffer | Uint8Array,
     opts: UploadOptions = {},
@@ -98,9 +99,9 @@ export class AdminClient {
     const source = toUploadSource(data);
     const threshold = opts.thresholdBytes ?? DEFAULT_UPLOAD_THRESHOLD;
     if (source.size > threshold) {
-      return this.uploadDatasetChunked(path, source, opts);
+      return this.uploadFileChunked(path, source, opts);
     }
-    return this.http.fetchJson<UploadResult>("POST", "/api/admin/datasets/upload", {
+    return this.http.fetchJson<UploadResult>("POST", "/api/admin/files/upload", {
       query: { path, overwrite: opts.overwrite ? "true" : undefined },
       body: data as BodyInit,
       headers: { "Content-Type": "application/octet-stream" },
@@ -109,15 +110,15 @@ export class AdminClient {
     });
   }
 
-  /** Chunked/resumable upload path; see {@link uploadDataset}. */
-  private async uploadDatasetChunked(
+  /** Chunked/resumable upload path; see {@link uploadFile}. */
+  private async uploadFileChunked(
     path: string,
     source: UploadSource,
     opts: UploadOptions,
   ): Promise<UploadResult> {
     const init = await this.http.fetchJson<{ upload_id: string; part_size: number }>(
       "POST",
-      "/api/admin/datasets/upload/initiate",
+      "/api/admin/files/upload/initiate",
       { query: { path, overwrite: opts.overwrite ? "true" : undefined }, signal: opts.signal },
     );
     const partSize = init.part_size > 0 ? init.part_size : DEFAULT_UPLOAD_THRESHOLD;
@@ -133,13 +134,13 @@ export class AdminClient {
       }
       return await this.http.fetchJson<UploadResult>(
         "POST",
-        "/api/admin/datasets/upload/complete",
+        "/api/admin/files/upload/complete",
         { query: { upload_id: init.upload_id }, signal: opts.signal, timeoutMs: opts.timeoutMs ?? 0 },
       );
     } catch (err) {
       // Best-effort cleanup of the server-side session; swallow abort errors.
       await this.http
-        .fetchRaw("DELETE", "/api/admin/datasets/upload", { query: { upload_id: init.upload_id } })
+        .fetchRaw("DELETE", "/api/admin/files/upload", { query: { upload_id: init.upload_id } })
         .catch(() => undefined);
       throw err;
     }
@@ -159,7 +160,7 @@ export class AdminClient {
     let lastErr: unknown;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        await this.http.fetchRaw("PUT", "/api/admin/datasets/upload/part", {
+        await this.http.fetchRaw("PUT", "/api/admin/files/upload/part", {
           query: { upload_id: uploadId, part_number: partNumber },
           body: chunk,
           headers: { "Content-Type": "application/octet-stream" },
@@ -177,14 +178,14 @@ export class AdminClient {
   }
 
   /**
-   * Downloads a dataset file (`GET /api/admin/datasets/download`), resolving to a
+   * Downloads a file (`GET /api/admin/files/download`), resolving to a
    * `Blob`. The request timeout is disabled by default for large files.
    */
-  async downloadDataset(
+  async downloadFile(
     path: string,
     opts: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<Blob> {
-    const res = await this.http.fetchRaw("GET", "/api/admin/datasets/download", {
+    const res = await this.http.fetchRaw("GET", "/api/admin/files/download", {
       query: { path },
       signal: opts.signal,
       timeoutMs: opts.timeoutMs ?? 0,
@@ -193,16 +194,32 @@ export class AdminClient {
   }
 
   /**
-   * Deletes a dataset file (`DELETE /api/admin/datasets`). The server refuses with
-   * `409` if a registered table references the file.
+   * Deletes one file, or each file that matches a glob
+   * (`DELETE /api/admin/files`).
+   *
+   * A `path` with `*`, `?`, `[` or `]` is a glob; `*` also matches `/`. The
+   * report lists the deleted files. When the store refuses some deletes, the
+   * method still resolves and `failed` lists those files, so check `failed`.
+   * The method throws an {@link ApiError} with status `404` when no file
+   * matches. The server does not check if a table uses a file.
    */
-  async deleteDataset(path: string): Promise<void> {
-    await this.http.fetchRaw("DELETE", "/api/admin/datasets", { query: { path } });
+  async deleteFiles(path: string): Promise<DeleteReport> {
+    let res: Response;
+    try {
+      res = await this.http.fetchRaw("DELETE", "/api/admin/files", { query: { path } });
+    } catch (err) {
+      const report = err instanceof ApiError && err.status === 500 ? parseReport(err.body) : null;
+      if (report) return report;
+      throw err;
+    }
+    // A plain path answers 204 with no body.
+    if (res.status === 204) return { deleted: [path], failed: [] };
+    return (await res.json()) as DeleteReport;
   }
 
   /**
    * Reports the disk space of the datasets store
-   * (`GET /api/admin/datasets/storage`).
+   * (`GET /api/admin/files/storage`).
    *
    * A local store answers with the space of the disk that holds the datasets
    * directory. An S3 bucket has no capacity, so `total_space`, `free_space` and
@@ -210,8 +227,43 @@ export class AdminClient {
    * The bucket listing makes the call slow on a large bucket; poll it at a low
    * rate.
    */
+  fileStorage(): Promise<DatasetStorage> {
+    return this.http.fetchJson<DatasetStorage>("GET", "/api/admin/files/storage");
+  }
+
+  /** @deprecated Use {@link uploadFile}. */
+  uploadDataset(
+    path: string,
+    data: Blob | ArrayBuffer | Uint8Array,
+    opts: UploadOptions = {},
+  ): Promise<UploadResult> {
+    return this.uploadFile(path, data, opts);
+  }
+
+  /** @deprecated Use {@link downloadFile}. */
+  downloadDataset(
+    path: string,
+    opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<Blob> {
+    return this.downloadFile(path, opts);
+  }
+
+  /**
+   * Deletes files and throws when a delete failed.
+   *
+   * @deprecated Use {@link deleteFiles}, which returns the report.
+   */
+  async deleteDataset(path: string): Promise<void> {
+    const report = await this.deleteFiles(path);
+    if (report.failed.length > 0) {
+      const paths = report.failed.map((failure) => failure.path).join(", ");
+      throw new Error(`Beacon did not delete ${report.failed.length} file(s): ${paths}`);
+    }
+  }
+
+  /** @deprecated Use {@link fileStorage}. */
   datasetStorage(): Promise<DatasetStorage> {
-    return this.http.fetchJson<DatasetStorage>("GET", "/api/admin/datasets/storage");
+    return this.fileStorage();
   }
 
   // -- users & roles ----------------------------------------------------------
@@ -346,7 +398,35 @@ export interface DatasetStorage {
   object_count: number | null;
 }
 
-/** Result of a successful dataset upload. */
+/** One file that matched a glob and that the store did not delete. */
+export interface DeleteFailure {
+  path: string;
+  /** The error of the store. */
+  error: string;
+}
+
+/** Result of {@link AdminClient.deleteFiles}. */
+export interface DeleteReport {
+  /** The paths of the deleted files, in sorted order. */
+  deleted: string[];
+  /** The files that matched and that the store did not delete. */
+  failed: DeleteFailure[];
+}
+
+/** The report in the body of a failed glob delete, or `null` for another body. */
+function parseReport(body: string): DeleteReport | null {
+  try {
+    const parsed = JSON.parse(body) as Partial<DeleteReport> | null;
+    if (parsed && Array.isArray(parsed.deleted) && Array.isArray(parsed.failed)) {
+      return parsed as DeleteReport;
+    }
+  } catch {
+    // The body is plain text.
+  }
+  return null;
+}
+
+/** Result of a successful upload. */
 export interface UploadResult {
   /** The normalized object key the file was written to. */
   path: string;
@@ -362,7 +442,7 @@ export interface UploadProgress {
   total: number;
 }
 
-/** Options for {@link AdminClient.uploadDataset}. */
+/** Options for {@link AdminClient.uploadFile}. */
 export interface UploadOptions {
   /** Replace an existing file instead of failing with `409`. */
   overwrite?: boolean;
@@ -378,7 +458,7 @@ export interface UploadOptions {
   onProgress?: (progress: UploadProgress) => void;
 }
 
-/** Default size above which {@link AdminClient.uploadDataset} chunks: 50 MiB. */
+/** Default size above which {@link AdminClient.uploadFile} chunks: 50 MiB. */
 const DEFAULT_UPLOAD_THRESHOLD = 50 * 1024 * 1024;
 
 /** A size-known, sliceable view over the upload payload. */

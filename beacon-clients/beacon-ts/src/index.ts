@@ -12,6 +12,8 @@ export type {
   AuthRule,
   AuthRole,
   DatasetStorage,
+  DeleteFailure,
+  DeleteReport,
   StorageKind,
 } from "./admin.js";
 export { Http, basicAuthHeader, ADMIN_API_PREFIX } from "./http.js";
