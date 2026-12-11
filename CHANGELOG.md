@@ -267,6 +267,12 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `TIMESTAMP` or `DATE` column with a string, such as `WHERE time = '2024-09-02T11:00:00'`,
   failed with `could not convert to literal of type 'Timestamp(...)'`. Beacon now casts the string
   to the column type, as `SELECT` does.
+- **Credentials stay out of the query metrics.** `beacon.system.query_metrics` kept the full text
+  and plan of each query in the database file. `CREATE SECRET` therefore stored its `KEY_ID`,
+  `SECRET` and `TOKEN` values in plain text. Beacon now replaces these values with `'***'`. This
+  also applies to credential options of `ATTACH ... WITH (...)` and
+  `CREATE EXTERNAL TABLE ... OPTIONS (...)`, and to parser errors that quote a value. Rows written
+  before this fix keep the values. Rotate a credential that an older release stored this way.
 
 ## [2.0.2] — 2026-10-13
 

@@ -584,7 +584,7 @@ impl UserDefinedLogicalNodeCore for DetachNode {
 }
 
 /// Logical node for `CREATE SECRET <name> (...)` — registers object-store credentials.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
+#[derive(PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct CreateSecretNode {
     pub(crate) name: String,
     pub(crate) secret_type: beacon_datafusion_ext::secrets::SecretType,
@@ -611,6 +611,27 @@ impl CreateSecretNode {
             persistent,
         }
     }
+}
+
+// DataFusion writes an extension node with `Debug` into the plan JSON of the query metrics.
+impl std::fmt::Debug for CreateSecretNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSecretNode")
+            .field("name", &self.name)
+            .field("secret_type", &self.secret_type)
+            .field("scope", &self.scope)
+            .field("options", &redacted_option_keys(&self.options))
+            .field("persistent", &self.persistent)
+            .finish()
+    }
+}
+
+/// The option keys of a secret, each with a hidden value.
+pub(crate) fn redacted_option_keys(options: &[(String, String)]) -> Vec<(&str, &str)> {
+    options
+        .iter()
+        .map(|(key, _)| (key.as_str(), "***"))
+        .collect()
 }
 
 impl UserDefinedLogicalNodeCore for CreateSecretNode {

@@ -36,7 +36,7 @@ pub struct SummarizeStatement {
 }
 
 /// CREATE [PERSISTENT|TEMPORARY] SECRET <name> (TYPE <type>, <key> '<value>', …, SCOPE '<scope>')
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CreateSecretStatement {
     /// Unique secret name.
     pub name: String,
@@ -46,6 +46,19 @@ pub struct CreateSecretStatement {
     /// `true` for `CREATE PERSISTENT SECRET` — encrypted into the database file. Default (and
     /// `TEMPORARY`) is session-only.
     pub persistent: bool,
+}
+
+// The parameters are credentials, so only their keys are printed.
+impl std::fmt::Debug for CreateSecretStatement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut keys: Vec<&str> = self.params.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        f.debug_struct("CreateSecretStatement")
+            .field("name", &self.name)
+            .field("params", &keys)
+            .field("persistent", &self.persistent)
+            .finish()
+    }
 }
 
 /// DROP SECRET [IF EXISTS] <name>
