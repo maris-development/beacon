@@ -172,6 +172,35 @@ async fn federated_remote_table_pushes_down_and_streams() {
     server.handle.abort();
 }
 
+/// A local embedded database with a private temp folder for its query output files.
+///
+/// Each open deletes the `beacon_out_*` files in its temp folder. A shared folder lets
+/// one test delete the output file of a different test.
+struct LocalDatabase {
+    db: beacon_core::embedded::Database,
+    _tmp: tempfile::TempDir,
+}
+
+impl std::ops::Deref for LocalDatabase {
+    type Target = beacon_core::embedded::Database;
+
+    fn deref(&self) -> &Self::Target {
+        &self.db
+    }
+}
+
+/// Open an in-memory embedded database with its own temp folder.
+async fn open_local() -> LocalDatabase {
+    use beacon_core::embedded::{Database, DbPath, OpenOptions};
+
+    let tmp = tempfile::tempdir().expect("create the temp folder");
+    let options = OpenOptions::default().with_tmp_dir(tmp.path().to_path_buf());
+    let db = Database::open(DbPath::Memory, options)
+        .await
+        .expect("open local embedded database");
+    LocalDatabase { db, _tmp: tmp }
+}
+
 /// Collect a query run against a local embedded [`Database`].
 async fn run_local(
     db: &beacon_core::embedded::Database,
@@ -193,7 +222,7 @@ async fn run_local(
 /// a filtered aggregate pushes down to the remote. Detaching stops it resolving.
 #[tokio::test(flavor = "multi_thread")]
 async fn attached_remote_catalog_resolves_and_queries_tables() {
-    use beacon_core::embedded::{Database, DbPath, OpenOptions, RemoteCredential};
+    use beacon_core::embedded::RemoteCredential;
 
     // Anonymous access on the remote: attach connects without credentials.
     let server = spawn_server(true).await;
@@ -212,9 +241,7 @@ async fn attached_remote_catalog_resolves_and_queries_tables() {
     .await;
 
     // A separate, LOCAL embedded database attaches the remote as a catalog.
-    let local = Database::open(DbPath::Memory, OpenOptions::default())
-        .await
-        .expect("open local embedded database");
+    let local = open_local().await;
     local
         .attach_remote(
             "remote",
@@ -288,8 +315,6 @@ async fn attached_remote_catalog_resolves_and_queries_tables() {
 /// SQL and embedded paths agree).
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_attach_and_detach_a_remote_catalog() {
-    use beacon_core::embedded::{Database, DbPath, OpenOptions};
-
     let server = spawn_server(true).await;
     let port = server.addr.port();
     let runtime = &server.harness.server;
@@ -299,9 +324,7 @@ async fn sql_attach_and_detach_a_remote_catalog() {
     run_sql_rows(runtime, &format!("CREATE TABLE {obs} (id BIGINT, val DOUBLE)")).await;
     run_sql_rows(runtime, &format!("INSERT INTO {obs} VALUES (1, 10.0), (2, 20.0)")).await;
 
-    let local = Database::open(DbPath::Memory, OpenOptions::default())
-        .await
-        .expect("open local embedded database");
+    let local = open_local().await;
 
     // ATTACH over SQL, not the embedded method.
     run_local(
@@ -345,7 +368,7 @@ async fn sql_attach_and_detach_a_remote_catalog() {
 /// path end to end against a server with anonymous access disabled.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_authenticates_with_username_and_password() {
-    use beacon_core::embedded::{Database, DbPath, OpenOptions, RemoteCredential};
+    use beacon_core::embedded::RemoteCredential;
 
     // Anonymous access disabled: the remote demands credentials.
     let server = spawn_server(false).await;
@@ -357,9 +380,7 @@ async fn attach_authenticates_with_username_and_password() {
     run_sql_rows(runtime, &format!("CREATE TABLE {obs} (id BIGINT)")).await;
     run_sql_rows(runtime, &format!("INSERT INTO {obs} VALUES (1), (2), (3)")).await;
 
-    let local = Database::open(DbPath::Memory, OpenOptions::default())
-        .await
-        .expect("open local embedded database");
+    let local = open_local().await;
     let url = format!("beacon://127.0.0.1:{port}");
 
     // Anonymous attach is rejected — enumeration needs credentials the remote won't waive.
@@ -409,8 +430,6 @@ async fn attach_authenticates_with_username_and_password() {
 /// so the secret's username/password is what makes the attach succeed.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_uses_a_stored_beacon_secret() {
-    use beacon_core::embedded::{Database, DbPath, OpenOptions};
-
     let server = spawn_server(false).await;
     let port = server.addr.port();
     let runtime = &server.harness.server;
@@ -420,9 +439,7 @@ async fn attach_uses_a_stored_beacon_secret() {
     run_sql_rows(runtime, &format!("CREATE TABLE {obs} (id BIGINT)")).await;
     run_sql_rows(runtime, &format!("INSERT INTO {obs} VALUES (1), (2)")).await;
 
-    let local = Database::open(DbPath::Memory, OpenOptions::default())
-        .await
-        .expect("open local embedded database");
+    let local = open_local().await;
 
     // Store the remote's credentials as a session BEACON secret, then attach by referencing it.
     run_local(
@@ -472,14 +489,12 @@ async fn attach_uses_a_stored_beacon_secret() {
 /// embedded database that also holds a one-row local table `one`.
 struct AttachedLake {
     server: FlightHarness,
-    local: beacon_core::embedded::Database,
+    local: LocalDatabase,
     obs: String,
 }
 
 impl AttachedLake {
     async fn new() -> Self {
-        use beacon_core::embedded::{Database, DbPath, OpenOptions};
-
         let server = spawn_server(true).await;
         let port = server.addr.port();
         let runtime = &server.harness.server;
@@ -492,9 +507,7 @@ impl AttachedLake {
             .join(", ");
         run_sql_rows(runtime, &format!("INSERT INTO {obs} VALUES {rows}")).await;
 
-        let local = Database::open(DbPath::Memory, OpenOptions::default())
-            .await
-            .expect("open local embedded database");
+        let local = open_local().await;
         run_local(&local, &format!("ATTACH 'beacon://127.0.0.1:{port}' AS lake")).await;
         run_local(&local, "CREATE TABLE one (k BIGINT)").await;
         run_local(&local, "INSERT INTO one VALUES (1)").await;
