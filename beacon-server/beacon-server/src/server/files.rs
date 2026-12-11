@@ -18,9 +18,15 @@
 //! delete a file a table still depends on — belongs to the caller, which can see
 //! the catalog through the runtime.
 
+use std::sync::Arc;
+
+use beacon_datafusion_ext::listing_factory::ObjectListing;
+use beacon_datafusion_ext::listing_url_resolver::split_path_and_glob;
 use bytes::Bytes;
-use futures::{Stream, StreamExt};
+use datafusion::datasource::listing::ListingTableUrl;
+use futures::{Stream, StreamExt, TryStreamExt};
 use object_store::{path::Path, GetResult, ObjectStore, ObjectStoreExt, WriteMultipart};
+use url::Url;
 
 /// Prefix beacon reserves inside the datasets store for locally produced data.
 /// Listing, reads and writes through this module are blocked under it.
@@ -204,6 +210,120 @@ pub async fn delete_dataset(store: &dyn ObjectStore, path: &Path) -> Result<(), 
     }
     store.delete(path).await?;
     Ok(())
+}
+
+/// One file that a pattern delete did not remove.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct DeleteFailure {
+    /// The object key of the file.
+    pub path: String,
+    /// The error of the store.
+    pub error: String,
+}
+
+/// Result of a pattern delete.
+#[derive(Debug, Clone, Default, serde::Serialize, utoipa::ToSchema)]
+pub struct DeleteReport {
+    /// The object keys of the deleted files, in sorted order.
+    pub deleted: Vec<String>,
+    /// The files that matched and that the store did not delete.
+    pub failed: Vec<DeleteFailure>,
+}
+
+/// Whether a dataset listing reads `input` as a glob and not as a plain path.
+pub fn is_glob(input: &str) -> bool {
+    split_path_and_glob(input.trim()).1.is_some()
+}
+
+/// Validate a user-supplied glob and resolve it into the URL of a dataset listing.
+///
+/// The gate refuses the same input as [`validate_dataset_path`]: an absolute
+/// path, a NUL or backslash character, a `.` or `..` segment and the
+/// [`INTERNAL_PREFIX`]. It also refuses an empty segment. The literal folder
+/// before the first wildcard goes through [`validate_dataset_path`] itself.
+fn validate_dataset_pattern(input: &str) -> Result<ListingTableUrl, FileError> {
+    let trimmed = input.trim();
+    if trimmed.starts_with('/') {
+        return Err(FileError::InvalidPath("path must be relative".into()));
+    }
+    if trimmed.contains('\0') || trimmed.contains('\\') {
+        return Err(FileError::InvalidPath(
+            "path contains illegal characters".into(),
+        ));
+    }
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            return Err(FileError::InvalidPath(
+                "pattern may not contain an empty segment".into(),
+            ));
+        }
+        if segment == "." || segment == ".." {
+            return Err(FileError::InvalidPath(
+                "path may not contain '.' or '..' segments".into(),
+            ));
+        }
+    }
+
+    let (base, glob) = split_path_and_glob(trimmed);
+    let glob = glob.ok_or_else(|| FileError::InvalidPath("path is not a pattern".into()))?;
+    let glob = glob::Pattern::new(&glob)
+        .map_err(|e| FileError::InvalidPath(format!("invalid pattern: {e}")))?;
+
+    let mut url = Url::parse("datasets:///").expect("a constant URL parses");
+    // The listing code gives `.` as the base of a pattern with no literal folder.
+    if base != std::path::Path::new(".") {
+        let base = validate_dataset_path(&base.to_string_lossy())?;
+        let mut segments = url.path_segments_mut().expect("the URL has a path");
+        segments.pop_if_empty();
+        segments.extend(base.parts().map(|part| part.as_ref().to_string()));
+        // The trailing slash makes the base a folder.
+        segments.push("");
+    }
+    ListingTableUrl::try_new(url, Some(glob)).map_err(|e| FileError::InvalidPath(e.to_string()))
+}
+
+/// Delete each dataset file that matches the glob `pattern`.
+///
+/// The match is the match of a dataset listing: `*` also matches `/`. A file
+/// under [`INTERNAL_PREFIX`] never matches. No match is a
+/// [`FileError::NotFound`], and then the store stays unchanged.
+///
+/// One failed delete does not stop the other deletes. The report lists the
+/// deleted files and the failed files. The caller is responsible for any
+/// dependency check, as for [`delete_dataset`].
+pub async fn delete_datasets_matching(
+    store: &Arc<dyn ObjectStore>,
+    pattern: &str,
+) -> Result<DeleteReport, FileError> {
+    let url = validate_dataset_pattern(pattern)?;
+    let mut matches: Vec<Path> = ObjectListing::new(Arc::clone(store), url)
+        .stream()
+        .map_ok(|object| object.location)
+        .try_filter(|location| futures::future::ready(!is_internal(location)))
+        .try_collect()
+        .await
+        .map_err(|e| object_store::Error::Generic {
+            store: "datasets",
+            source: Box::new(e),
+        })?;
+    if matches.is_empty() {
+        return Err(FileError::NotFound(pattern.trim().to_string()));
+    }
+    matches.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+
+    let mut report = DeleteReport::default();
+    for path in matches {
+        match store.delete(&path).await {
+            Ok(()) => report.deleted.push(path.to_string()),
+            // A different request deleted the file after the listing.
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => report.failed.push(DeleteFailure {
+                path: path.to_string(),
+                error: e.to_string(),
+            }),
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

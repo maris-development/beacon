@@ -14,7 +14,7 @@ use ::axum::{
     Json,
 };
 use crate::server::{
-    files::{FileError, UploadResult},
+    files::{is_glob, DeleteReport, FileError, UploadResult},
     storage::DatasetStorageInfo,
     Server,
 };
@@ -285,26 +285,46 @@ fn parse_upload_id(raw: &str) -> Result<uuid::Uuid, (StatusCode, String)> {
 }
 
 /// Deletes a dataset file, refusing if a registered table references it.
+///
+/// A `path` with `*`, `?`, `[` or `]` is a glob pattern with the rules of a
+/// dataset listing: `*` also matches `/`. The endpoint deletes each file that
+/// matches and answers `200` with the deleted paths. One failed delete does not
+/// stop the other deletes; the answer is then `500` with the same body.
 #[tracing::instrument(level = "info", skip(state))]
 #[utoipa::path(
     tag = "admin",
     delete,
     path = "/api/admin/datasets",
-    params(("path" = String, Query, description = "Dataset key relative to the datasets root")),
+    params(("path" = String, Query, description = "Dataset key or glob pattern, relative to the datasets root")),
     responses(
+        (status = 200, description = "Each file that matched the pattern is deleted", body = DeleteReport),
         (status = 204, description = "File deleted"),
-        (status = 400, description = "Invalid path"),
-        (status = 404, description = "Dataset not found"),
-        (status = 409, description = "Dataset is in use by one or more tables")
+        (status = 400, description = "Invalid path or pattern"),
+        (status = 404, description = "Dataset not found, or no file matches the pattern"),
+        (status = 409, description = "Dataset is in use by one or more tables"),
+        (status = 500, description = "One or more deletes of a pattern failed", body = DeleteReport)
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
 pub(crate) async fn delete_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<PathParams>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    state.delete_dataset(&params.path).await.map_err(file_error)?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Response, (StatusCode, String)> {
+    if !is_glob(&params.path) {
+        state.delete_dataset(&params.path).await.map_err(file_error)?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let report = state
+        .delete_datasets_matching(&params.path)
+        .await
+        .map_err(file_error)?;
+    let status = if report.failed.is_empty() {
+        StatusCode::OK
+    } else {
+        tracing::warn!(failed = report.failed.len(), "pattern delete left files behind");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    Ok((status, Json(report)).into_response())
 }
 
 /// Derive a safe `Content-Disposition` filename from the dataset key: the last

@@ -230,6 +230,14 @@ impl Server {
         files::delete_dataset(self.store.as_ref(), &path).await
     }
 
+    /// Delete each dataset file that matches a glob pattern.
+    pub async fn delete_datasets_matching(
+        &self,
+        pattern: &str,
+    ) -> Result<files::DeleteReport, files::FileError> {
+        files::delete_datasets_matching(&self.store, pattern).await
+    }
+
     /// Begin a chunked upload, returning its session id and the part size clients
     /// should slice to.
     pub async fn initiate_dataset_upload(

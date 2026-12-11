@@ -305,6 +305,7 @@ You can still create, replace and remove a table with authenticated SQL DDL on `
 | `POST` | `/api/admin/crawlers/{name}/run` | Run a crawler once. Returns its crawl report |
 | `DELETE` | `/api/admin/crawlers/{name}` | Drop a crawler. Beacon keeps the crawled tables |
 | `POST` | `/api/admin/external-tables` | Create an external table from structured fields |
+| `DELETE` | `/api/admin/datasets` | Delete one file or each file that matches a glob. See [Delete dataset files](#delete-dataset-files) |
 
 Every example below sends the credentials over HTTP Basic auth, as
 `Authorization: Basic <base64(username:password)>`. Only the first example shows the header.
@@ -360,6 +361,86 @@ Drop a crawler. Beacon keeps the tables that the crawler created:
 ```http
 DELETE /api/admin/crawlers/ctd
 ```
+
+### Delete dataset files
+
+`DELETE /api/admin/datasets` deletes files from the datasets directory. The `path` query parameter
+is a path or a glob. The path is relative to the datasets directory.
+
+::: warning
+A delete is permanent. Beacon does not check if a table uses a file. Make sure that no table reads
+the files before you delete them.
+:::
+
+Delete one file with a plain path:
+
+```http
+DELETE /api/admin/datasets?path=ctd/cruise42/a.nc
+```
+
+Beacon returns `204` with no body. Beacon returns `404` when the file does not exist.
+
+Delete each file that matches a glob:
+
+```http
+DELETE /api/admin/datasets?path=ctd/*.nc
+```
+
+```http
+DELETE /api/admin/datasets?path=data/**/*.parquet
+```
+
+A `path` with `*`, `?`, `[` or `]` is a glob. The glob follows the rules of the `pattern`
+parameter of [List datasets](#list-datasets):
+
+- `*` matches each character, and also `/`. Thus `ctd/*.nc` also matches `ctd/2024/b.nc`.
+- `**/` matches zero or more folders. Thus `data/**/*.parquet` also matches `data/a.parquet`.
+- `?` matches one character.
+- `[abc]` matches one character of the set. Write `[[]` to match a `[` in a file name.
+
+To see the matches first, send the same glob to `/api/list-datasets`. The two results can be
+different for a dataset that is a folder, such as a Zarr store. The delete endpoint matches each
+file in that folder.
+
+Beacon returns `200` with the result:
+
+```json
+{
+  "deleted": ["ctd/a.nc", "ctd/2024/b.nc"],
+  "failed": []
+}
+```
+
+| Field | Description |
+| ----- | ----------- |
+| `deleted` | The paths of the deleted files, in sorted order |
+| `failed` | The files that matched and that Beacon did not delete. Each entry has a `path` and an `error` |
+
+The status codes are:
+
+| Status | Cause |
+| ------ | ----- |
+| `200` | Beacon deleted each file that matched the glob |
+| `204` | Beacon deleted the file of a plain path |
+| `400` | The path or the glob is not valid |
+| `401` | The request has no admin credentials |
+| `404` | No file matches. Beacon deleted nothing |
+| `500` | The store refused one or more deletes. The body has the same two fields |
+
+Beacon refuses these paths and globs with `400`:
+
+- A path that starts with `/` or `\`.
+- A path with a `\` character, a `.` segment, a `..` segment or an empty segment.
+- A path below the `__beacon__` folder. Beacon keeps its own data there.
+- A glob with a syntax error, such as `ctd/[a.nc`.
+
+A glob never matches a file outside the datasets directory or below the `__beacon__` folder.
+
+Beacon does not stop at the first delete that fails. It tries each file that matched. After a `500`,
+read `deleted` and `failed`, correct the cause, and send the request again. Beacon does not restore
+a deleted file.
+
+On a local datasets directory, Beacon keeps a folder that became empty.
 
 ## OpenAPI
 
