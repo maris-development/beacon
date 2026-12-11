@@ -91,7 +91,7 @@ pub(crate) async fn analyze(
 ) -> AnalyzedFile {
     let started = Instant::now();
     let output = format
-        .fetch_statistics(session, store, object.clone())
+        .fetch_statistics(session, store, object.clone(), layout.analysis_columns())
         .await;
     tracing::debug!(
         path = %object.location,

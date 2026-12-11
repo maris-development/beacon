@@ -367,4 +367,6 @@ impl ExternalTableStatisticsProvider for FileStatistics {
 }
 
 #[cfg(test)]
+mod netcdf_tests;
+#[cfg(test)]
 pub(crate) mod tests;

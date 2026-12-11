@@ -25,6 +25,8 @@ tracing = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+beacon-arrow-netcdf = { path = "../beacon-file-formats/beacon-arrow-netcdf" }
 beacon-arrow-parquet = { path = "../beacon-file-formats/beacon-arrow-parquet" }
 bytes = { workspace = true }
 chrono = { workspace = true }
