@@ -50,6 +50,8 @@ pub struct Runtime {
     /// Where a completed query's metrics are written: the managed table that
     /// `beacon.system.query_metrics` exposes, which is how callers read them.
     pub(crate) query_metrics: Arc<QueryMetricsStore>,
+    /// The queries that run now. `beacon.system.running_queries` reads the same registry.
+    pub(crate) queries: Arc<crate::query_registry::QueryRegistry>,
     /// The `beacon.system` schema. The catalog holds the same provider.
     pub(crate) system_schema: Arc<crate::system_schema::SystemSchemaProvider>,
 
@@ -131,6 +133,36 @@ impl Runtime {
         TableFacts::new(table.into(), &self.session_ctx)
     }
 
+    /// The queries that run now, oldest first.
+    ///
+    /// The call takes one lock and does not use the query executor, so it
+    /// answers also when every query worker is busy.
+    pub fn running_queries(&self) -> Vec<crate::query_registry::RunningQuery> {
+        self.queries.list()
+    }
+
+    /// The live query `query_id`, or `None` when it ended or never existed.
+    pub fn running_query(
+        &self,
+        query_id: uuid::Uuid,
+    ) -> Option<crate::query_registry::RunningQuery> {
+        self.queries.get(query_id)
+    }
+
+    /// Cancels the live query `query_id`. The query fails with "query cancelled".
+    ///
+    /// The query stops at the next poll of one of its plan nodes. One long
+    /// poll, such as a blocked read, stops only when it returns.
+    ///
+    /// Returns `false` when no live query has this id.
+    pub fn cancel_query(&self, query_id: uuid::Uuid) -> bool {
+        let cancelled = self.queries.cancel(query_id);
+        if cancelled {
+            tracing::info!(%query_id, "query cancel requested");
+        }
+        cancelled
+    }
+
     /// Execute a client query (JSON or SQL) and return a metrics-tracked result.
     ///
     /// The single entry point for query execution: the JSON form is compiled by
@@ -166,19 +198,39 @@ impl Runtime {
         tracing::info!(parent: &span, "query started");
 
         let limits = validator.limits();
-        let meter = QueryCpuMeter::new(limits.cpu_budget);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let meter = QueryCpuMeter::with_cancellation(limits.cpu_budget, cancellation.clone());
+        let query_json = serde_json::to_value(&query)?;
+        let live = self
+            .queries
+            .register(query_id, validator.caller(), query_json.clone(), meter.clone());
+        // A caller that drops this future cancels the query.
+        let abandoned = cancellation.clone().drop_guard();
         // Planning reads metadata too, so the whole query moves to the executor.
         let runtime = self.clone();
         let metered = meter.meter_future({
             let meter = meter.clone();
             async move {
                 runtime
-                    .run_query_on_executor(query_id, query, validator.as_ref(), limits, meter)
+                    .run_query_on_executor(
+                        query_id,
+                        query,
+                        query_json,
+                        validator.as_ref(),
+                        limits,
+                        meter,
+                        live,
+                    )
                     .await
             }
         });
         // The executor and the result stream carry the span into every task they spawn.
-        let result = self.executor.run(metered).instrument(span.clone()).await;
+        let result = self
+            .executor
+            .run_until_cancelled(metered, cancellation)
+            .instrument(span.clone())
+            .await;
+        abandoned.disarm();
         // A query that returns a stream logs its end when the caller drains it.
         if let Err(error) = &result {
             tracing::warn!(
@@ -196,11 +248,12 @@ impl Runtime {
         &self,
         query_id: uuid::Uuid,
         query: crate::query::Query,
+        query_json: serde_json::Value,
         validator: &dyn PlanValidator,
         limits: QueryLimits,
         cpu_meter: Arc<QueryCpuMeter>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
-        let query_json = serde_json::to_value(&query)?;
         let crate::query::Query {
             inner,
             output,
@@ -245,11 +298,18 @@ impl Runtime {
                          (e.g. SELECT); this statement produces no result set to export"
                     );
                 }
-                self.run_query_to_file(plan, output, metrics, limits.output_row_limit, cpu_meter)
-                    .await
+                self.run_query_to_file(
+                    plan,
+                    output,
+                    metrics,
+                    limits.output_row_limit,
+                    cpu_meter,
+                    live,
+                )
+                .await
             }
             None => {
-                self.run_query_to_stream(plan, metrics, limits.output_row_limit, cpu_meter)
+                self.run_query_to_stream(plan, metrics, limits.output_row_limit, cpu_meter, live)
                     .await
             }
         }
@@ -263,6 +323,7 @@ impl Runtime {
         metrics: Arc<MetricsTracker>,
         output_row_limit: Option<u64>,
         cpu_meter: Arc<QueryCpuMeter>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
         let query_id = metrics.query_id;
         metrics.set_cpu_meter(cpu_meter.clone());
@@ -273,11 +334,14 @@ impl Runtime {
         if let Ok(optimized) = self.session_ctx.state().optimize(&plan) {
             metrics.set_optimized_logical_plan(&optimized);
         }
+        // A statement without rows executes inside the next call.
+        live.set_running(metrics.clone());
         let (stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             plan,
             Some(&cpu_meter),
             output_row_limit,
+            Some(cpu_meter.cancellation()),
         )
         .await?;
         // The physical plan's per-node metrics fill in as the stream drains, and the
@@ -291,7 +355,8 @@ impl Runtime {
         let stream = self
             .executor
             .bridge_stream(stream, cpu_meter.cancellation().clone());
-        let output_stream = ArrowOutputStream::new(stream, metrics, self.query_metrics.clone());
+        let output_stream =
+            ArrowOutputStream::new(stream, metrics, self.query_metrics.clone(), live);
         Ok(QueryResult {
             query_output: QueryOutput::Stream(output_stream),
             query_id,
@@ -308,6 +373,8 @@ impl Runtime {
         metrics: Arc<MetricsTracker>,
         output_row_limit: Option<u64>,
         cpu_meter: Arc<QueryCpuMeter>,
+        // Dropped at the return, when the file is complete.
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
         let query_id = metrics.query_id;
         // `Output::parse` wraps the (already validated) plan in a `COPY TO` the
@@ -328,11 +395,13 @@ impl Runtime {
         if let Ok(optimized) = self.session_ctx.state().optimize(&copy_plan) {
             metrics.set_optimized_logical_plan(&optimized);
         }
+        live.set_running(metrics.clone());
         let (mut stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             copy_plan,
             Some(&cpu_meter),
             output_row_limit,
+            Some(cpu_meter.cancellation()),
         )
         .await?;
         if let Some(physical_plan) = physical_plan {

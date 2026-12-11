@@ -405,6 +405,7 @@ impl RuntimeBuilder {
             executor: QueryExecutor::new(runtime_handle),
             session_ctx,
             query_metrics,
+            queries: Arc::new(crate::query_registry::QueryRegistry::default()),
             system_schema,
             read_only: self.read_only,
             file_stats,

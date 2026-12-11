@@ -29,6 +29,7 @@ impl QueryResult {
                 stream,
                 recorder: None,
                 recording: None,
+                _live: None,
             }),
             query_id: uuid::Uuid::new_v4(),
         }
@@ -142,6 +143,8 @@ pub struct ArrowOutputStream {
     /// of the stream — means the metrics are durable by the time a caller sees
     /// the stream finish, which is what makes them readable immediately after.
     recording: Option<BoxFuture<'static, ()>>,
+    /// Keeps the query in the list of live queries. Its drop cancels the query.
+    _live: Option<crate::query_registry::LiveQueryGuard>,
 }
 
 impl ArrowOutputStream {
@@ -152,11 +155,13 @@ impl ArrowOutputStream {
         stream: SendableRecordBatchStream,
         metrics: Arc<MetricsTracker>,
         store: Arc<crate::query_metrics_store::QueryMetricsStore>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> Self {
         Self {
             stream,
             recorder: Some((metrics, store)),
             recording: None,
+            _live: Some(live),
         }
     }
 
