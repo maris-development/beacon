@@ -288,7 +288,9 @@ impl Runtime {
         }
         // The caller drains the result on its own runtime. The bridge keeps the
         // scan, and the tasks DataFusion spawns on first poll, on the executor.
-        let stream = self.executor.bridge_stream(stream);
+        let stream = self
+            .executor
+            .bridge_stream(stream, cpu_meter.cancellation().clone());
         let output_stream = ArrowOutputStream::new(stream, metrics, self.query_metrics.clone());
         Ok(QueryResult {
             query_output: QueryOutput::Stream(output_stream),
