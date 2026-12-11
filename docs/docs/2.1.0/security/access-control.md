@@ -339,6 +339,67 @@ directory. The OIDC provider holds no user store, because the OIDC users live in
 your identity provider, not in Beacon. Beacon checks the super-user credential
 directly. That check runs before both providers.
 
+### Example: Keycloak
+
+This example gives the Keycloak user `alice` read access to the table `observations`.
+Keycloak runs at `https://keycloak.example.com`.
+
+**1. Configure Keycloak.** Do these steps in the Keycloak admin console:
+
+1. Create the realm `beacon`.
+2. Create the client `beacon-app` for the application that gets the tokens.
+3. Add a mapper of the type **Audience** to that client. Set **Included Custom Audience**
+   to `beacon`. Without this mapper, a Keycloak token has no `beacon` audience.
+4. Create the realm role `reader`.
+5. Create the user `alice`. Assign the role `reader` to that user.
+
+**2. Start Beacon with OIDC on.** Beacon does not start when OIDC is on and the issuer or
+the JWKS URL is empty.
+
+```bash
+BEACON_AUTH_ENFORCE=true
+BEACON_OIDC_ENABLED=true
+BEACON_OIDC_ISSUER=https://keycloak.example.com/realms/beacon
+BEACON_OIDC_JWKS_URL=https://keycloak.example.com/realms/beacon/protocol/openid-connect/certs
+BEACON_OIDC_AUDIENCE=beacon
+```
+
+**3. Create the role in Beacon.** Use the same name as the Keycloak role. Run these
+statements as the super-user:
+
+```sql
+CREATE ROLE reader;
+GRANT SELECT ON TABLE observations TO ROLE reader;
+```
+
+**4. Get a token.** An application uses its own login flow. For a test, the password
+grant gives a token directly. Switch on **Direct access grants** for the client first.
+
+```bash
+TOKEN=$(curl -s https://keycloak.example.com/realms/beacon/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=beacon-app \
+  -d username=alice -d password='<password of alice>' \
+  | python -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+```
+
+**5. Send a query with the token.**
+
+```bash
+curl -X POST http://localhost:5001/api/query \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT * FROM observations LIMIT 5", "output": {"format": "csv"}}'
+```
+
+Beacon returns the rows. These results show a configuration error:
+
+| Result | Cause |
+| --- | --- |
+| `401 Unauthorized` | The token is expired, or its issuer or audience does not match the Beacon settings. The issuer must be equal to the `iss` claim, character for character. |
+| `400` with an access error | The token is valid, but no role in it has a grant on the table. Compare the role names in the token with the table `beacon.system.roles`. |
+
+The admin UI accepts only a user name and a password. A Keycloak user cannot log in there.
+
 ## Configuration reference
 
 | Variable | Default | Description |
