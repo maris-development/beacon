@@ -21,17 +21,62 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    name: Clippy, test, and build (Rust ${{ matrix.toolchain }})
+  # Lints are pinned to the MSRV on purpose. Clippy gains lints every release, so running
+  # it on a floating toolchain lets an unrelated Rust bump redden CI on code that was fine when
+  # it was written. Compile and test regressions are what the stable test legs are for.
+  clippy:
+    name: Clippy (Rust 1.95)
     runs-on: ubuntu-latest
 
-    # Debug data in the target folder fills the runner disk, so CI builds without it.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check layer boundary (beacon-db must not depend on beacon-server)
+        run: ./scripts/check-layer-boundary.sh
+
+      - name: Install system dependencies (Dockerfile parity)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            capnproto \
+            cmake \
+            curl \
+            libclang-dev \
+            libproj-dev \
+            libsqlite3-dev \
+            libssl-dev \
+            pkg-config \
+            protobuf-compiler \
+            software-properties-common \
+            sqlite3 \
+            wget \
+            zlib1g-dev
+
+      - name: Install Rust (1.95)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+          components: clippy
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy
+          # Only main saves, so PR runs do not fill the repository cache limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run clippy
+        run: cargo clippy --workspace --lib --bins --tests
+
+  # Each test binary is about 0.9 GB, so one runner disk cannot hold the test binaries of all crates.
+  test:
+    name: Test ${{ matrix.group }} (Rust ${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
 
     strategy:
-      # Report both legs; one failing shouldn't hide the other's result.
+      # Report all legs; one failing shouldn't hide the other's result.
       fail-fast: false
       matrix:
         # "1.95" is the declared MSRV (`rust-version` in the workspace Cargo.toml). Building at the
@@ -42,16 +87,18 @@ jobs:
         # Without this leg a stable-only regression would first surface during a release build.
         # PRs run only the MSRV leg. The stable leg runs on main and on a manual run.
         toolchain: ${{ fromJSON(github.event_name == 'pull_request' && '["1.95"]' || '["1.95", "stable"]') }}
+        group: [server, core, other]
         include:
-          - toolchain: "1.95"
-            lint: true
+          - group: server
+            packages: -p beacon-server
+          - group: core
+            packages: -p beacon-core
+          - group: other
+            packages: --workspace --exclude beacon-server --exclude beacon-core
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Check layer boundary (beacon-db must not depend on beacon-server)
-        run: ./scripts/check-layer-boundary.sh
 
       # A restored cache from an older lockfile adds stale artifacts to the full build, which fills the default disk.
       - name: Free disk space
@@ -82,36 +129,24 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.toolchain }}
-          components: ${{ matrix.lint && 'clippy' || '' }}
 
       - name: Cargo cache
-        # Keys include the rustc version, so the two legs cache independently.
+        # Keys include the rustc version and the group, so each leg caches independently.
         uses: Swatinem/rust-cache@v2
-
-      # Lints are pinned to the MSRV leg on purpose. Clippy gains lints every release, so running
-      # it on a floating toolchain lets an unrelated Rust bump redden CI on code that was fine when
-      # it was written. Compile and test regressions are what the stable leg is for.
-      - name: Run clippy
-        if: matrix.lint
-        run: cargo clippy --workspace --lib --bins --tests
-
-      - name: Disk use after clippy
-        if: always()
-        run: df -h / && du -sh target
+        with:
+          key: ${{ matrix.group }}
+          # Only main saves, so PR runs do not fill the repository cache limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run tests
         env:
           RUST_BACKTRACE: "1"
-        run: cargo test --workspace --no-fail-fast --lib --bins --tests
+        run: cargo test ${{ matrix.packages }} --no-fail-fast --lib --bins --tests
 
       # The cache step that follows needs free space to pack the target folder.
       - name: Disk use after tests
         if: always()
-        run: |
-          df -h /
-          du -h --max-depth=1 . | sort -rh | head -15
-          du -h --max-depth=2 target | sort -rh | head -30
-          find target -type f -size +200M -printf '%s\t%p\n' | sort -rn | head -40 | numfmt --to=iec --field=1
+        run: df -h / && du -sh target
 
   helm:
     name: Helm lint and template
