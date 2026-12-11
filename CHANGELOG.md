@@ -16,6 +16,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   as WKB, for readers that do not read native GeoArrow. The default `geoarrow` keeps the native
   encoding. The `geoparquet` output format takes the same key, and `to_geoparquet` takes
   `encoding`. See [GeoParquet options](docs/docs/2.1.0/formats/geoparquet.md#options).
+- **The query text in the log.** The `query started` log line shows the SQL text or the JSON body
+  of the query, in the field `sql` or `query`. Filter the log on `query_id` to get the text and
+  each other line of one query. A text of more than 4 000 characters is cut. The text is not
+  masked, so a secret value in a statement such as `CREATE SECRET` is readable in the log.
 - **Grid options for nd plugin tables.** `skip_unbroadcastable` skips an nd record batch whose
   columns have no common grid. `skip_inferred_unbroadcastable` keeps the grid with the most columns
   and gives null for the other columns. `read_dimensions` gives the grid as a list of dimensions.

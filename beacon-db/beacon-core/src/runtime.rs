@@ -163,7 +163,16 @@ impl Runtime {
         let query_id = uuid::Uuid::new_v4();
         let span = query_span(query_id, validator.caller(), &query);
         let started = std::time::Instant::now();
-        tracing::info!(parent: &span, "query started");
+        // The text is a field of this event only, so the other lines of the query do not repeat it.
+        let text = crate::query_log_text::loggable_text(&query);
+        match &query.inner {
+            crate::query::InnerQuery::Sql(_) => {
+                tracing::info!(parent: &span, sql = text.as_str(), "query started");
+            }
+            crate::query::InnerQuery::Json(_) => {
+                tracing::info!(parent: &span, query = text.as_str(), "query started");
+            }
+        }
 
         let limits = validator.limits();
         let meter = QueryCpuMeter::new(limits.cpu_budget);
