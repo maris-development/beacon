@@ -66,6 +66,57 @@ GET /api/query/metrics/{query_id}
 
 Only the user that ran the query and the super-user get the metrics. Other users get 404.
 
+### See and stop the queries that run now
+
+The super-user can list the queries that run now and stop one of them. The routes do not use the
+query workers. They answer also when heavy queries keep all workers busy.
+
+List the queries, oldest first:
+
+```http
+GET /api/admin/queries
+```
+
+Get one query by its ID. The response is 404 when the query ended:
+
+```http
+GET /api/admin/queries/{query_id}
+```
+
+Stop a query:
+
+```http
+DELETE /api/admin/queries/{query_id}
+```
+
+The response is 204. The query then fails with the error `query cancelled`. The client of the query
+gets that error. A result that the client already received in part ends with the error, not with a
+normal end.
+
+One long read step stops only when it returns. The state is `cancelling` until then.
+
+`beacon.system.running_queries` gives the same list in SQL:
+
+```sql
+SELECT query_id, username, state, elapsed_ms
+FROM beacon.system.running_queries;
+```
+
+The list always contains the query that reads it. Each query has these fields:
+
+| Field | Description |
+| --- | --- |
+| `query_id` | The ID of the query. It is the value of the `x-beacon-query-id` header. |
+| `username` | The user that runs the query. `anonymous` for a caller without credentials. |
+| `state` | `planning`, `running` or `cancelling`. |
+| `started_at` | The start time in UTC. |
+| `elapsed_ms` | The time since the start, in milliseconds. |
+| `cpu_time_ms` | The CPU time that the query has used, in milliseconds. |
+| `result_num_rows` | The rows that the client has received. |
+| `query` | The query as JSON. |
+
+A client that disconnects also stops its query. This includes a query with an output format.
+
 ## Default response: Arrow IPC stream
 
 Without an `output` field, `/api/query` returns an
