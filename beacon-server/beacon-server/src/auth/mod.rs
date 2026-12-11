@@ -15,6 +15,7 @@ mod validator;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use base64::{
@@ -23,8 +24,8 @@ use base64::{
     Engine as _,
 };
 use beacon_auth::{
-    AuthContext, BasicAuthProvider, FileAuthStore, InMemoryUserStore, RoleProvider, RoleStore,
-    UserDirectory,
+    AuthContext, AuthProvider, BasicAuthProvider, CompositeAuthProvider, FileAuthStore,
+    InMemoryUserStore, OidcAuthProvider, OidcConfig, RoleProvider, RoleStore, UserDirectory,
 };
 use beacon_core::runtime::Runtime;
 use beacon_server_config::Config;
@@ -73,7 +74,8 @@ pub(crate) async fn open(config: &Config, runtime: &Runtime) -> anyhow::Result<A
 
     // `Arc::clone` shares the one store between the user copy and the role copy.
     let users = InMemoryUserStore::with_store(Arc::clone(&store) as Arc<dyn UserDirectory>);
-    let provider = Arc::new(BasicAuthProvider::with_user_store(Arc::new(users)));
+    let local = Arc::new(BasicAuthProvider::with_user_store(Arc::new(users)));
+    let provider = with_oidc(local, config)?;
     let roles = RoleProvider::with_store(store as Arc<dyn RoleStore>);
     let mut auth = AuthContext::with_role_provider(provider, roles);
     auth.set_super_user(&config.admin.username, &config.admin.password);
@@ -92,6 +94,41 @@ pub(crate) async fn open(config: &Config, runtime: &Runtime) -> anyhow::Result<A
     let auth = Arc::new(auth);
     system_tables::register(runtime, &auth)?;
     Ok(auth)
+}
+
+/// Adds the OIDC provider to `local` when OIDC is on.
+///
+/// The result sends a Basic credential to `local` and a bearer token to the OIDC provider.
+/// With OIDC off, the result is `local`, which rejects each bearer token.
+///
+/// # Errors
+///
+/// Returns an error when OIDC is on and the issuer or the JWKS URL is empty.
+fn with_oidc(
+    local: Arc<dyn AuthProvider>,
+    config: &Config,
+) -> anyhow::Result<Arc<dyn AuthProvider>> {
+    let oidc = &config.oidc;
+    if !oidc.enabled {
+        return Ok(local);
+    }
+    anyhow::ensure!(
+        !oidc.issuer.is_empty() && !oidc.jwks_url.is_empty(),
+        "BEACON_OIDC_ENABLED needs BEACON_OIDC_ISSUER and BEACON_OIDC_JWKS_URL"
+    );
+    let provider = OidcAuthProvider::new(OidcConfig {
+        issuer: oidc.issuer.clone(),
+        jwks_url: oidc.jwks_url.clone(),
+        audience: (!oidc.audience.is_empty()).then(|| oidc.audience.clone()),
+        roles_claim: oidc.roles_claim.clone(),
+        username_claim: oidc.username_claim.clone(),
+        jwks_cache_ttl: Duration::from_secs(oidc.jwks_cache_ttl_secs),
+    });
+    tracing::info!(issuer = %oidc.issuer, "OIDC bearer tokens are accepted");
+    Ok(Arc::new(CompositeAuthProvider::new(
+        local,
+        Arc::new(provider),
+    )))
 }
 
 /// Standard base64 that accepts input with or without padding.

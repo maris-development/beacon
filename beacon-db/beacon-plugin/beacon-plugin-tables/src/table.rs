@@ -18,7 +18,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use crate::definition::PluginTableDefinition;
 use crate::filters::pushable;
 use crate::install::InstalledTableTypes;
-use crate::nd::{NdGridCountExec, TableKind, checked_plan, detect_kind, nd_plan};
+use crate::nd::{TableKind, detect_kind, nd_plan, scan_columns};
 
 /// A table that a plugin factory made. It keeps its definition, so Beacon can persist it.
 #[derive(Debug)]
@@ -55,6 +55,11 @@ impl PluginTable {
 
 /// Creates the table of `cmd` with a plugin table type. Returns `None` when no plugin
 /// type has the name `cmd.file_type`.
+///
+/// # Errors
+///
+/// Returns an error when the plugin refuses `cmd`, and when an nd table has grid
+/// options that do not go together.
 pub async fn create_plugin_table(
     state: &SessionState,
     installed: &InstalledTableTypes,
@@ -65,7 +70,7 @@ pub async fn create_plugin_table(
     };
     let definition = PluginTableDefinition::from_command(cmd, table_type.name())?;
     let inner = table_type.factory().create(state, cmd).await?;
-    let kind = detect_kind(&definition.name, &inner.schema())?;
+    let kind = detect_kind(&definition.name, &inner.schema(), &definition.options)?;
     Ok(Some(Arc::new(PluginTable {
         definition,
         plugin,
@@ -140,20 +145,15 @@ impl TableProvider for PluginTable {
         self.check_installed()?;
         // DataFusion sends only filters that `supports_filters_pushdown` accepted.
         let sent: Vec<Expr> = filters.iter().filter(|f| pushable(f)).cloned().collect();
-        let TableKind::Nd { encoded, .. } = &self.kind else {
+        let TableKind::Nd { encoded, grid, .. } = &self.kind else {
             return self.inner.scan(state, projection, &sent, limit).await;
         };
         let table = &self.definition.name;
-        if projection.is_some_and(|indices| indices.is_empty()) {
-            // A scan of no column needs all columns for the grid size.
-            let plan = self.inner.scan(state, None, &sent, None).await?;
-            let plan = checked_plan(table, encoded, plan)?;
-            return Ok(Arc::new(NdGridCountExec::new(plan)));
-        }
         // A limit in the plugin counts nd batches, so it does not go there.
-        let plan = self.inner.scan(state, projection, &sent, None).await?;
+        let read = scan_columns(projection);
+        let plan = self.inner.scan(state, read, &sent, None).await?;
 
-        nd_plan(table, encoded, projection, plan)
+        nd_plan(table, encoded, projection, plan, grid)
     }
 
     async fn insert_into(

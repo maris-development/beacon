@@ -1,22 +1,24 @@
 //! Nd plugin tables: tables whose columns are `beacon.nd` structs.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use beacon_datafusion_ext::nd::GridMode;
 use beacon_datafusion_ext::nd::encoding::{is_nd_encoded, logical_schema};
-use beacon_nd_execution::exec::{NdBroadcastExec, NdSourceExec};
-use beacon_plugin_formats::count_batches;
+use beacon_nd_execution::exec::{NdBroadcastExec, NdProjectionExec, NdSourceExec};
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
+
+use crate::grid::grid_mode;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{exec_err, plan_err};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
-use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, Partitioning,
-    PlanProperties, SendableRecordBatchStream,
+    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, SendableRecordBatchStream,
 };
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 
 /// What the scan of a plugin table returns.
 #[derive(Debug, Clone)]
@@ -24,24 +26,31 @@ pub(crate) enum TableKind {
     /// Normal Arrow columns.
     Flat,
     /// `beacon.nd` columns: `encoded` is the plugin schema at `CREATE`, and `logical`
-    /// has its element types.
+    /// has its element types. `grid` is the grid mode of the table options.
     Nd {
         encoded: SchemaRef,
         logical: SchemaRef,
+        grid: GridMode,
     },
 }
 
 /// Reads the kind of table `table` from the schema of the plugin.
 ///
 /// A table is nd when each column is a `beacon.nd` field. A schema with `beacon.nd`
-/// columns and other columns is an error.
-pub(crate) fn detect_kind(table: &str, schema: &Schema) -> Result<TableKind> {
+/// columns and other columns is an error. Only an nd table reads the grid options of
+/// `options`, and an error in them is an error here.
+pub(crate) fn detect_kind(
+    table: &str,
+    schema: &Schema,
+    options: &HashMap<String, String>,
+) -> Result<TableKind> {
     let flat = schema.fields().iter().find(|field| !is_nd_encoded(field));
     let nd = schema.fields().iter().any(|field| is_nd_encoded(field));
     match (nd, flat) {
         (true, None) => Ok(TableKind::Nd {
             encoded: Arc::new(schema.clone()),
             logical: logical_schema(schema)?,
+            grid: grid_mode(options).or_else(|message| plan_err!("table '{table}': {message}"))?,
         }),
         (true, Some(field)) => plan_err!(
             "table '{table}': column '{}' is not a `beacon.nd` column, and other columns are. \
@@ -92,22 +101,37 @@ pub(crate) fn checked_plan(
     }))
 }
 
-/// Puts the nd nodes on `plan`, the plugin scan of the columns `projection` of `encoded`.
+/// Gives the columns that the plugin scan reads for the query columns `projection`.
 ///
-/// The output has the element types, broadcast to rows.
+/// A query of no column, such as `COUNT(*)`, reads all columns. The grid needs them.
+pub(crate) fn scan_columns(projection: Option<&Vec<usize>>) -> Option<&Vec<usize>> {
+    projection.filter(|indices| !indices.is_empty())
+}
+
+/// Puts the nd nodes on `plan`, the plugin scan of the columns
+/// `scan_columns(projection)` of `encoded`.
+///
+/// The output has the element types of the columns `projection`, broadcast to rows.
+/// `grid` gives the grid of each nd record batch.
 pub(crate) fn nd_plan(
     table: &str,
     encoded: &Schema,
     projection: Option<&Vec<usize>>,
     plan: Arc<dyn ExecutionPlan>,
+    grid: &GridMode,
 ) -> Result<Arc<dyn ExecutionPlan>> {
-    let want = match projection {
+    let want = match scan_columns(projection) {
         Some(indices) => encoded.project(indices)?,
         None => encoded.clone(),
     };
     let plan = checked_plan(table, &want, plan)?;
-    let source = Arc::new(NdSourceExec::try_new(plan)?);
-    Ok(Arc::new(NdBroadcastExec::try_new(source)?))
+    let mut nd: Arc<dyn ExecutionPlan> =
+        Arc::new(NdSourceExec::try_new_with_grid(plan, grid.clone(), table)?);
+    if projection.is_some_and(|indices| indices.is_empty()) {
+        // Drop the grid columns, so the broadcast gives rows of no column.
+        nd = Arc::new(NdProjectionExec::try_new(nd, Vec::new())?);
+    }
+    Ok(Arc::new(NdBroadcastExec::try_new(nd)?))
 }
 
 /// Passes the batches of a plugin scan, and fails on a batch with other columns than
@@ -179,84 +203,6 @@ impl ExecutionPlan for NdBatchCheckExec {
             check_plan_schema(&table, &want, &batch.schema())?;
             Ok(batch)
         });
-        Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
-    }
-}
-
-/// The scan of an nd table that reads no column, such as `COUNT(*)`.
-///
-/// The input is the plugin scan of all columns. Each nd batch becomes a batch of no
-/// column, with the grid size as its row count.
-#[derive(Debug, Clone)]
-pub(crate) struct NdGridCountExec {
-    input: Arc<dyn ExecutionPlan>,
-    properties: Arc<PlanProperties>,
-}
-
-impl NdGridCountExec {
-    pub(crate) fn new(input: Arc<dyn ExecutionPlan>) -> Self {
-        let schema = Arc::new(Schema::empty());
-        let partitions = input.output_partitioning().partition_count();
-        let properties = Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(schema),
-            Partitioning::UnknownPartitioning(partitions),
-            input.pipeline_behavior(),
-            input.boundedness(),
-        ));
-        Self { input, properties }
-    }
-}
-
-impl DisplayAs for NdGridCountExec {
-    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NdGridCountExec")
-    }
-}
-
-impl ExecutionPlan for NdGridCountExec {
-    // The node owns no physical expression.
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
-    ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
-    }
-
-    fn name(&self) -> &str {
-        "NdGridCountExec"
-    }
-
-    fn properties(&self) -> &Arc<PlanProperties> {
-        &self.properties
-    }
-
-    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![&self.input]
-    }
-
-    fn with_new_children(
-        self: Arc<Self>,
-        children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        let [input] = <[_; 1]>::try_from(children).map_err(|_| {
-            DataFusionError::Internal("NdGridCountExec expects exactly one child".to_string())
-        })?;
-        Ok(Arc::new(Self::new(input)))
-    }
-
-    fn execute(
-        &self,
-        partition: usize,
-        context: Arc<TaskContext>,
-    ) -> Result<SendableRecordBatchStream> {
-        let schema = self.schema();
-        let counted = Arc::clone(&schema);
-        let stream = self
-            .input
-            .execute(partition, context)?
-            .map(move |batch| batch.and_then(|batch| count_batches(&batch, &counted)))
-            .map_ok(|batches| futures::stream::iter(batches.into_iter().map(Ok)))
-            .try_flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
     }
 }

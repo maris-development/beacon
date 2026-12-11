@@ -20,6 +20,18 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   of the query, in the field `sql` or `query`. Filter the log on `query_id` to get the text and
   each other line of one query. A text of more than 4 000 characters is cut. The text is not
   masked, so a secret value in a statement such as `CREATE SECRET` is readable in the log.
+- **Grid options for nd plugin tables.** `skip_unbroadcastable` skips an nd record batch whose
+  columns have no common grid. `skip_inferred_unbroadcastable` keeps the grid with the most columns
+  and gives null for the other columns. `read_dimensions` gives the grid as a list of dimensions.
+  Enable only one of the three options.
+
+### Changed
+
+- **Nd plugin tables refuse columns with no common grid.** A plugin table with `beacon.nd` columns
+  of different dimensions gave the cross product of those dimensions. Such a query now fails,
+  until the table has one of the grid options. The check uses the columns of the query, so
+  `SELECT lat, lon` with `lat(lat)` and `lon(lon)` fails, and `COUNT(*)` fails on a table with
+  columns of different grids.
 
 ### Fixed
 

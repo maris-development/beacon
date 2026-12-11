@@ -1752,6 +1752,8 @@ version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
+ "async-trait",
+ "beacon-arrow-netcdf",
  "beacon-arrow-parquet",
  "beacon-datafusion-ext",
  "beacon-external-table",
@@ -2004,6 +2006,7 @@ dependencies = [
  "datafusion",
  "futures",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use arrow::array::{ArrayRef, AsArray, Float64Array, Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
-use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
+use beacon_arrow_parquet::datafusion::{ParquetFormat, ParquetFormatFactory};
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, FileFormatRegistry};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
 use beacon_type_widening::DefaultArrowTypeWidening;
@@ -17,19 +17,27 @@ use beacon_external_table::{
     ExternalTableBuilder, ExternalTableDefinition, RefreshPolicy, SchemaSource,
 };
 use beacon_lance::LanceWarehouse;
-use datafusion::catalog::TableProvider;
-use datafusion::common::Column;
+use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::pruning::PruningStatistics;
+use datafusion::common::{Column, Statistics};
+use datafusion::datasource::file_format::FileFormat;
+use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use datafusion::datasource::listing::ListingTableUrl;
+use datafusion::datasource::physical_plan::{FileScanConfig, FileSource};
+use datafusion::datasource::table_schema::TableSchema;
 use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::parquet::arrow::ArrowWriter;
-use datafusion::physical_plan::collect;
+use datafusion::physical_plan::{ExecutionPlan, collect};
 use datafusion::prelude::{SessionConfig, SessionContext, ident, lit};
+use datafusion::scalar::ScalarValue;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
+use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 
+use crate::analyze::{AnalyzedFile, analyze};
+use crate::layout::Layout;
 use crate::table::TableStatistics;
 use crate::{Config, FileStatistics, SessionCell};
 
@@ -383,6 +391,125 @@ async fn the_engine_refuses_too_many_columns_and_drops_statistics() {
     assert!(
         engine.refresh("obs").await.is_err(),
         "the table is no longer registered"
+    );
+}
+
+/// A Parquet format that records the columns of each `infer_stats` call.
+#[derive(Debug, Default)]
+struct RecordingFormat {
+    inner: ParquetFormat,
+    asked: Mutex<Vec<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl FileFormat for RecordingFormat {
+    fn compression_type(&self) -> Option<FileCompressionType> {
+        self.inner.compression_type()
+    }
+
+    fn get_ext(&self) -> String {
+        self.inner.get_ext()
+    }
+
+    fn get_ext_with_compression(
+        &self,
+        file_compression_type: &FileCompressionType,
+    ) -> datafusion::error::Result<String> {
+        self.inner.get_ext_with_compression(file_compression_type)
+    }
+
+    async fn infer_schema(
+        &self,
+        state: &dyn Session,
+        store: &Arc<dyn ObjectStore>,
+        objects: &[ObjectMeta],
+    ) -> datafusion::error::Result<SchemaRef> {
+        self.inner.infer_schema(state, store, objects).await
+    }
+
+    async fn infer_stats(
+        &self,
+        state: &dyn Session,
+        store: &Arc<dyn ObjectStore>,
+        table_schema: SchemaRef,
+        object: &ObjectMeta,
+    ) -> datafusion::error::Result<Statistics> {
+        let names = table_schema
+            .fields()
+            .iter()
+            .map(|field| field.name().clone())
+            .collect();
+        self.asked.lock().push(names);
+        self.inner
+            .infer_stats(state, store, table_schema, object)
+            .await
+    }
+
+    async fn create_physical_plan(
+        &self,
+        state: &dyn Session,
+        conf: FileScanConfig,
+    ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
+        self.inner.create_physical_plan(state, conf).await
+    }
+
+    fn file_source(&self, table_schema: TableSchema) -> Arc<dyn FileSource> {
+        self.inner.file_source(table_schema)
+    }
+}
+
+/// Analyzes `low.parquet` for `columns`, and gives the analysis and the columns the format got.
+async fn analyze_recorded(columns: Option<&[String]>) -> (AnalyzedFile, Vec<Vec<String>>) {
+    let fixture = Fixture::new();
+    let object = fixture.put("low.parquet", 5.0).await;
+    let layout = Layout::new(&file_schema("TEMP", "DEPTH"), columns).expect("a layout");
+    let recording = Arc::new(RecordingFormat::default());
+    let format: Arc<dyn FileFormat> = recording.clone();
+    let analyzed = analyze(
+        &format,
+        Arc::clone(&fixture.ctx),
+        Arc::clone(&fixture.data),
+        object,
+        1,
+        &layout,
+        &DefaultArrowTypeWidening::new(),
+    )
+    .await;
+    let asked = recording.asked.lock().clone();
+    (analyzed, asked)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_column_outside_the_statistics_columns_gets_no_read() {
+    // Act
+    let (analyzed, asked) = analyze_recorded(Some(&["TEMP".to_string()])).await;
+
+    // Assert
+    assert_eq!(asked, [["TEMP"]], "the format gets no DEPTH");
+    assert!(!analyzed.failed);
+    assert_eq!(analyzed.row_count, Some(3));
+    assert_eq!(analyzed.columns.len(), 1);
+    assert_eq!(
+        analyzed.columns[0].min,
+        Some(ScalarValue::Float64(Some(5.0)))
+    );
+    assert_eq!(
+        analyzed.columns[0].max,
+        Some(ScalarValue::Float64(Some(15.0)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_with_no_statistics_columns_gets_the_full_file_schema() {
+    // Act
+    let (analyzed, asked) = analyze_recorded(None).await;
+
+    // Assert
+    assert_eq!(asked, [["TEMP", "DEPTH"]]);
+    assert_eq!(analyzed.columns.len(), 2);
+    assert_eq!(
+        analyzed.columns[1].max,
+        Some(ScalarValue::Int64(Some(4000)))
     );
 }
 

@@ -1,6 +1,7 @@
 //! Tests of nd plugin tables, through the FFI export and import.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,9 +16,9 @@ use datafusion::physical_plan::{
 
 use async_trait::async_trait;
 use beacon_datafusion_ext::nd::encoding::{
-    encode_nd_record_batch, encoded_schema, nd_encoded_field,
+    encode_nd_array, encode_nd_record_batch, encoded_schema, nd_encoded_field,
 };
-use beacon_datafusion_ext::nd::{Dimension, Dimensions, NdArrowArray, NdRecordBatch};
+use beacon_datafusion_ext::nd::{Dimension, Dimensions, GridMode, NdArrowArray, NdRecordBatch};
 use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
 use beacon_plugin_sdk::datafusion_ffi::util::FFI_Result;
 use beacon_plugin_sdk::table_type::{TableType, export_table_types};
@@ -229,6 +230,7 @@ struct NdProbeFactory {
     mixed: bool,
     lying: bool,
     wide_batches: bool,
+    two_grids: bool,
     probe: Arc<Probe>,
 }
 
@@ -240,6 +242,7 @@ impl NdProbeFactory {
             mixed: false,
             lying: false,
             wide_batches: false,
+            two_grids: false,
             probe: Arc::new(Probe::default()),
         }
     }
@@ -267,6 +270,12 @@ impl NdProbeFactory {
         self.wide_batches = true;
         self
     }
+
+    /// Makes each batch a `profile_batch`, with two columns that have no common grid.
+    fn two_grids(mut self) -> Self {
+        self.two_grids = true;
+        self
+    }
 }
 
 #[async_trait]
@@ -276,7 +285,12 @@ impl TableProviderFactory for NdProbeFactory {
         _state: &dyn Session,
         _cmd: &CreateExternalTable,
     ) -> Result<Arc<dyn TableProvider>> {
-        let batches = vec![grid_batch(); self.batches];
+        let batch = if self.two_grids {
+            profile_batch()
+        } else {
+            grid_batch()
+        };
+        let batches = vec![batch; self.batches];
         let mut schema = match batches.first() {
             Some(batch) => batch.schema(),
             None => Arc::new(encoded_schema(&logical())),
@@ -410,7 +424,7 @@ async fn a_mixed_schema_fails_at_create() {
 #[test]
 fn an_empty_schema_is_flat() {
     assert!(matches!(
-        detect_kind("t", &Schema::empty()).unwrap(),
+        detect_kind("t", &Schema::empty(), &HashMap::new()).unwrap(),
         TableKind::Flat
     ));
 }
@@ -418,7 +432,7 @@ fn an_empty_schema_is_flat() {
 #[test]
 fn a_flat_schema_is_flat() {
     assert!(matches!(
-        detect_kind("t", &logical()).unwrap(),
+        detect_kind("t", &logical(), &HashMap::new()).unwrap(),
         TableKind::Flat
     ));
 }
@@ -578,7 +592,8 @@ async fn a_small_plugin_plan_keeps_the_nd_nodes_together() {
     let table = MemTable::try_new(batch.schema(), vec![vec![batch.clone()]]).unwrap();
     let ctx = SessionContext::new();
     let scan = table.scan(&ctx.state(), None, &[], None).await.unwrap();
-    let plan = nd_plan("t", &batch.schema(), None, scan).unwrap();
+    let strict = GridMode::Strict { skip: false };
+    let plan = nd_plan("t", &batch.schema(), None, scan, &strict).unwrap();
     let filter = Arc::new(FilterExec::try_new(physical_lit(true), plan).unwrap());
     let mut config = ConfigOptions::new();
     config.execution.target_partitions = 4;
@@ -586,4 +601,192 @@ async fn a_small_plugin_plan_keeps_the_nd_nodes_together() {
     let optimized = EnsureRequirements::new().optimize(filter, &config).unwrap();
     let text = displayable(optimized.as_ref()).indent(false).to_string();
     assert!(text.contains("NdBroadcastExec\n    NdSourceExec"), "{text}");
+}
+
+fn profile_logical() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("pres", DataType::Int64, true),
+        Field::new("param", DataType::Int64, true),
+        Field::new("lat", DataType::Float64, true),
+        Field::new("station", DataType::Utf8, true),
+    ]))
+}
+
+/// One nd batch with `pres(prof=2, level=3)`, `param(prof=2, calib=2)`, `lat(prof=2)`
+/// and a rank-0 `station`. `pres` and `param` have no common grid.
+fn profile_batch() -> RecordBatch {
+    let dims = |spec: &[(&str, usize)]| {
+        let dims = spec.iter().map(|(name, size)| Dimension::new(*name, *size));
+        Dimensions::try_new(dims.collect()).unwrap()
+    };
+    let column = |values: ArrayRef, dims: Dimensions| {
+        encode_nd_array(&NdArrowArray::try_new(values, dims).unwrap())
+    };
+    let columns = vec![
+        column(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6])),
+            dims(&[("prof", 2), ("level", 3)]),
+        ),
+        column(
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4])),
+            dims(&[("prof", 2), ("calib", 2)]),
+        ),
+        column(
+            Arc::new(Float64Array::from(vec![10.0, 20.0])),
+            dims(&[("prof", 2)]),
+        ),
+        column(
+            Arc::new(StringArray::from(vec!["S1"])),
+            Dimensions::scalar(),
+        ),
+    ];
+    let schema = Arc::new(encoded_schema(&profile_logical()));
+    RecordBatch::try_new(schema, columns).unwrap()
+}
+
+/// A session with the table `t` of `factory`, made with the `OPTIONS` text `options`.
+async fn nd_session_with(
+    factory: NdProbeFactory,
+    options: &str,
+) -> anyhow::Result<Arc<SessionContext>> {
+    let (ctx, installed) = nd_context(factory);
+    let sql = format!("CREATE EXTERNAL TABLE t STORED AS ndprobe LOCATION 'x' OPTIONS ({options})");
+    let cmd = command(&ctx, &sql).await;
+    let table = create_plugin_table(&ctx.state(), &installed, &cmd)
+        .await?
+        .unwrap();
+    ctx.register_table("t", table).unwrap();
+    Ok(ctx)
+}
+
+fn profiles() -> NdProbeFactory {
+    NdProbeFactory::new(1).two_grids()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_fails_on_two_grids() {
+    let ctx = nd_session_with(profiles(), "'k' 'v'").await.unwrap();
+    let error = sql_error(&ctx, "SELECT pres, param FROM t").await;
+    assert!(error.contains("table 't'"), "{error}");
+    assert!(error.contains("have no common grid"), "{error}");
+    // One grid is fine.
+    let rows = sql_rows(&ctx, "SELECT pres, lat, station FROM t").await;
+    assert_eq!(rows.len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skip_unbroadcastable_skips_the_batch() {
+    let ctx = nd_session_with(profiles(), "'skip_unbroadcastable' 'true'")
+        .await
+        .unwrap();
+    assert!(sql_rows(&ctx, "SELECT pres, param FROM t").await.is_empty());
+    assert_eq!(sql_rows(&ctx, "SELECT pres FROM t").await.len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skip_inferred_unbroadcastable_gives_nulls() {
+    let ctx = nd_session_with(profiles(), "'skip_inferred_unbroadcastable' 'true'")
+        .await
+        .unwrap();
+    let sql = "SELECT pres, param, lat FROM t WHERE param IS NULL";
+    assert_eq!(sql_rows(&ctx, sql).await.len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_dimensions_gives_the_grid() {
+    let ctx = nd_session_with(profiles(), "'read_dimensions' 'prof,calib'")
+        .await
+        .unwrap();
+    assert_eq!(sql_rows(&ctx, "SELECT pres, param FROM t").await.len(), 4);
+    let sql = "SELECT pres, param FROM t WHERE pres IS NOT NULL";
+    assert!(sql_rows(&ctx, sql).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn count_star_follows_the_mode() {
+    let strict = nd_session_with(profiles(), "'k' 'v'").await.unwrap();
+    let error = sql_error(&strict, "SELECT COUNT(*) FROM t").await;
+    assert!(error.contains("have no common grid"), "{error}");
+    let skip = nd_session_with(profiles(), "'skip_unbroadcastable' 'true'")
+        .await
+        .unwrap();
+    assert_eq!(sql_rows(&skip, "SELECT COUNT(*) FROM t").await, ["0"]);
+    let given = nd_session_with(profiles(), "'read_dimensions' 'prof,level'")
+        .await
+        .unwrap();
+    assert_eq!(sql_rows(&given, "SELECT COUNT(*) FROM t").await, ["6"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_options_fail_at_create() {
+    let options = "'skip_unbroadcastable' 'true', 'skip_inferred_unbroadcastable' 'true'";
+    let error = nd_session_with(NdProbeFactory::new(1), options)
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("table 't'"), "{error}");
+    assert!(error.contains("are both enabled"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_bool_fails_at_create() {
+    let error = nd_session_with(NdProbeFactory::new(1), "'skip_unbroadcastable' 'maybe'")
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("has the value 'maybe'"), "{error}");
+}
+
+#[test]
+fn an_nd_schema_with_two_options_is_an_error() {
+    let options = HashMap::from([
+        ("skip_unbroadcastable".to_string(), "true".to_string()),
+        ("read_dimensions".to_string(), "lat".to_string()),
+    ]);
+    let encoded = encoded_schema(&logical());
+    let error = detect_kind("t", &encoded, &options)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("table 't'"), "{error}");
+    assert!(error.contains("are both enabled"), "{error}");
+    // A flat table does not read these options.
+    assert!(detect_kind("t", &logical(), &options).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_shows_the_grid_mode() {
+    let ctx = nd_session_with(NdProbeFactory::new(1), "'read_dimensions' 'lat'")
+        .await
+        .unwrap();
+    let plan = sql_rows(&ctx, "EXPLAIN SELECT lat FROM t").await.join("\n");
+    assert!(plan.contains("NdSourceExec: grid=given[lat]"), "{plan}");
+    let ctx = nd_session(NdProbeFactory::new(1)).await;
+    let plan = sql_rows(&ctx, "EXPLAIN SELECT lat FROM t").await.join("\n");
+    assert!(plan.contains("NdSourceExec: grid=strict"), "{plan}");
+}
+
+/// The count of filters that the plugin got in the last scan of `sql`.
+async fn filters_sent(options: &str, sql: &str) -> usize {
+    let factory = profiles();
+    let probe = Arc::clone(&factory.probe);
+    let ctx = nd_session_with(factory, options).await.unwrap();
+    sql_rows(&ctx, sql).await;
+    let sent = probe.filters.lock().unwrap();
+    *sent.last().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_grid_mode_sends_the_filters_to_the_plugin() {
+    for options in [
+        "'skip_unbroadcastable' 'true'",
+        "'skip_inferred_unbroadcastable' 'true'",
+        "'read_dimensions' 'prof,level'",
+    ] {
+        for filter in ["param IS NULL", "pres > 2"] {
+            let sql = format!("SELECT pres FROM t WHERE {filter}");
+            assert_eq!(filters_sent(options, &sql).await, 1, "{options}: {filter}");
+        }
+    }
 }
