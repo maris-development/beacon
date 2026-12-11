@@ -109,9 +109,10 @@ async fn an_admin_lists_and_cancels_a_live_query() {
         .await
         .expect("the cancel ends the query")
         .unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let message = String::from_utf8_lossy(&body);
-    assert!(message.contains("query cancelled"), "{message}");
+    // A cancel is not an error of the client, so the status is not 400.
+    assert_eq!(status, StatusCode::CONFLICT);
+    let message: String = serde_json::from_slice(&body).expect("a JSON string");
+    assert_eq!(message, "query cancelled");
 
     list_of(&router, &admin, 0).await;
     let (status, _) = send(&router, req("DELETE", &one, Some(&admin))).await;
@@ -138,4 +139,39 @@ async fn the_routes_need_the_super_user() {
     let one = format!("/api/admin/queries/{}", uuid::Uuid::new_v4());
     let (status, _) = send(&router, req("DELETE", &one, None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+fn post_query(sql: &str, auth: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/api/query")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, auth)
+        .body(Body::from(json!({ "sql": sql }).to_string()))
+        .unwrap()
+}
+
+/// A stored user that is not the super-user gets no part of the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_that_is_not_the_super_user_sees_no_queries() {
+    let (router, _harness, admin) = app().await;
+    let create = post_query("CREATE USER alice WITH PASSWORD 'pw'", &admin);
+    assert_eq!(send(&router, create).await.0, StatusCode::OK);
+    let alice = basic("alice", "pw");
+
+    let (status, _) = send(&router, req("GET", "/api/admin/queries", Some(&alice))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let one = format!("/api/admin/queries/{}", uuid::Uuid::new_v4());
+    let (status, _) = send(&router, req("GET", &one, Some(&alice))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&router, req("DELETE", &one, Some(&alice))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let read = post_query("SELECT * FROM beacon.system.running_queries", &alice);
+    let (status, body) = send(&router, read).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let message = String::from_utf8_lossy(&body);
+    assert!(!message.contains("alice"), "no row reaches the user: {message}");
+    let same_read = post_query("SELECT * FROM beacon.system.running_queries", &admin);
+    assert_eq!(send(&router, same_read).await.0, StatusCode::OK);
 }

@@ -90,8 +90,8 @@ DELETE /api/admin/queries/{query_id}
 ```
 
 The response is 204. The query then fails with the error `query cancelled`. The client of the query
-gets that error. A result that the client already received in part ends with the error, not with a
-normal end.
+gets status 409 with that message. A client that already received a part of the result gets a
+broken response, not a normal end.
 
 One long read step stops only when it returns. The state is `cancelling` until then.
 

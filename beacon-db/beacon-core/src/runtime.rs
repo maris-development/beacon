@@ -219,6 +219,8 @@ impl Runtime {
         validator: Arc<dyn PlanValidator>,
     ) -> anyhow::Result<QueryResult> {
         let query_id = uuid::Uuid::new_v4();
+        // Before the start event, so each start event has an end event.
+        let query_json = serde_json::to_value(&query)?;
         let span = query_span(query_id, validator.caller(), &query);
         let started = std::time::Instant::now();
         tracing::info!(parent: &span, "query started");
@@ -226,7 +228,6 @@ impl Runtime {
         let limits = validator.limits();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let meter = QueryCpuMeter::with_cancellation(limits.cpu_budget, cancellation.clone());
-        let query_json = serde_json::to_value(&query)?;
         let live = self
             .queries
             .register(query_id, validator.caller(), query_json.clone(), meter.clone());
@@ -404,7 +405,7 @@ impl Runtime {
         metrics: Arc<MetricsTracker>,
         output_row_limit: Option<u64>,
         cpu_meter: Arc<QueryCpuMeter>,
-        // Dropped at the return, when the file is complete.
+        // Finished when the file is complete.
         live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
         let query_id = metrics.query_id;
@@ -446,6 +447,8 @@ impl Runtime {
             }
         }
         metrics.add_output_bytes(output_file.size()?);
+        // The file is complete. A late cancel must not drop it.
+        live.finish();
         // The file is written, so this query is complete — record it here rather
         // than at stream end, as the streamed path does.
         let consolidated = metrics.get_consolidated_metrics();

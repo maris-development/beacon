@@ -197,6 +197,30 @@ impl fmt::Display for QueryCancelled {
 
 impl std::error::Error for QueryCancelled {}
 
+impl QueryCancelled {
+    /// Whether `error` comes from a cancel. A transport uses it to choose its status.
+    pub fn is_cause_of(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| {
+            cause.is::<QueryCancelled>()
+                || matches!(
+                    cause.downcast_ref::<QueryStop>(),
+                    Some(QueryStop::Cancelled(_))
+                )
+                || cause
+                    .downcast_ref::<DataFusionError>()
+                    .is_some_and(Self::is_cause_of_datafusion)
+        })
+    }
+
+    /// [`Self::is_cause_of`], for an error of a result stream.
+    pub fn is_cause_of_datafusion(error: &DataFusionError) -> bool {
+        matches!(
+            error.find_root(),
+            DataFusionError::External(inner) if inner.is::<QueryCancelled>()
+        )
+    }
+}
+
 impl From<QueryCancelled> for DataFusionError {
     fn from(error: QueryCancelled) -> Self {
         DataFusionError::External(Box::new(error))
@@ -641,6 +665,35 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "query cancelled");
+    }
+
+    #[test]
+    fn a_cancel_is_recognised_in_each_error_form() {
+        assert!(QueryCancelled::is_cause_of(&anyhow::Error::from(QueryCancelled)));
+        assert!(QueryCancelled::is_cause_of(&anyhow::Error::from(
+            QueryStop::Cancelled(QueryCancelled)
+        )));
+        let plain: DataFusionError = QueryCancelled.into();
+        assert!(QueryCancelled::is_cause_of_datafusion(&plain));
+        assert!(QueryCancelled::is_cause_of(&anyhow::Error::from(plain)));
+        let wrapped = DataFusionError::Context(
+            "scan".to_string(),
+            Box::new(DataFusionError::from(QueryCancelled)),
+        );
+        assert!(QueryCancelled::is_cause_of_datafusion(&wrapped));
+    }
+
+    #[test]
+    fn other_errors_are_not_a_cancel() {
+        // The text alone does not make a cancel.
+        assert!(!QueryCancelled::is_cause_of(&anyhow::anyhow!("query cancelled")));
+        let budget = QueryStop::CpuBudget(CpuBudgetExceeded {
+            limit: Duration::from_millis(1),
+            used: Duration::from_millis(2),
+        });
+        assert!(!QueryCancelled::is_cause_of(&anyhow::Error::from(budget)));
+        let execution = DataFusionError::Execution("scan failed".to_string());
+        assert!(!QueryCancelled::is_cause_of_datafusion(&execution));
     }
 
     #[test]

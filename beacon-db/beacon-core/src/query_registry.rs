@@ -135,6 +135,7 @@ impl QueryRegistry {
         LiveQueryGuard {
             registry: self.clone(),
             query,
+            finished: false,
         }
     }
 
@@ -184,9 +185,17 @@ impl QueryRegistry {
 pub(crate) struct LiveQueryGuard {
     registry: Arc<QueryRegistry>,
     query: Arc<LiveQuery>,
+    /// True when the query completed, so its token stays unfired.
+    finished: bool,
 }
 
 impl LiveQueryGuard {
+    /// Removes a query that completed. Work after its end, such as the
+    /// metrics write, is then safe from a late cancel.
+    pub(crate) fn finish(mut self) {
+        self.finished = true;
+    }
+
     /// The token that cancels the query.
     pub(crate) fn cancellation(&self) -> &CancellationToken {
         self.query.cpu_meter.cancellation()
@@ -223,8 +232,10 @@ impl LiveQueryGuard {
 impl Drop for LiveQueryGuard {
     fn drop(&mut self) {
         self.registry.queries.write().remove(&self.query.query_id);
-        // Work that outlives the guard stops too.
-        self.query.cpu_meter.cancellation().cancel();
+        if !self.finished {
+            // Work that outlives the guard stops too.
+            self.query.cpu_meter.cancellation().cancel();
+        }
     }
 }
 
@@ -283,6 +294,20 @@ mod tests {
         assert!(!write_guard.cancellation().is_cancelled());
         assert!(registry.cancel(write), "an admin still cancels the write");
         assert!(write_guard.cancellation().is_cancelled());
+    }
+
+    #[test]
+    fn a_finished_query_leaves_the_list_and_keeps_its_token() {
+        let registry = Arc::new(QueryRegistry::default());
+        let (id, guard) = registered(&registry);
+        let token = guard.cancellation().clone();
+
+        guard.finish();
+
+        assert!(registry.get(id).is_none());
+        assert!(!registry.cancel(id), "a finished query takes no cancel");
+        registry.cancel_abandoned(id);
+        assert!(!token.is_cancelled(), "work after the end is not stopped");
     }
 
     #[test]
