@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 import { LATEST_VERSION, LATEST_ENTRY } from './theme/version.js'
 
-const SITE_URL = 'https://maris-development.github.io/beacon/'
+const SITE_URL = 'https://docs.beacon-datalake.org/'
 const OG_IMAGE = SITE_URL + 'og-image.png'
 const DESCRIPTION =
   'Beacon is an open-source query engine for scientific data. Query NetCDF, Zarr, Parquet, GeoTIFF, CSV, ODV and Arrow files in place over SQL and JSON APIs, on local storage or S3, with no download and no conversion.'
@@ -58,7 +58,7 @@ export default defineConfig({
     }
   },
   head: [
-    ['link', { rel: 'icon', href: '/beacon/favicon.ico' }],
+    ['link', { rel: 'icon', href: '/favicon.ico' }],
     ['meta', { name: 'author', content: 'MARIS' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'Beacon' }],
@@ -71,7 +71,7 @@ export default defineConfig({
     ['script', { type: 'application/ld+json' }, JSON.stringify(structuredData[0])],
     ['script', { type: 'application/ld+json' }, JSON.stringify(structuredData[1])],
   ],
-  base: '/beacon/',
+  base: '/',
   // Fail the build on a dead link. Links to a server on the reader's own machine are correct.
   ignoreDeadLinks: [/^https?:\/\/localhost\b/],
   title: "Beacon",
@@ -89,7 +89,7 @@ export default defineConfig({
   // theme/version.js, so bumping it there is the only edit needed.
   transformPageData(pageData) {
     if (pageData.relativePath === 'docs/latest/index.md') {
-      const url = `/beacon/docs/${LATEST_VERSION}/${LATEST_ENTRY}`
+      const url = `/docs/${LATEST_VERSION}/${LATEST_ENTRY}`
       pageData.frontmatter.head ??= []
       pageData.frontmatter.head.push([
         'meta',

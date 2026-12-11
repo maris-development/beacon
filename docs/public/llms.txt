@@ -3,18 +3,18 @@
 > Beacon is an open-source (AGPL-3.0) query engine for scientific data. It runs as a server over an archive. Clients query NetCDF, Zarr, HDF5, Parquet, GeoTIFF, CSV, ODV and other files in place with SQL, on local storage or S3, with no import step. Built in Rust on Apache Arrow and DataFusion.
 
 ## Documentation
-- [Introduction](https://maris-development.github.io/beacon/docs/2.1.0/introduction.html): What Beacon is and how the parts fit together.
-- [Install](https://maris-development.github.io/beacon/docs/2.1.0/install.html): Install the server (Docker, Compose, Helm, source), BeaconDB for Python or a client.
-- [Quick start](https://maris-development.github.io/beacon/docs/2.1.0/quickstart.html): Run Beacon with Docker and send a first query.
-- [Concepts](https://maris-development.github.io/beacon/docs/2.1.0/concepts.html): Datasets, external tables, managed tables, views and remote tables.
-- [SQL guide](https://maris-development.github.io/beacon/docs/2.1.0/sql/): SELECT, WHERE, GROUP BY, JOIN, table functions, DDL and the function reference.
-- [File formats](https://maris-development.github.io/beacon/docs/2.1.0/formats/): The read_* table function and the options of each format.
-- [Data sources](https://maris-development.github.io/beacon/docs/2.1.0/data-sources/): External tables, object storage, SQL databases and remote Beacon servers.
-- [Managed tables](https://maris-development.github.io/beacon/docs/2.1.0/sql/managed-tables.html): Tables that Beacon stores in Lance, with INSERT, UPDATE, DELETE, ALTER and indexes.
-- [Server](https://maris-development.github.io/beacon/docs/2.1.0/server/): Configuration, crawlers, views and performance tuning.
-- [REST API](https://maris-development.github.io/beacon/docs/2.1.0/api/): The HTTP query API (SQL and JSON) and the output formats.
-- [Upgrade from 2.0.2](https://maris-development.github.io/beacon/docs/2.1.0/upgrade.html): The changes that can stop a 2.0.2 setup, and what to do for each one.
-- [Changelog](https://maris-development.github.io/beacon/docs/changelog/): Release history.
+- [Introduction](https://docs.beacon-datalake.org/docs/2.1.0/introduction.html): What Beacon is and how the parts fit together.
+- [Install](https://docs.beacon-datalake.org/docs/2.1.0/install.html): Install the server (Docker, Compose, Helm, source), BeaconDB for Python or a client.
+- [Quick start](https://docs.beacon-datalake.org/docs/2.1.0/quickstart.html): Run Beacon with Docker and send a first query.
+- [Concepts](https://docs.beacon-datalake.org/docs/2.1.0/concepts.html): Datasets, external tables, managed tables, views and remote tables.
+- [SQL guide](https://docs.beacon-datalake.org/docs/2.1.0/sql/): SELECT, WHERE, GROUP BY, JOIN, table functions, DDL and the function reference.
+- [File formats](https://docs.beacon-datalake.org/docs/2.1.0/formats/): The read_* table function and the options of each format.
+- [Data sources](https://docs.beacon-datalake.org/docs/2.1.0/data-sources/): External tables, object storage, SQL databases and remote Beacon servers.
+- [Managed tables](https://docs.beacon-datalake.org/docs/2.1.0/sql/managed-tables.html): Tables that Beacon stores in Lance, with INSERT, UPDATE, DELETE, ALTER and indexes.
+- [Server](https://docs.beacon-datalake.org/docs/2.1.0/server/): Configuration, crawlers, views and performance tuning.
+- [REST API](https://docs.beacon-datalake.org/docs/2.1.0/api/): The HTTP query API (SQL and JSON) and the output formats.
+- [Upgrade from 2.0.2](https://docs.beacon-datalake.org/docs/2.1.0/upgrade.html): The changes that can stop a 2.0.2 setup, and what to do for each one.
+- [Changelog](https://docs.beacon-datalake.org/docs/changelog/): Release history.
 
 ## Key facts
 - Query surfaces: HTTP API (`POST /api/query`) and Arrow Flight SQL.
@@ -26,5 +26,5 @@
 - License: AGPL-3.0. The clients are Apache-2.0. Source: https://github.com/maris-development/beacon
 
 ## Optional
-- [Available public nodes](https://maris-development.github.io/beacon/available-nodes/available-nodes.html): Euro-Argo, World Ocean Database, CORA Profiles & Time Series (personal access token required).
+- [Available public nodes](https://docs.beacon-datalake.org/available-nodes/available-nodes.html): Euro-Argo, World Ocean Database, CORA Profiles & Time Series (personal access token required).
 - [GitHub repository](https://github.com/maris-development/beacon)

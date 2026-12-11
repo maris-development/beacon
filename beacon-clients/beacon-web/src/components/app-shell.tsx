@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 
 /** Public Beacon documentation site. */
-const DOCS_URL = "https://maris-development.github.io/beacon/";
+const DOCS_URL = "https://docs.beacon-datalake.org/";
 
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/base-path";

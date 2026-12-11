@@ -6,7 +6,7 @@ type: application
 version: 0.1.0
 # The Beacon server version this chart defaults to (see values.yaml image.tag).
 appVersion: "2.0.2"
-home: https://maris-development.github.io/beacon/
+home: https://docs.beacon-datalake.org/
 sources:
   - https://github.com/maris-development/beacon
 keywords:

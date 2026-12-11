@@ -59,7 +59,7 @@ beacondb = "beacondb.sqlalchemy:BeacondbDialect"
 
 [project.urls]
 Homepage = "https://github.com/maris-development/beacon"
-Documentation = "https://maris-development.github.io/beacon/docs/2.1.0/beacondb/"
+Documentation = "https://docs.beacon-datalake.org/docs/2.1.0/beacondb/"
 Issues = "https://github.com/maris-development/beacon/issues"
 Changelog = "https://github.com/maris-development/beacon/blob/main/CHANGELOG.md"
 Repository = "https://github.com/maris-development/beacon"
