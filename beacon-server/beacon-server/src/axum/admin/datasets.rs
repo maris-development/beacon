@@ -1,8 +1,11 @@
 //! Authenticated dataset file-management endpoints (upload / download / delete).
 //!
 //! These operate on the datasets store through the runtime, which owns the path
-//! safety, extension allowlist, size cap, and delete dependency check. All three
-//! routes sit behind the super-user `basic_auth` gate attached in `setup_router`.
+//! safety and the size cap. All routes sit behind the super-user `basic_auth`
+//! gate attached in `setup_router`.
+//!
+//! The `/api/admin/files` routes in `files.rs` replace these routes and call the
+//! same handlers.
 
 use std::sync::Arc;
 
@@ -46,8 +49,8 @@ pub(crate) struct PathParams {
 ///
 /// The body is the raw file bytes, streamed straight into a multipart writer so
 /// memory stays flat for large scientific files. The runtime validates the path
-/// (anti-traversal, internal-prefix guard), checks the extension against the
-/// readable-format allowlist, and enforces `BEACON_MAX_UPLOAD_BYTES`.
+/// (anti-traversal, internal-prefix guard) and enforces `BEACON_MAX_UPLOAD_BYTES`.
+/// The runtime accepts each file format and each extension.
 #[tracing::instrument(level = "info", skip(state, body))]
 #[utoipa::path(
     tag = "admin",
@@ -60,12 +63,13 @@ pub(crate) struct PathParams {
     request_body(content = Vec<u8>, description = "Raw file bytes", content_type = "application/octet-stream"),
     responses(
         (status = 200, description = "File uploaded", body = UploadResult),
-        (status = 400, description = "Invalid path or unsupported extension"),
+        (status = 400, description = "Invalid path"),
         (status = 409, description = "A file already exists at the destination"),
         (status = 413, description = "File exceeds the maximum upload size")
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn upload_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadParams>,
@@ -93,6 +97,7 @@ pub(crate) async fn upload_dataset(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn download_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<PathParams>,
@@ -131,6 +136,7 @@ pub(crate) async fn download_dataset(
     responses((status = 200, description = "Disk space of the datasets store", body = DatasetStorageInfo)),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn dataset_storage(State(state): State<Arc<Server>>) -> Json<DatasetStorageInfo> {
     Json(state.dataset_storage().await)
 }
@@ -162,8 +168,8 @@ pub(crate) struct InitiateResult {
 /// Begins a chunked (resumable) upload for a large file.
 ///
 /// The client then PUTs each part to `…/upload/part` in order and finishes with
-/// `…/upload/complete` (or `DELETE …/upload` to abort). Path/extension/overwrite
-/// are validated here, up front, before any part is accepted.
+/// `…/upload/complete` (or `DELETE …/upload` to abort). Path and overwrite are
+/// validated here, up front, before any part is accepted. Each format is accepted.
 #[tracing::instrument(level = "info", skip(state))]
 #[utoipa::path(
     tag = "admin",
@@ -175,11 +181,12 @@ pub(crate) struct InitiateResult {
     ),
     responses(
         (status = 200, description = "Upload session created", body = InitiateResult),
-        (status = 400, description = "Invalid path or unsupported extension"),
+        (status = 400, description = "Invalid path"),
         (status = 409, description = "A file already exists at the destination")
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn initiate_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadParams>,
@@ -215,6 +222,7 @@ pub(crate) async fn initiate_upload(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn upload_part(
     State(state): State<Arc<Server>>,
     Query(params): Query<PartParams>,
@@ -247,6 +255,7 @@ pub(crate) async fn upload_part(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn complete_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
@@ -269,6 +278,7 @@ pub(crate) async fn complete_upload(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn abort_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
@@ -306,6 +316,7 @@ fn parse_upload_id(raw: &str) -> Result<uuid::Uuid, (StatusCode, String)> {
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
+#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn delete_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<PathParams>,

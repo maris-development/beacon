@@ -13,6 +13,7 @@ mod comments;
 mod crawlers;
 mod datasets;
 mod external_tables;
+mod files;
 mod tables;
 
 use crate::axum::security::SecurityAddon;
@@ -52,6 +53,14 @@ pub(crate) fn setup_admin_router() -> (Router<Arc<Server>>, utoipa::openapi::Ope
         .routes(routes!(datasets::complete_upload))
         .routes(routes!(datasets::abort_upload))
         .routes(routes!(datasets::dataset_storage))
+        .routes(routes!(files::upload_file))
+        .routes(routes!(files::download_file))
+        .routes(routes!(files::delete_file))
+        .routes(routes!(files::initiate_file_upload))
+        .routes(routes!(files::upload_file_part))
+        .routes(routes!(files::complete_file_upload))
+        .routes(routes!(files::abort_file_upload))
+        .routes(routes!(files::file_storage))
         .routes(routes!(tables::list_table_config))
         .routes(routes!(tables::get_table_definition))
         .routes(routes!(auth::list_users))
