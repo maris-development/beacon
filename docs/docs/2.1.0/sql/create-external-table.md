@@ -69,7 +69,7 @@ it. It accepts one location and its own keys only. The keys of each table have n
 | `ICECHUNK` | An Icechunk repository directory | [Icechunk](/docs/2.1.0/formats/icechunk) |
 | `POSTGRES`, `MYSQL` | The table name in the database | [SQL Databases](/docs/2.1.0/data-sources/sql-databases) |
 | `REMOTE` | `beacon://<host>:<port>/<table>` | [Remote Tables](/docs/2.1.0/data-sources/remote-tables) |
-| `ERDDAP` | The URL of a tabledap dataset | [ERDDAP](/docs/2.1.0/data-sources/erddap) |
+| `ERDDAP` | The URL of a tabledap dataset | [ERDDAP](/docs/2.1.0/data-sources/erddap) (beta) |
 | A plugin table type | Set by the plugin | [Plugins](/docs/2.1.0/sql/plugins) |
 
 `DELTA` supports time travel and `INSERT INTO`. `ICEBERG` supports time travel and reads each new
