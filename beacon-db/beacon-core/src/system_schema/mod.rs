@@ -1,7 +1,7 @@
 //! `beacon.system`: runtime introspection exposed as ordinary SQL tables.
 //!
 //! What the runtime knows about itself that is not user data lives here — the
-//! comments, the plugins and the recorded query metrics — so it is reachable
+//! comments, the plugins, the live queries and the recorded query metrics — so it is reachable
 //! through the one query endpoint rather than through a typed method on
 //! [`Runtime`](crate::runtime::Runtime) and a bespoke HTTP route per item.
 //!
@@ -30,6 +30,7 @@
 
 mod comments;
 mod plugins;
+mod running_queries;
 mod table;
 mod table_sizes;
 mod table_statistics;
@@ -84,8 +85,16 @@ pub struct SystemSchemaProvider {
 impl SystemSchemaProvider {
     /// Builds the schema over the runtime's live state: the session through which
     /// `query_metrics` resolves to its managed table and `table_sizes` reads the catalog.
-    pub fn new(session: SessionCell, plugins: Arc<crate::plugins::PluginRegistry>) -> Self {
+    pub fn new(
+        session: SessionCell,
+        plugins: Arc<crate::plugins::PluginRegistry>,
+        queries: Arc<crate::query_registry::QueryRegistry>,
+    ) -> Self {
         let mut tables: HashMap<String, Arc<dyn TableProvider>> = HashMap::new();
+        tables.insert(
+            "running_queries".to_string(),
+            Arc::new(running_queries::running_queries_table(queries)),
+        );
         tables.insert(
             "comments".to_string(),
             Arc::new(comments::comments_table(session.clone())),

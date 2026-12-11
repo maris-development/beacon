@@ -380,8 +380,13 @@ impl RuntimeBuilder {
         query_metrics.ensure_table().await?;
 
         // `beacon.system` — the runtime state and the query metrics as SQL tables.
-        let system_schema =
-            register_system_schema(&session_ctx, session_cell.clone(), plugins.clone())?;
+        let queries = Arc::new(crate::query_registry::QueryRegistry::default());
+        let system_schema = register_system_schema(
+            &session_ctx,
+            session_cell.clone(),
+            plugins.clone(),
+            queries.clone(),
+        )?;
 
         init_crawler_manager(&self, &session_ctx, session_cell.clone(), file_formats).await?;
 
@@ -405,7 +410,7 @@ impl RuntimeBuilder {
             executor: QueryExecutor::new(runtime_handle),
             session_ctx,
             query_metrics,
-            queries: Arc::new(crate::query_registry::QueryRegistry::default()),
+            queries,
             system_schema,
             read_only: self.read_only,
             file_stats,
@@ -668,8 +673,9 @@ fn register_system_schema(
     session_ctx: &Arc<SessionContext>,
     session_cell: SessionCell,
     plugins: Arc<PluginRegistry>,
+    queries: Arc<crate::query_registry::QueryRegistry>,
 ) -> anyhow::Result<Arc<SystemSchemaProvider>> {
-    let provider = Arc::new(SystemSchemaProvider::new(session_cell, plugins));
+    let provider = Arc::new(SystemSchemaProvider::new(session_cell, plugins, queries));
 
     session_ctx
         .catalog("beacon")
