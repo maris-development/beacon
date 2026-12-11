@@ -226,6 +226,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Removed
 
+- **`ST_Transform` in the `beacondb` wheels.** PyPI refuses a wheel above 100 MiB, so the wheels
+  on PyPI hold no PROJ at this moment. The other 122 spatial functions stay. The server image
+  keeps the function. A source build with `--features spatial-proj-bundled` gives a wheel that
+  holds it. ([#706](https://github.com/maris-development/beacon/issues/706))
 - **`COUNT(*)` on NetCDF tables.** A NetCDF query must read at least one column of the file. Use
   `COUNT(column)`.
 - **`PARTITIONED BY` on NetCDF tables.** A query on a partitioned NetCDF table gives an error.
