@@ -41,6 +41,7 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, Distribution, ExecutionPlan, PlanProperties,
 };
 use futures::{Stream, StreamExt};
+use tokio_util::sync::CancellationToken;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::PhysicalExpr;
 
@@ -81,13 +82,21 @@ impl CpuBudget {
 pub struct QueryCpuMeter {
     used_nanos: AtomicU64,
     budget: CpuBudget,
+    cancellation: CancellationToken,
 }
 
 impl QueryCpuMeter {
+    /// A meter for a query that nothing cancels.
     pub fn new(budget: CpuBudget) -> Arc<Self> {
+        Self::with_cancellation(budget, CancellationToken::new())
+    }
+
+    /// A meter whose checks also fail after `cancellation` fires.
+    pub fn with_cancellation(budget: CpuBudget, cancellation: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
             used_nanos: AtomicU64::new(0),
             budget,
+            cancellation,
         })
     }
 
@@ -95,18 +104,26 @@ impl QueryCpuMeter {
         self.budget
     }
 
+    /// The token that cancels the query.
+    pub fn cancellation(&self) -> &CancellationToken {
+        &self.cancellation
+    }
+
     /// The CPU time the query has used until now.
     pub fn used(&self) -> Duration {
         Duration::from_nanos(self.used_nanos.load(Ordering::Relaxed))
     }
 
-    /// An error when the query has used more than its budget.
-    pub fn check(&self) -> Result<(), CpuBudgetExceeded> {
+    /// An error when the query is cancelled or has used more than its budget.
+    pub fn check(&self) -> Result<(), QueryStop> {
+        if self.cancellation.is_cancelled() {
+            return Err(QueryStop::Cancelled(QueryCancelled));
+        }
         match self.budget.limit() {
-            Some(limit) if self.used() > limit => Err(CpuBudgetExceeded {
+            Some(limit) if self.used() > limit => Err(QueryStop::CpuBudget(CpuBudgetExceeded {
                 limit,
                 used: self.used(),
-            }),
+            })),
             _ => Ok(()),
         }
     }
@@ -165,6 +182,51 @@ impl std::error::Error for CpuBudgetExceeded {}
 impl From<CpuBudgetExceeded> for DataFusionError {
     fn from(error: CpuBudgetExceeded) -> Self {
         DataFusionError::ResourcesExhausted(error.to_string())
+    }
+}
+
+/// The error of a query that an admin or a disconnect cancelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryCancelled;
+
+impl fmt::Display for QueryCancelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("query cancelled")
+    }
+}
+
+impl std::error::Error for QueryCancelled {}
+
+impl From<QueryCancelled> for DataFusionError {
+    fn from(error: QueryCancelled) -> Self {
+        DataFusionError::External(Box::new(error))
+    }
+}
+
+/// Why a check stops a query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryStop {
+    Cancelled(QueryCancelled),
+    CpuBudget(CpuBudgetExceeded),
+}
+
+impl fmt::Display for QueryStop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled(error) => error.fmt(f),
+            Self::CpuBudget(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for QueryStop {}
+
+impl From<QueryStop> for DataFusionError {
+    fn from(stop: QueryStop) -> Self {
+        match stop {
+            QueryStop::Cancelled(error) => error.into(),
+            QueryStop::CpuBudget(error) => error.into(),
+        }
     }
 }
 
@@ -483,7 +545,9 @@ mod tests {
         let meter = QueryCpuMeter::new(CpuBudget::Limited(Duration::from_millis(20)));
         assert!(meter.check().is_ok());
         meter.time(|| spin(Duration::from_millis(40)));
-        let error = meter.check().unwrap_err();
+        let QueryStop::CpuBudget(error) = meter.check().unwrap_err() else {
+            panic!("a budget error");
+        };
         assert_eq!(error.limit, Duration::from_millis(20));
         assert!(error.to_string().contains("CPU budget"), "{error}");
     }
@@ -549,5 +613,38 @@ mod tests {
             .await;
         let error = result.unwrap_err();
         assert!(error.to_string().contains("CPU budget"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_query_fails_at_the_next_poll_of_a_node() {
+        let token = CancellationToken::new();
+        let meter = QueryCpuMeter::with_cancellation(CpuBudget::Unlimited, token.clone());
+        let ctx = SessionContext::new();
+        let plan = physical_plan(&ctx, "SELECT value FROM generate_series(1, 1000000)").await;
+        let mut stream =
+            datafusion::physical_plan::execute_stream(meter_plan(plan, &meter), ctx.task_ctx())
+                .unwrap();
+        assert!(stream.next().await.unwrap().is_ok());
+        token.cancel();
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("query cancelled"), "{error}");
+        assert!(stream.next().await.is_none(), "the stream ends after the error");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_query_fails_at_the_next_poll_of_the_plan_step() {
+        let token = CancellationToken::new();
+        let meter = QueryCpuMeter::with_cancellation(CpuBudget::Unlimited, token.clone());
+        token.cancel();
+        let error = meter
+            .meter_future(async { Ok::<_, anyhow::Error>(1) })
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "query cancelled");
+    }
+
+    #[test]
+    fn a_meter_without_a_token_is_never_cancelled() {
+        assert!(QueryCpuMeter::new(CpuBudget::Unlimited).check().is_ok());
     }
 }
