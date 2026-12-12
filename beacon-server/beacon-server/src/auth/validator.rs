@@ -190,11 +190,12 @@ async fn authorize_reads(
         return Ok(());
     }
 
-    // `DESCRIBE <table>` plans no scan and keeps no table name, so no grant can be checked.
+    // Beacon lowers `DESCRIBE` to a node over the described read, which the loop below checks.
+    // A DataFusion describe node keeps no read, so no grant can be checked: `EXPLAIN DESCRIBE t`.
     if facts.describes_table() {
         anyhow::bail!(
-            "permission denied: DESCRIBE is restricted to the super-user when authorization is \
-             enforced; read a table's schema with GET /api/table-schema"
+            "permission denied: this form of DESCRIBE is restricted to the super-user when \
+             authorization is enforced; use DESCRIBE <table> or DESCRIBE <query>"
         );
     }
 

@@ -141,8 +141,8 @@ each scan and matches each file against the rules:
   [Paths and schemes](/docs/2.1.0/data-sources/object-storage#paths-and-schemes).
 - **A source whose files Beacon cannot see is refused.** The `*_schema` table functions and
   `list_datasets()` need the same grants as a read of the files.
-- **`DESCRIBE <table>`** needs the super-user when enforcement is on. Use
-  `GET /api/table-schema` for the schema of a granted table.
+- **`DESCRIBE` is a read.** `DESCRIBE <table>` needs the grant that `SELECT * FROM <table>`
+  needs. `DESCRIBE <query>` needs the grants of the query. `DESCRIBE` reads no rows.
 
 The dataset listings (`GET /api/list-datasets`, `/api/datasets` and `/api/total-datasets`)
 show only the files the caller can read.

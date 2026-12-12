@@ -105,9 +105,11 @@ impl<'a> PlanFacts<'a> {
         found
     }
 
-    /// Whether a node of the plan is a `DESCRIBE <table>`.
+    /// Whether a node of the plan is a DataFusion `DescribeTable` node.
     ///
     /// Such a node plans no scan and keeps no table name, so [`Self::reads`] cannot report it.
+    /// Beacon lowers `DESCRIBE <table>` and `DESCRIBE <query>` to its own node over the described
+    /// read, so this is `false` for them. `EXPLAIN DESCRIBE <table>` still gives the DataFusion node.
     pub fn describes_table(&self) -> bool {
         let mut found = false;
         let _ = self.plan.apply_with_subqueries(|node| {

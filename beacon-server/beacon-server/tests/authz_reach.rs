@@ -344,9 +344,9 @@ async fn every_reading_table_function_needs_a_grant() {
     }
 }
 
-/// A table's schema is metadata about data the caller may not read.
+/// `DESCRIBE` needs the grant that a `SELECT` of the same table or query needs.
 #[tokio::test(flavor = "multi_thread")]
-async fn describe_needs_a_grant() {
+async fn describe_needs_the_grant_of_the_read() {
     let ts = enforced_server().await;
     let root = unique("reach");
     place_dataset(ts.datasets_dir(), &format!("{root}/p.parquet"));
@@ -357,8 +357,63 @@ async fn describe_needs_a_grant() {
     )
     .await;
     let bob = reader(&ts, &[]).await;
+    let on_table = reader(
+        &ts,
+        &[&format!("GRANT SELECT ON TABLE {table} TO ROLE {{r}}")],
+    )
+    .await;
+    let on_path = reader(
+        &ts,
+        &[&format!("GRANT SELECT ON PATH '{root}/**' TO ROLE {{r}}")],
+    )
+    .await;
+    let table_reads = [
+        format!("DESCRIBE {table}"),
+        format!("DESC {table}"),
+        format!("DESCRIBE SELECT * FROM {table}"),
+    ];
+    let file_read = format!("DESCRIBE SELECT * FROM read_parquet('{root}/p.parquet')");
 
-    assert_denied(&ts, &format!("DESCRIBE {table}"), &bob).await;
+    for sql in &table_reads {
+        assert_denied(&ts, sql, &bob).await;
+        assert_allowed(&ts, sql, &on_table).await;
+    }
+    assert_denied(&ts, &file_read, &bob).await;
+    assert_denied(&ts, &file_read, &on_table).await;
+    assert_allowed(&ts, &file_read, &on_path).await;
+
+    let described = ts
+        .try_sql_as(&table_reads[0], on_table.clone())
+        .await
+        .expect("a granted DESCRIBE");
+    let rows: usize = described.iter().map(|batch| batch.num_rows()).sum();
+    assert!(rows > 0, "DESCRIBE gives one row for each column");
+}
+
+/// `DESCRIBE` of a metadata schema stays with the super-user, as a `SELECT` of it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn describe_of_a_metadata_table_needs_the_super_user() {
+    let ts = enforced_server().await;
+    let granted = reader(&ts, &["GRANT SELECT TO ROLE {r}"]).await;
+
+    for sql in [
+        "DESCRIBE information_schema.tables",
+        "DESCRIBE SELECT * FROM beacon.system.roles",
+    ] {
+        assert_denied(&ts, sql, &granted).await;
+        assert_allowed(&ts, sql, &AuthIdentity::system()).await;
+    }
+}
+
+/// A DataFusion describe node keeps no read, so it stays with the super-user.
+#[tokio::test(flavor = "multi_thread")]
+async fn explain_describe_stays_with_the_super_user() {
+    let ts = enforced_server().await;
+    let table = unique("t");
+    admin(&ts, &format!("CREATE TABLE {table} (a BIGINT)")).await;
+    let granted = reader(&ts, &["GRANT SELECT TO ROLE {r}"]).await;
+
+    assert_denied(&ts, &format!("EXPLAIN DESCRIBE {table}"), &granted).await;
 }
 
 /// A table function that reads no data needs no grant.

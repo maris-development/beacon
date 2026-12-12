@@ -278,6 +278,18 @@ async fn explain_refuses_a_read_by_scheme() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn describe_refuses_a_read_by_scheme() {
+    let (rt, probe) = probe_runtime("gate-describe").await;
+    let sql = "DESCRIBE SELECT * FROM read_parquet('s3://probe/a.parquet')";
+
+    let text = rendered(&rt.try_sql_as(sql, unprivileged()).await);
+    assert!(text.contains(GATE), "{text}");
+    assert_eq!(probe.calls(), 0);
+
+    assert_eq!(rendered(&rt.try_sql_as(sql, allow_all()).await), "1 rows");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_table_location_skips_the_gate() {
     let (rt, _probe) = probe_runtime("gate-table").await;
     rt.sql("CREATE EXTERNAL TABLE t STORED AS PARQUET LOCATION 's3://probe/'")

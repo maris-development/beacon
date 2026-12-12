@@ -70,6 +70,15 @@ If the files already have a table name, `DESCRIBE` answers from the catalog. It 
 DESCRIBE ctd;
 ```
 
+`DESCRIBE` also takes a query. It gives the columns of the result and reads no rows:
+
+```sql
+DESCRIBE SELECT cast_id, temperature FROM ctd;
+```
+
+`DESCRIBE` needs the same grants as a `SELECT` of the table or the query. See
+[Access control](/docs/2.1.0/security/access-control).
+
 ## `LIMIT 0`: the schema of a result
 
 `LIMIT 0` returns the columns of a query without any rows. Use it when the query changes the shape,

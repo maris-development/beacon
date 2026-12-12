@@ -55,7 +55,9 @@ pub(crate) use query_planner::BeaconQueryPlanner;
 /// others). Any beacon [`LogicalPlan::Extension`] node — materialized views,
 /// `REFRESH`, `ALTER TABLE`, and the copy-on-write replacement behind
 /// `DELETE`/`UPDATE` — additionally requires super-user, since `verify_plan`
-/// cannot see through extension nodes.
+/// cannot see through extension nodes. The `DESCRIBE` node is the exception: it
+/// is a read, and a [`PlanValidator`](crate::plan_validator::PlanValidator)
+/// checks its input.
 pub(crate) fn validate_query_plan(plan: &LogicalPlan, is_super_user: bool) -> anyhow::Result<()> {
     let sql_options = SQLOptions::new()
         .with_allow_ddl(is_super_user)
@@ -109,12 +111,14 @@ pub(crate) fn plan_produces_result_set(plan: &LogicalPlan) -> bool {
     }
 }
 
-/// Whether `plan` contains any [`LogicalPlan::Extension`] node (all of beacon's
-/// extension nodes are super-user-only operations).
+/// Whether `plan` contains a [`LogicalPlan::Extension`] node that only a
+/// super-user can run. `DESCRIBE` is a read, so its node does not count; the
+/// walk continues into the read that it describes.
 fn plan_contains_extension(plan: &LogicalPlan) -> anyhow::Result<bool> {
     let mut found = false;
     plan.apply(|node| {
-        if matches!(node, LogicalPlan::Extension(_)) {
+        if matches!(node, LogicalPlan::Extension(ext) if !ext.node.as_any().is::<logical::DescribeNode>())
+        {
             found = true;
             Ok(TreeNodeRecursion::Stop)
         } else {

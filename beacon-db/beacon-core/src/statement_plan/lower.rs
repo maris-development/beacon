@@ -14,6 +14,8 @@
 //! - `CREATE TABLE` / `CREATE EXTERNAL TABLE` — the node gets the full statement
 //!   text, which Beacon stores with the table.
 //! - `SHOW CREATE TABLE` / `SHOW CREATE VIEW` — reads only the named table.
+//! - `DESCRIBE <table>` / `DESCRIBE <query>` — the node keeps the described read
+//!   as its input, so a plan validator checks it as a `SELECT`.
 //! - `CREATE FUNCTION` / `DROP FUNCTION` / `SHOW CREATE FUNCTION` — SQL macro
 //!   functions, see [`super::functions`].
 //!
@@ -24,6 +26,7 @@ use std::sync::Arc;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::{
     common::DFSchema,
+    datasource::provider_as_source,
     logical_expr::{
         dml::CopyTo, not, when, DdlStatement, DmlStatement, DropFunction, Expr, Extension, Filter,
         LogicalPlan, LogicalPlanBuilder, WriteOp,
@@ -33,7 +36,7 @@ use datafusion::{
         parser::Statement as DFStatement,
         planner::{object_name_to_table_reference, IdentNormalizer},
         sqlparser::ast::{
-            AlterTableOperation, CommentObject, ObjectName, ShowCreateObject,
+            AlterTableOperation, CommentObject, DescribeAlias, ObjectName, ShowCreateObject,
             Statement as SqlAstStatement,
         },
     },
@@ -41,8 +44,8 @@ use datafusion::{
 
 use super::logical::{
     AlterTableNode, AlterTableSpec, CommentOnNode, CommentTarget, CreateFunctionNode,
-    CreateManagedTableNode, Keyed, Mutation, ReplaceTableContentsNode, ShowCreateFunctionNode,
-    ShowCreateTableNode,
+    CreateManagedTableNode, DescribeNode, Keyed, Mutation, ReplaceTableContentsNode,
+    ShowCreateFunctionNode, ShowCreateTableNode,
 };
 
 /// Render a DataFusion `Expr` back to a SQL string (best-effort). Used to derive
@@ -162,6 +165,33 @@ pub(crate) async fn lower_df_statement(
                     comment: comment.clone(),
                     if_exists: *if_exists,
                 })));
+            }
+            // DataFusion keeps only a schema, so a plan validator sees no read to check.
+            SqlAstStatement::ExplainTable {
+                describe_alias: DescribeAlias::Describe | DescribeAlias::Desc,
+                table_name,
+                ..
+            } => {
+                let normalize = session_ctx
+                    .state()
+                    .config()
+                    .options()
+                    .sql_parser
+                    .enable_ident_normalization;
+                let table = object_name_to_table_reference(table_name.clone(), normalize)?;
+                let provider = session_ctx.table_provider(table.clone()).await?;
+                let scan =
+                    LogicalPlanBuilder::scan(table, provider_as_source(provider), None)?.build()?;
+                return Ok(extension(Arc::new(DescribeNode::new(scan))));
+            }
+            SqlAstStatement::Explain {
+                describe_alias: DescribeAlias::Describe | DescribeAlias::Desc,
+                statement: described,
+                ..
+            } if matches!(described.as_ref(), SqlAstStatement::Query(_)) => {
+                let query = DFStatement::Statement(described.clone());
+                let read = session_ctx.state().statement_to_plan(query).await?;
+                return Ok(extension(Arc::new(DescribeNode::new(read))));
             }
             _ => {}
         }
@@ -603,6 +633,49 @@ mod tests {
             predicate.as_deref(),
             Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))")
         );
+    }
+
+    /// `DESCRIBE` lowers to a node over the described read. The optimizer keeps
+    /// the node, and the plan has no DataFusion `DescribeTable` node.
+    #[tokio::test]
+    async fn describe_keeps_the_described_read_as_its_input() {
+        use super::super::logical::DescribeNode;
+        use super::super::plan_facts::{PlanFacts, PlanRead};
+
+        let ctx = StdArc::new(session());
+        for sql in ["DESCRIBE t", "DESC t", "DESCRIBE SELECT id FROM t WHERE id > 1"] {
+            let statement = ctx.state().sql_to_statement(sql, &datafusion::config::Dialect::Generic).unwrap();
+            let plan = lower_df_statement(&ctx, statement).await.unwrap();
+
+            let facts = PlanFacts::new(&plan, &ctx);
+            assert!(!facts.describes_table(), "{sql}");
+            assert!(facts.verify_unprivileged().is_ok(), "{sql}");
+            let reads = facts.reads();
+            assert!(
+                matches!(reads.as_slice(), [PlanRead::Table(table)] if table.name() == "t"),
+                "{sql}: {reads:?}"
+            );
+
+            let optimized = ctx.state().optimize(&plan).unwrap();
+            let LogicalPlan::Extension(extension) = &optimized else {
+                panic!("`{sql}` lost its node: {}", optimized.display_indent());
+            };
+            assert!(extension.node.as_any().is::<DescribeNode>(), "{sql}");
+        }
+    }
+
+    /// `EXPLAIN` of a table name or a query is not a `DESCRIBE`.
+    #[tokio::test]
+    async fn explain_does_not_lower_to_describe() {
+        let ctx = StdArc::new(session());
+        let statement = ctx
+            .state()
+            .sql_to_statement("EXPLAIN SELECT id FROM t", &datafusion::config::Dialect::Generic)
+            .unwrap();
+
+        let plan = lower_df_statement(&ctx, statement).await.unwrap();
+
+        assert!(matches!(plan, LogicalPlan::Explain(_)), "{}", plan.display());
     }
 
     /// Only `DELETE`/`UPDATE`/`COPY` are rewritten; a `SELECT` must pass through
