@@ -199,8 +199,9 @@ DROP TABLE ocean_profiles;
 Read the columns and the types before you write a query:
 
 ```sql
-SELECT * FROM read_iceberg_schema('iceberg/ocean_profiles');
+DESCRIBE SELECT * FROM read_iceberg('iceberg/ocean_profiles');
 ```
 
-[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares the `_schema` functions,
-`SUMMARIZE`, `DESCRIBE` and `LIMIT 0`. It also gives the cost of each one.
+`DESCRIBE` gives one row for each column and reads no rows.
+[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares `DESCRIBE`, the `_schema`
+functions, `SUMMARIZE` and `LIMIT 0`. It also gives the cost of each one.

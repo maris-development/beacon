@@ -104,15 +104,16 @@ table again to read that array.
 
 ## Inspect the schema
 
-Examine the columns and the types before you write a query. `read_icechunk_schema` takes the same
-arguments as `read_icechunk`. It gives one row for each column. It reads no data.
+Examine the columns and the types before you write a query. `DESCRIBE` gives one row for each
+column. It reads no data.
 
 ```sql
-SELECT * FROM read_icechunk_schema('sst/repo');
+DESCRIBE SELECT * FROM read_icechunk('sst/repo');
 ```
 
-[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares the `_schema` functions,
-`SUMMARIZE`, `DESCRIBE` and `LIMIT 0`. It gives the cost of each one.
+`read_icechunk_schema` takes the same arguments as `read_icechunk` and gives the same rows as a
+table. [Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares `DESCRIBE`, the `_schema`
+functions, `SUMMARIZE` and `LIMIT 0`. It gives the cost of each one.
 
 ## Predicate pushdown
 
