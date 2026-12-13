@@ -311,6 +311,11 @@ impl Server {
     pub fn store(&self) -> &Arc<dyn ObjectStore> {
         &self.store
     }
+
+    /// The chunked uploads in flight.
+    pub fn uploads(&self) -> &uploads::UploadSessions {
+        &self.uploads
+    }
 }
 
 /// Build the datasets store: the bucket named by `BEACON_S3_BUCKET` when

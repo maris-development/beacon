@@ -4,8 +4,7 @@
 //! safety and the size cap. All routes sit behind the super-user `basic_auth`
 //! gate attached in `setup_router`.
 //!
-//! The `/api/admin/files` routes in `files.rs` replace these routes and call the
-//! same handlers.
+//! The `/api/admin/files` routes in `files.rs` replace these routes.
 
 use std::sync::Arc;
 
@@ -17,16 +16,15 @@ use ::axum::{
     Json,
 };
 use crate::server::{
-    files::{is_glob, DeleteReport, FileError, UploadResult},
+    files::{is_glob, DeleteReport, UploadResult},
     storage::DatasetStorageInfo,
     Server,
 };
 use futures::TryStreamExt;
 
-/// Hard cap on a single chunked-upload part's body, bounding per-request memory
-/// (each part is buffered in full to make it atomically retryable). Generously
-/// above the advertised part size so a client choosing a larger part still works.
-const MAX_PART_BYTES: usize = 128 * 1024 * 1024;
+use super::files::{
+    attachment_filename, file_error, parse_upload_id, InitiateResult, MAX_PART_BYTES,
+};
 
 /// Query parameters for an upload: destination key plus an optional overwrite flag.
 #[derive(Debug, serde::Deserialize)]
@@ -156,15 +154,6 @@ pub(crate) struct UploadIdParams {
     upload_id: String,
 }
 
-/// Response from initiating a chunked upload.
-#[derive(serde::Serialize, utoipa::ToSchema)]
-pub(crate) struct InitiateResult {
-    /// Session id to pass to subsequent part/complete/abort calls.
-    upload_id: String,
-    /// Size, in bytes, clients should slice the file into for each part.
-    part_size: usize,
-}
-
 /// Begins a chunked (resumable) upload for a large file.
 ///
 /// The client then PUTs each part to `…/upload/part` in order and finishes with
@@ -288,12 +277,6 @@ pub(crate) async fn abort_upload(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Parse an `upload_id` query value into a UUID, mapping a malformed id to `400`.
-fn parse_upload_id(raw: &str) -> Result<uuid::Uuid, (StatusCode, String)> {
-    uuid::Uuid::parse_str(raw)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid upload_id".to_string()))
-}
-
 /// Deletes a dataset file, refusing if a registered table references it.
 ///
 /// A `path` with `*`, `?`, `[` or `]` is a glob pattern with the rules of a
@@ -336,36 +319,4 @@ pub(crate) async fn delete_dataset(
         StatusCode::INTERNAL_SERVER_ERROR
     };
     Ok((status, Json(report)).into_response())
-}
-
-/// Derive a safe `Content-Disposition` filename from the dataset key: the last
-/// path segment with any quote/control characters stripped to prevent header
-/// injection.
-fn attachment_filename(path: &str) -> String {
-    let base = path.rsplit('/').next().unwrap_or("download");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| *c != '"' && *c != '\\' && !c.is_control())
-        .collect();
-    if cleaned.is_empty() {
-        "download".to_string()
-    } else {
-        cleaned
-    }
-}
-
-/// Map a [`FileError`] to an HTTP status + message. The mapping is the contract
-/// the web UI relies on to distinguish (e.g.) "already exists" from "too large".
-fn file_error(err: FileError) -> (StatusCode, String) {
-    let status = match &err {
-        FileError::InvalidPath(_) | FileError::Body(_) => StatusCode::BAD_REQUEST,
-        FileError::AlreadyExists(_)
-        | FileError::InUse { .. }
-        | FileError::PartOutOfOrder { .. } => StatusCode::CONFLICT,
-        FileError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-        FileError::NotFound(_) | FileError::UnknownUpload(_) => StatusCode::NOT_FOUND,
-        FileError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    tracing::warn!(error = %err, "dataset file operation failed");
-    (status, err.to_string())
 }

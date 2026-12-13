@@ -398,7 +398,7 @@ Send the file bytes as the request body. Beacon writes the body to the store as 
 does not hold the full file in memory.
 
 ```http
-POST /api/admin/files/upload?path=reports/2024/summary.pdf
+POST /api/admin/files/upload?path=ctd/2024/stations.csv
 Content-Type: application/octet-stream
 
 <file bytes>
@@ -407,7 +407,7 @@ Content-Type: application/octet-stream
 Beacon returns `200` with the path and the size in bytes:
 
 ```json
-{ "path": "reports/2024/summary.pdf", "size": 48213 }
+{ "path": "ctd/2024/stations.csv", "size": 48213 }
 ```
 
 | Status | Cause |
@@ -451,7 +451,7 @@ receives no request for one hour. Beacon returns `404` for an `upload_id` that i
 #### Download a file
 
 ```http
-GET /api/admin/files/download?path=reports/2024/summary.pdf
+GET /api/admin/files/download?path=ctd/2024/stations.csv
 ```
 
 Beacon returns the file bytes as an attachment. Beacon returns `404` when the file does not exist.
