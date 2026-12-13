@@ -1,18 +1,21 @@
 //! Authenticated dataset file-management endpoints.
 //!
 //! Each operation has its own file. This file holds only the code that two or
-//! more operations share: the path check and the error mapping.
+//! more operations share: the path check, the glob listing and the error mapping.
 //!
 //! Each handler works directly on the object store of the server. The store is
 //! rooted at the datasets directory or bucket, so a key cannot leave it. All routes
 //! sit behind the super-user `basic_auth` gate attached in `setup_router`.
 
 use ::axum::http::StatusCode;
-use object_store::{path::Path, ObjectStore, ObjectStoreExt};
+use beacon_datafusion_ext::listing_url_resolver::split_path_and_glob;
+use futures::TryStreamExt;
+use object_store::{path::Path, ObjectMeta, ObjectStore, ObjectStoreExt};
 
 pub(crate) mod chunked_upload;
 pub(crate) mod delete;
 pub(crate) mod download;
+pub(crate) mod list;
 pub(crate) mod storage;
 pub(crate) mod upload;
 
@@ -56,6 +59,44 @@ fn parse_path(input: &str) -> Result<Path, HttpError> {
         return Err(bad_request("the path is empty"));
     }
     Ok(path)
+}
+
+/// The folder where the listing of a glob `pattern` starts.
+///
+/// The folder holds the literal segments before the first wildcard. `None`
+/// means the root of the store.
+fn pattern_prefix(pattern: &str) -> Result<Option<Path>, HttpError> {
+    let (base, _) = split_path_and_glob(pattern);
+    match base.to_string_lossy().as_ref() {
+        "." => Ok(None),
+        base => parse_path(base).map(Some),
+    }
+}
+
+/// The files below `prefix` whose full path matches the glob `pattern`, in
+/// sorted order. No pattern matches each file.
+async fn matching_objects(
+    store: &dyn ObjectStore,
+    prefix: Option<&Path>,
+    pattern: Option<&str>,
+) -> Result<Vec<ObjectMeta>, HttpError> {
+    let glob = pattern
+        .map(glob::Pattern::new)
+        .transpose()
+        .map_err(bad_request)?;
+    let mut objects: Vec<ObjectMeta> = store
+        .list(prefix)
+        .try_filter(|object| {
+            let matches = glob
+                .as_ref()
+                .is_none_or(|glob| glob.matches(object.location.as_ref()));
+            futures::future::ready(matches)
+        })
+        .try_collect()
+        .await
+        .map_err(store_error)?;
+    objects.sort_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
+    Ok(objects)
 }
 
 /// Fails with `409` when the store has a file at `path`.

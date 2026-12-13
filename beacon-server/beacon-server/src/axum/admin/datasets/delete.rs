@@ -9,10 +9,11 @@ use ::axum::{
     Json,
 };
 use beacon_datafusion_ext::listing_url_resolver::split_path_and_glob;
-use futures::TryStreamExt;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt};
 
-use super::{bad_request, file_error, parse_path, store_error, FileError, HttpError};
+use super::{
+    file_error, matching_objects, parse_path, pattern_prefix, store_error, FileError, HttpError,
+};
 use crate::server::Server;
 
 /// Query parameters for a delete: the dataset key or a glob pattern.
@@ -67,8 +68,7 @@ pub(crate) async fn delete_dataset(
     Query(params): Query<DeleteParams>,
 ) -> Result<Response, HttpError> {
     let store = state.store().as_ref();
-    let (base, glob) = split_path_and_glob(&params.path);
-    if glob.is_none() {
+    if split_path_and_glob(&params.path).1.is_none() {
         let path = parse_path(&params.path)?;
         // The head makes a missing file a 404 on each store type.
         store.head(&path).await.map_err(store_error)?;
@@ -76,11 +76,7 @@ pub(crate) async fn delete_dataset(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    // The listing starts at the literal folders before the first wildcard.
-    let prefix = match base.to_string_lossy().as_ref() {
-        "." => None,
-        base => Some(parse_path(base)?),
-    };
+    let prefix = pattern_prefix(&params.path)?;
     let report = delete_matching(store, prefix.as_ref(), &params.path).await?;
     let status = if report.failed.is_empty() {
         StatusCode::OK
@@ -102,21 +98,13 @@ async fn delete_matching(
     prefix: Option<&Path>,
     pattern: &str,
 ) -> Result<DeleteReport, HttpError> {
-    let glob = glob::Pattern::new(pattern).map_err(bad_request)?;
-    let mut matches: Vec<Path> = store
-        .list(prefix)
-        .map_ok(|object| object.location)
-        .try_filter(|path| futures::future::ready(glob.matches(path.as_ref())))
-        .try_collect()
-        .await
-        .map_err(store_error)?;
+    let matches = matching_objects(store, prefix, Some(pattern)).await?;
     if matches.is_empty() {
         return Err(file_error(FileError::NotFound(pattern.to_string())));
     }
-    matches.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
 
     let mut report = DeleteReport::default();
-    for path in matches {
+    for path in matches.into_iter().map(|object| object.location) {
         match store.delete(&path).await {
             Ok(()) => report.deleted.push(path.to_string()),
             // A different request deleted the file after the listing.

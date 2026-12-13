@@ -462,3 +462,50 @@ async fn upload_streams_a_body_larger_than_one_part() {
         .all(|(n, part)| part.iter().all(|byte| *byte == n as u8));
     assert!(in_sequence, "the stored bytes differ from the sent bytes");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_returns_the_files_of_a_prefix_and_a_glob() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    for path in ["ctd/2024/a.csv", "ctd/2024/b.nc", "ctd/c.csv", "argo/d.csv"] {
+        let uri = format!("/api/admin/datasets/upload?path={path}");
+        let (status, _) = call(&router, &admin, "POST", &uri, Body::from("xyz")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let list = |query: &'static str| {
+        let (router, admin) = (router.clone(), admin.clone());
+        async move {
+            let uri = format!("/api/admin/datasets/list{query}");
+            let (status, body) = call(&router, &admin, "GET", &uri, Body::empty()).await;
+            let files: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let paths: Vec<String> = files
+                .as_array()
+                .map(|files| files.iter().map(|f| f["path"].as_str().unwrap().to_string()).collect())
+                .unwrap_or_default();
+            (status, paths, files)
+        }
+    };
+
+    // No parameter lists each file, in sorted order, with its size and time.
+    let (status, paths, files) = list("").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paths, ["argo/d.csv", "ctd/2024/a.csv", "ctd/2024/b.nc", "ctd/c.csv"]);
+    assert_eq!(files[0]["size"], 3);
+    assert!(files[0]["last_modified"].is_string());
+
+    // A prefix is a folder. A pattern matches the full path, and `*` crosses `/`.
+    assert_eq!(list("?prefix=ctd/2024").await.1, ["ctd/2024/a.csv", "ctd/2024/b.nc"]);
+    assert_eq!(list("?pattern=ctd/*.csv").await.1, ["ctd/2024/a.csv", "ctd/c.csv"]);
+    assert_eq!(list("?prefix=ctd/2024&pattern=*.csv").await.1, ["ctd/2024/a.csv"]);
+
+    // No match is an empty list. A bad pattern or prefix is refused.
+    let (status, paths, _) = list("?pattern=*.parquet").await;
+    assert_eq!((status, paths.len()), (StatusCode::OK, 0));
+    assert_eq!(list("?pattern=ctd/[a.csv").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(list("?prefix=../ctd").await.0, StatusCode::BAD_REQUEST);
+
+    // The route needs the super-user.
+    let anonymous = request("GET", "/api/admin/datasets/list", None, Body::empty());
+    assert_eq!(send(&router, anonymous).await.0, StatusCode::UNAUTHORIZED);
+}

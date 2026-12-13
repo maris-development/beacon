@@ -307,6 +307,7 @@ You can still create, replace and remove a table with authenticated SQL DDL on `
 | `POST` | `/api/admin/external-tables` | Create an external table from structured fields |
 | `POST` | `/api/admin/datasets/upload` | Upload one file. See [Manage files](#manage-files) |
 | `GET` | `/api/admin/datasets/download` | Download one file |
+| `GET` | `/api/admin/datasets/list` | List the files of the datasets directory |
 | `DELETE` | `/api/admin/datasets` | Delete one file or each file that matches a glob. See [Delete files](#delete-files) |
 | `GET` | `/api/admin/datasets/storage` | Return the disk space of the datasets directory |
 
@@ -375,6 +376,7 @@ a dataset.
 | ------ | ---- | ------- |
 | `POST` | `/api/admin/datasets/upload?path=&overwrite=` | Upload one file in one request |
 | `GET` | `/api/admin/datasets/download?path=` | Download one file |
+| `GET` | `/api/admin/datasets/list?prefix=&pattern=` | List the files |
 | `DELETE` | `/api/admin/datasets?path=` | Delete one file or each file that matches a glob |
 | `POST` | `/api/admin/datasets/upload/initiate?path=&overwrite=` | Start a chunked upload |
 | `PUT` | `/api/admin/datasets/upload/part?upload_id=&part_number=` | Send one part of a chunked upload |
@@ -449,6 +451,38 @@ GET /api/admin/datasets/download?path=ctd/2024/stations.csv
 ```
 
 Beacon returns the file bytes as an attachment. Beacon returns `404` when the file does not exist.
+
+#### List the files
+
+```http
+GET /api/admin/datasets/list
+```
+
+Beacon returns each file of the datasets directory, in sorted order. Two optional query parameters
+make the list smaller:
+
+| Parameter | Purpose |
+| --------- | ------- |
+| `prefix` | A folder. Beacon returns only the files below this folder. |
+| `pattern` | A glob pattern. Beacon returns only the files whose full path matches the pattern. |
+
+The pattern has the same rules as a glob delete. See [Delete files](#delete-files). The pattern
+must match the full path, also when you set `prefix`.
+
+```http
+GET /api/admin/datasets/list?prefix=ctd/2024
+GET /api/admin/datasets/list?pattern=ctd/*.csv
+GET /api/admin/datasets/list?prefix=ctd/2024&pattern=*.csv
+```
+
+```json
+[
+  { "path": "ctd/2024/stations.csv", "size": 48211, "last_modified": "2026-12-14T09:30:00+00:00" }
+]
+```
+
+Beacon returns an empty list when no file matches. Beacon returns `400` for a pattern with a syntax
+error and for a prefix that leaves the datasets directory. The call is slow on a large bucket.
 
 #### Storage information
 

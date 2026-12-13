@@ -47,6 +47,7 @@ pub(crate) fn setup_admin_router() -> (Router<Arc<Server>>, utoipa::openapi::Ope
         .routes(routes!(datasets::upload::upload_dataset))
         .routes(routes!(datasets::download::download_dataset))
         .routes(routes!(datasets::delete::delete_dataset))
+        .routes(routes!(datasets::list::list_datasets))
         .routes(routes!(datasets::chunked_upload::initiate_upload))
         .routes(routes!(datasets::chunked_upload::upload_part))
         .routes(routes!(datasets::chunked_upload::complete_upload))
