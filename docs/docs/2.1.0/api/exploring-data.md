@@ -528,11 +528,10 @@ The status codes are:
 Beacon refuses these paths and globs with `400`:
 
 - A path with a `\` character, a `.` segment, a `..` segment or an empty segment.
-- A path below the `__beacon__` folder. Beacon keeps its own data there.
 - A glob with a syntax error, such as `ctd/[a.nc`.
 
 Each path stays in the datasets directory. A glob never matches a file outside the datasets
-directory or below the `__beacon__` folder.
+directory.
 
 Beacon does not stop at the first delete that fails. It tries each file that matched. After a `500`,
 read `deleted` and `failed`, correct the cause, and send the request again. Beacon does not restore

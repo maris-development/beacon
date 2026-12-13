@@ -159,19 +159,6 @@ async fn upload_rejects_traversal_extension_and_oversize() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The Beacon-internal prefix is reserved → 400.
-    let (status, _) = send(
-        &router,
-        request(
-            "POST",
-            "/api/admin/datasets/upload?path=__beacon__/x.parquet",
-            Some(&admin),
-            Body::from("x"),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
     // Any extension is accepted — the upload path no longer inspects it — so an
     // `.exe` within the size cap is stored like any other file.
     let (status, _) = send(
@@ -425,26 +412,22 @@ async fn delete_accepts_a_glob_and_reports_the_deleted_files() {
     assert_eq!(delete("star/[c.txt").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(delete("../*").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(delete("star/../../*").await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(delete("__beacon__/*").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["star/c.txt"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_glob_never_deletes_internal_or_outside_files() {
+async fn no_route_reaches_a_file_outside_the_datasets_directory() {
     let (harness, config) = app(temp_config(1024)).await;
     let router = setup_router(harness.server.clone(), config.clone()).unwrap();
     let admin = basic(&config.admin.username, &config.admin.password);
     let datasets = &config.data.datasets;
-    let internal = datasets.join("__beacon__").join("state.json");
-    std::fs::create_dir_all(internal.parent().unwrap()).unwrap();
-    std::fs::write(&internal, b"x").unwrap();
     std::fs::write(datasets.join("keep.txt"), b"x").unwrap();
     // A file next to the datasets directory, outside the root.
     let outside = datasets.parent().unwrap().join("outside.txt");
     std::fs::write(&outside, b"x").unwrap();
 
     // Download and delete also refuse the paths that upload refuses.
-    for path in ["../outside.txt", "a/../../outside.txt", "..%5Coutside.txt", "__beacon__/state.json"] {
+    for path in ["../outside.txt", "a/../../outside.txt", "..%5Coutside.txt"] {
         for (method, route) in [("GET", "/download"), ("DELETE", "")] {
             let uri = format!("/api/admin/datasets{route}?path={path}");
             let (status, _) = call(&router, &admin, method, &uri, Body::empty()).await;
@@ -453,7 +436,6 @@ async fn a_glob_never_deletes_internal_or_outside_files() {
     }
 
     assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["keep.txt"]));
-    assert!(internal.exists());
     assert!(outside.exists());
 }
 

@@ -1,9 +1,8 @@
 //! Authenticated dataset file-management endpoints (upload / download / delete).
 //!
 //! Each handler works directly on the object store of the server. The store is
-//! rooted at the datasets directory or bucket, so a key cannot leave it. The one
-//! reserved area is the [`INTERNAL_PREFIX`] folder. All routes sit behind the
-//! super-user `basic_auth` gate attached in `setup_router`.
+//! rooted at the datasets directory or bucket, so a key cannot leave it. All routes
+//! sit behind the super-user `basic_auth` gate attached in `setup_router`.
 
 use std::sync::Arc;
 
@@ -23,9 +22,6 @@ use crate::server::{
     uploads::{FileError, UploadResult, PART_SIZE},
     Server,
 };
-
-/// The folder that Beacon keeps for its own data. No route reads or writes it.
-const INTERNAL_PREFIX: &str = "__beacon__";
 
 /// Hard cap on the body of one chunked-upload part. The handler holds one part
 /// in memory, so the cap bounds the memory of one request.
@@ -387,7 +383,7 @@ pub(crate) async fn delete_dataset(
 
 /// Deletes each file below `prefix` that matches the glob `pattern`.
 ///
-/// A file below [`INTERNAL_PREFIX`] never matches. No match is a `404`.
+/// No match is a `404`.
 async fn delete_matching(
     store: &dyn ObjectStore,
     prefix: Option<&Path>,
@@ -398,7 +394,7 @@ async fn delete_matching(
         .list(prefix)
         .map_ok(|object| object.location)
         .try_filter(|path| {
-            futures::future::ready(!is_internal(path) && glob.matches(path.as_ref()))
+            futures::future::ready(glob.matches(path.as_ref()))
         })
         .try_collect()
         .await
@@ -435,17 +431,7 @@ fn parse_path(input: &str) -> Result<Path, HttpError> {
     if path.parts().next().is_none() {
         return Err(bad_request("the path is empty"));
     }
-    if is_internal(&path) {
-        return Err(bad_request(format!("'{INTERNAL_PREFIX}' is reserved")));
-    }
     Ok(path)
-}
-
-/// Whether the first segment of the path is the Beacon-internal folder.
-fn is_internal(path: &Path) -> bool {
-    path.parts()
-        .next()
-        .is_some_and(|part| part.as_ref() == INTERNAL_PREFIX)
 }
 
 /// Fails with `409` when the store has a file at `path`.
