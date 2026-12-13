@@ -1,7 +1,7 @@
 //! In-flight chunked uploads.
 //!
 //! A chunked upload is a multipart write held open across several HTTP requests,
-//! so the session state lives here, on the server that owns the store. Sessions are
+//! so the session state lives here, in the process that holds the store. Sessions are
 //! in memory only and deliberately so: the object store's multipart upload dies
 //! with the process anyway, so persisting the bookkeeping would only let a client
 //! resume into an upload that no longer exists.
@@ -20,9 +20,6 @@ use uuid::Uuid;
 /// Failure of a dataset file operation. Each variant maps to one HTTP status.
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
-    /// The path or the glob is not valid, or it is in a reserved folder. → 400.
-    #[error("invalid dataset path: {0}")]
-    InvalidPath(String),
     /// A file already exists at the destination and `overwrite` was not set. → 409.
     #[error("a file already exists at '{0}'; pass overwrite=true to replace it")]
     AlreadyExists(String),
@@ -40,9 +37,6 @@ pub enum FileError {
     /// expected part). → 409.
     #[error("upload part {got} is out of order; expected part {expected}")]
     PartOutOfOrder { got: u32, expected: u32 },
-    /// An error reading the request body stream. → 400.
-    #[error("error reading upload stream: {0}")]
-    Body(std::io::Error),
     /// An underlying object-store failure. → 500.
     #[error(transparent)]
     Storage(#[from] object_store::Error),

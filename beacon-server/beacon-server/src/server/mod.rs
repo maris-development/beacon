@@ -20,7 +20,6 @@ pub mod catalog;
 pub mod sql;
 pub mod storage;
 pub mod sys;
-pub mod uploads;
 
 use std::sync::Arc;
 
@@ -53,9 +52,6 @@ pub struct Server {
     runtime: Arc<Runtime>,
     /// The users, the roles and the rules. The engine knows none of them.
     auth: Arc<AuthContext>,
-    /// Chunked uploads in flight. In memory: a multipart write cannot outlive the
-    /// process that opened it.
-    uploads: uploads::UploadSessions,
 }
 
 impl Server {
@@ -86,7 +82,6 @@ impl Server {
             store,
             runtime: Arc::new(runtime),
             auth,
-            uploads: uploads::UploadSessions::default(),
         })
     }
 
@@ -202,11 +197,6 @@ impl Server {
     /// The datasets store files are read from and written to.
     pub fn store(&self) -> &Arc<dyn ObjectStore> {
         &self.store
-    }
-
-    /// The chunked uploads in flight.
-    pub fn uploads(&self) -> &uploads::UploadSessions {
-        &self.uploads
     }
 }
 

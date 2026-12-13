@@ -4,7 +4,7 @@
 //! rooted at the datasets directory or bucket, so a key cannot leave it. All routes
 //! sit behind the super-user `basic_auth` gate attached in `setup_router`.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use ::axum::{
     body::{to_bytes, Body},
@@ -17,11 +17,14 @@ use beacon_datafusion_ext::listing_url_resolver::split_path_and_glob;
 use futures::TryStreamExt;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt, WriteMultipart};
 
-use crate::server::{
-    storage::DatasetStorageInfo,
-    uploads::{FileError, UploadResult, PART_SIZE},
-    Server,
-};
+use self::uploads::{FileError, UploadResult, UploadSessions, PART_SIZE};
+use crate::server::{storage::DatasetStorageInfo, Server};
+
+mod uploads;
+
+/// The chunked uploads in flight. A multipart writer must stay alive between
+/// the requests of one upload.
+static UPLOADS: LazyLock<UploadSessions> = LazyLock::new(UploadSessions::default);
 
 /// Hard cap on the body of one chunked-upload part. The handler holds one part
 /// in memory, so the cap bounds the memory of one request.
@@ -232,8 +235,7 @@ pub(crate) async fn initiate_upload(
         ensure_absent(store, &path).await?;
     }
     let max_bytes = state.config().server.max_upload_bytes;
-    let id = state
-        .uploads()
+    let id = UPLOADS
         .initiate(store, path, max_bytes)
         .await
         .map_err(file_error)?;
@@ -245,7 +247,7 @@ pub(crate) async fn initiate_upload(
 
 /// Submits one part of a chunked upload. The body is the raw bytes of the part.
 /// The handler holds the part in memory, bounded by `MAX_PART_BYTES`.
-#[tracing::instrument(level = "info", skip(state, body))]
+#[tracing::instrument(level = "info", skip(body))]
 #[utoipa::path(
     tag = "admin",
     put,
@@ -264,7 +266,6 @@ pub(crate) async fn initiate_upload(
     security(("basic-auth" = []), ("bearer" = []))
 )]
 pub(crate) async fn upload_part(
-    State(state): State<Arc<Server>>,
     Query(params): Query<PartParams>,
     body: Body,
 ) -> Result<StatusCode, HttpError> {
@@ -275,8 +276,7 @@ pub(crate) async fn upload_part(
             format!("upload part exceeds the maximum part size of {MAX_PART_BYTES} bytes"),
         )
     })?;
-    state
-        .uploads()
+    UPLOADS
         .put_part(id, params.part_number, bytes)
         .await
         .map_err(file_error)?;
@@ -284,7 +284,7 @@ pub(crate) async fn upload_part(
 }
 
 /// Finalizes a chunked upload, assembling the parts into the destination object.
-#[tracing::instrument(level = "info", skip(state))]
+#[tracing::instrument(level = "info")]
 #[utoipa::path(
     tag = "admin",
     post,
@@ -297,16 +297,15 @@ pub(crate) async fn upload_part(
     security(("basic-auth" = []), ("bearer" = []))
 )]
 pub(crate) async fn complete_upload(
-    State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
 ) -> Result<Json<UploadResult>, HttpError> {
     let id = parse_upload_id(&params.upload_id)?;
-    let result = state.uploads().complete(id).await.map_err(file_error)?;
+    let result = UPLOADS.complete(id).await.map_err(file_error)?;
     Ok(Json(result))
 }
 
 /// Aborts and discards an in-progress chunked upload.
-#[tracing::instrument(level = "info", skip(state))]
+#[tracing::instrument(level = "info")]
 #[utoipa::path(
     tag = "admin",
     delete,
@@ -319,11 +318,10 @@ pub(crate) async fn complete_upload(
     security(("basic-auth" = []), ("bearer" = []))
 )]
 pub(crate) async fn abort_upload(
-    State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
 ) -> Result<StatusCode, HttpError> {
     let id = parse_upload_id(&params.upload_id)?;
-    state.uploads().abort(id).await.map_err(file_error)?;
+    UPLOADS.abort(id).await.map_err(file_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -480,7 +478,6 @@ fn store_error(error: object_store::Error) -> HttpError {
 /// the web UI relies on to distinguish (e.g.) "already exists" from "too large".
 fn file_error(err: FileError) -> HttpError {
     let status = match &err {
-        FileError::InvalidPath(_) | FileError::Body(_) => StatusCode::BAD_REQUEST,
         FileError::AlreadyExists(_) | FileError::PartOutOfOrder { .. } => StatusCode::CONFLICT,
         FileError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
         FileError::NotFound(_) | FileError::UnknownUpload(_) => StatusCode::NOT_FOUND,
