@@ -374,3 +374,109 @@ async fn dataset_storage_reports_the_local_disk_and_needs_the_super_user() {
     // A local directory reports no object count; only a bucket does.
     assert!(info["object_count"].is_null());
 }
+
+/// Sends a request with the admin credentials.
+async fn call(router: &Router, admin: &str, method: &str, uri: &str, body: Body) -> (StatusCode, Vec<u8>) {
+    // A URI does not accept a bare bracket.
+    let uri = uri.replace('[', "%5B").replace(']', "%5D");
+    send(router, request(method, &uri, Some(admin), body)).await
+}
+
+/// The paths of the files that a `**/*` delete removes: each file in the store.
+async fn delete_all(router: &Router, admin: &str) -> serde_json::Value {
+    let (_, body) = call(router, admin, "DELETE", "/api/admin/datasets?path=**/*", Body::empty()).await;
+    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["deleted"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_accepts_a_glob_and_reports_the_deleted_files() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    for path in ["star/a.csv", "star/sub/b.csv", "star/c.txt", "deep/2023/a.csv", "deep/b.csv"] {
+        let uri = format!("/api/admin/datasets/upload?path={path}");
+        let (status, _) = call(&router, &admin, "POST", &uri, Body::from("x")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let delete = |pattern: &'static str| {
+        let (router, admin) = (router.clone(), admin.clone());
+        async move {
+            let uri = format!("/api/admin/datasets?path={pattern}");
+            let (status, body) = call(&router, &admin, "DELETE", &uri, Body::empty()).await;
+            (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default())
+        }
+    };
+
+    // `*` matches across `/`, as it does in a dataset listing.
+    let (status, report) = delete("star/*.csv").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        report,
+        serde_json::json!({ "deleted": ["star/a.csv", "star/sub/b.csv"], "failed": [] })
+    );
+
+    // `**/` also matches zero folders.
+    let (status, report) = delete("deep/**/*.csv").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["deleted"], serde_json::json!(["deep/2023/a.csv", "deep/b.csv"]));
+
+    // No match, a syntax error and a pattern that points out of the root delete nothing.
+    assert_eq!(delete("star/*.csv").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(delete("star/[c.txt").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete("../*").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete("star/../../*").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete("__beacon__/*").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["star/c.txt"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_glob_never_deletes_internal_or_outside_files() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    let datasets = &config.data.datasets;
+    let internal = datasets.join("__beacon__").join("state.json");
+    std::fs::create_dir_all(internal.parent().unwrap()).unwrap();
+    std::fs::write(&internal, b"x").unwrap();
+    std::fs::write(datasets.join("keep.txt"), b"x").unwrap();
+    // A file next to the datasets directory, outside the root.
+    let outside = datasets.parent().unwrap().join("outside.txt");
+    std::fs::write(&outside, b"x").unwrap();
+
+    // Download and delete also refuse the paths that upload refuses.
+    for path in ["../outside.txt", "a/../../outside.txt", "..%5Coutside.txt", "__beacon__/state.json"] {
+        for (method, route) in [("GET", "/download"), ("DELETE", "")] {
+            let uri = format!("/api/admin/datasets{route}?path={path}");
+            let (status, _) = call(&router, &admin, method, &uri, Body::empty()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}");
+        }
+    }
+
+    assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["keep.txt"]));
+    assert!(internal.exists());
+    assert!(outside.exists());
+}
+
+/// 12 MiB is more than two parts of the multipart writer.
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_streams_a_body_larger_than_one_part() {
+    const MIB: usize = 1024 * 1024;
+    let (harness, config) = app(temp_config(16 * MIB as u64)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    let chunk = |n: u8| Ok::<_, std::io::Error>(vec![n; MIB]);
+    let body = Body::from_stream(futures::stream::iter((0..12u8).map(chunk)));
+
+    let uri = "/api/admin/datasets/upload?path=big.bin";
+    let (status, _) = call(&router, &admin, "POST", uri, body).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let uri = "/api/admin/datasets/download?path=big.bin";
+    let (_, body) = call(&router, &admin, "GET", uri, Body::empty()).await;
+    assert_eq!(body.len(), 12 * MIB);
+    let in_sequence = body
+        .chunks(MIB)
+        .enumerate()
+        .all(|(n, part)| part.iter().all(|byte| *byte == n as u8));
+    assert!(in_sequence, "the stored bytes differ from the sent bytes");
+}

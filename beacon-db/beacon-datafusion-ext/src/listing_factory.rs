@@ -229,11 +229,6 @@ pub struct ObjectListing {
 }
 
 impl ObjectListing {
-    /// A listing of the objects that `url` selects in `store`.
-    pub fn new(store: Arc<dyn object_store::ObjectStore>, url: ListingTableUrl) -> Self {
-        Self { store, url }
-    }
-
     /// The store the objects live in.
     pub fn store(&self) -> &Arc<dyn object_store::ObjectStore> {
         &self.store

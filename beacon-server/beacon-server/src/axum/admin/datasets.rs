@@ -1,10 +1,9 @@
 //! Authenticated dataset file-management endpoints (upload / download / delete).
 //!
-//! These operate on the datasets store through the runtime, which owns the path
-//! safety and the size cap. All routes sit behind the super-user `basic_auth`
-//! gate attached in `setup_router`.
-//!
-//! The `/api/admin/files` routes in `files.rs` replace these routes.
+//! Each handler works directly on the object store of the server. The store is
+//! rooted at the datasets directory or bucket, so a key cannot leave it. The one
+//! reserved area is the [`INTERNAL_PREFIX`] folder. All routes sit behind the
+//! super-user `basic_auth` gate attached in `setup_router`.
 
 use std::sync::Arc;
 
@@ -15,16 +14,24 @@ use ::axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use beacon_datafusion_ext::listing_url_resolver::split_path_and_glob;
+use futures::TryStreamExt;
+use object_store::{path::Path, ObjectStore, ObjectStoreExt, WriteMultipart};
+
 use crate::server::{
-    files::{is_glob, DeleteReport, UploadResult},
     storage::DatasetStorageInfo,
+    uploads::{FileError, UploadResult, PART_SIZE},
     Server,
 };
-use futures::TryStreamExt;
 
-use super::files::{
-    attachment_filename, file_error, parse_upload_id, InitiateResult, MAX_PART_BYTES,
-};
+/// The folder that Beacon keeps for its own data. No route reads or writes it.
+const INTERNAL_PREFIX: &str = "__beacon__";
+
+/// Hard cap on the body of one chunked-upload part. The handler holds one part
+/// in memory, so the cap bounds the memory of one request.
+const MAX_PART_BYTES: usize = 128 * 1024 * 1024;
+
+type HttpError = (StatusCode, String);
 
 /// Query parameters for an upload: destination key plus an optional overwrite flag.
 #[derive(Debug, serde::Deserialize)]
@@ -39,16 +46,57 @@ pub(crate) struct UploadParams {
 /// Query parameters for download/delete: the dataset key.
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct PathParams {
-    /// Dataset key relative to the datasets root.
+    /// Dataset key relative to the datasets root. Delete also accepts a glob.
     path: String,
+}
+
+/// Query parameters identifying a chunked upload and a part within it.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct PartParams {
+    /// The session id returned by `initiate`.
+    upload_id: String,
+    /// 1-based part number; parts must be submitted in order.
+    part_number: u32,
+}
+
+/// Query parameters identifying a chunked upload session.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct UploadIdParams {
+    upload_id: String,
+}
+
+/// Response from initiating a chunked upload.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct InitiateResult {
+    /// Session id to pass to subsequent part/complete/abort calls.
+    upload_id: String,
+    /// Size, in bytes, clients should slice the file into for each part.
+    part_size: usize,
+}
+
+/// One file that a glob delete did not remove.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct DeleteFailure {
+    /// The object key of the file.
+    path: String,
+    /// The error of the store.
+    error: String,
+}
+
+/// Result of a glob delete.
+#[derive(Debug, Default, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct DeleteReport {
+    /// The object keys of the deleted files, in sorted order.
+    deleted: Vec<String>,
+    /// The files that matched and that the store did not delete.
+    failed: Vec<DeleteFailure>,
 }
 
 /// Streams an uploaded file into the datasets store.
 ///
 /// The body is the raw file bytes, streamed straight into a multipart writer so
-/// memory stays flat for large scientific files. The runtime validates the path
-/// (anti-traversal, internal-prefix guard) and enforces `BEACON_MAX_UPLOAD_BYTES`.
-/// The runtime accepts each file format and each extension.
+/// memory stays flat for large files. Each file format and each extension is
+/// accepted. `BEACON_MAX_UPLOAD_BYTES` caps the size.
 #[tracing::instrument(level = "info", skip(state, body))]
 #[utoipa::path(
     tag = "admin",
@@ -67,18 +115,37 @@ pub(crate) struct PathParams {
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn upload_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadParams>,
     body: Body,
-) -> Result<Json<UploadResult>, (StatusCode, String)> {
-    let stream = body.into_data_stream().map_err(std::io::Error::other);
-    let result = state
-        .upload_dataset(&params.path, params.overwrite, stream)
-        .await
-        .map_err(file_error)?;
-    Ok(Json(result))
+) -> Result<Json<UploadResult>, HttpError> {
+    let store = state.store().as_ref();
+    let path = parse_path(&params.path)?;
+    if !params.overwrite {
+        ensure_absent(store, &path).await?;
+    }
+    let max_bytes = state.config().server.max_upload_bytes;
+
+    let multipart = store.put_multipart(&path).await.map_err(store_error)?;
+    let mut writer = WriteMultipart::new(multipart);
+    let mut body = body.into_data_stream();
+    let mut size: u64 = 0;
+    while let Some(chunk) = body.try_next().await.map_err(bad_request)? {
+        size += chunk.len() as u64;
+        // `0` means no cap.
+        if max_bytes != 0 && size > max_bytes {
+            let _ = writer.abort().await;
+            return Err(file_error(FileError::TooLarge { limit: max_bytes }));
+        }
+        writer.put(chunk);
+    }
+    writer.finish().await.map_err(store_error)?;
+
+    Ok(Json(UploadResult {
+        path: path.to_string(),
+        size,
+    }))
 }
 
 /// Streams a dataset file back to the caller as an attachment.
@@ -95,12 +162,12 @@ pub(crate) async fn upload_dataset(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn download_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<PathParams>,
-) -> Result<Response, (StatusCode, String)> {
-    let result = state.download_dataset(&params.path).await.map_err(file_error)?;
+) -> Result<Response, HttpError> {
+    let path = parse_path(&params.path)?;
+    let result = state.store().get(&path).await.map_err(store_error)?;
     let size = result.meta.size;
     let filename = attachment_filename(&params.path);
     let body = Body::from_stream(result.into_stream());
@@ -134,24 +201,8 @@ pub(crate) async fn download_dataset(
     responses((status = 200, description = "Disk space of the datasets store", body = DatasetStorageInfo)),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn dataset_storage(State(state): State<Arc<Server>>) -> Json<DatasetStorageInfo> {
     Json(state.dataset_storage().await)
-}
-
-/// Query parameters identifying a chunked upload and a part within it.
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct PartParams {
-    /// The session id returned by `initiate`.
-    upload_id: String,
-    /// 1-based part number; parts must be submitted in order.
-    part_number: u32,
-}
-
-/// Query parameters identifying a chunked upload session.
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct UploadIdParams {
-    upload_id: String,
 }
 
 /// Begins a chunked (resumable) upload for a large file.
@@ -175,24 +226,29 @@ pub(crate) struct UploadIdParams {
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn initiate_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadParams>,
-) -> Result<Json<InitiateResult>, (StatusCode, String)> {
-    let (id, part_size) = state
-        .initiate_dataset_upload(&params.path, params.overwrite)
+) -> Result<Json<InitiateResult>, HttpError> {
+    let store = state.store().as_ref();
+    let path = parse_path(&params.path)?;
+    if !params.overwrite {
+        ensure_absent(store, &path).await?;
+    }
+    let max_bytes = state.config().server.max_upload_bytes;
+    let id = state
+        .uploads()
+        .initiate(store, path, max_bytes)
         .await
         .map_err(file_error)?;
     Ok(Json(InitiateResult {
         upload_id: id.to_string(),
-        part_size,
+        part_size: PART_SIZE,
     }))
 }
 
-/// Submits one part of a chunked upload. The body is the raw bytes of the part;
-/// it is buffered in full (bounded by `MAX_PART_BYTES`) so the part is atomic and
-/// can be safely retried by resending the same `part_number`.
+/// Submits one part of a chunked upload. The body is the raw bytes of the part.
+/// The handler holds the part in memory, bounded by `MAX_PART_BYTES`.
 #[tracing::instrument(level = "info", skip(state, body))]
 #[utoipa::path(
     tag = "admin",
@@ -211,12 +267,11 @@ pub(crate) async fn initiate_upload(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn upload_part(
     State(state): State<Arc<Server>>,
     Query(params): Query<PartParams>,
     body: Body,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, HttpError> {
     let id = parse_upload_id(&params.upload_id)?;
     let bytes = to_bytes(body, MAX_PART_BYTES).await.map_err(|_| {
         (
@@ -225,7 +280,8 @@ pub(crate) async fn upload_part(
         )
     })?;
     state
-        .upload_dataset_part(id, params.part_number, bytes)
+        .uploads()
+        .put_part(id, params.part_number, bytes)
         .await
         .map_err(file_error)?;
     Ok(StatusCode::NO_CONTENT)
@@ -244,13 +300,12 @@ pub(crate) async fn upload_part(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn complete_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
-) -> Result<Json<UploadResult>, (StatusCode, String)> {
+) -> Result<Json<UploadResult>, HttpError> {
     let id = parse_upload_id(&params.upload_id)?;
-    let result = state.complete_dataset_upload(id).await.map_err(file_error)?;
+    let result = state.uploads().complete(id).await.map_err(file_error)?;
     Ok(Json(result))
 }
 
@@ -267,22 +322,22 @@ pub(crate) async fn complete_upload(
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn abort_upload(
     State(state): State<Arc<Server>>,
     Query(params): Query<UploadIdParams>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, HttpError> {
     let id = parse_upload_id(&params.upload_id)?;
-    state.abort_dataset_upload(id).await.map_err(file_error)?;
+    state.uploads().abort(id).await.map_err(file_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Deletes a dataset file, refusing if a registered table references it.
+/// Deletes one dataset file, or each file that matches a glob pattern.
 ///
 /// A `path` with `*`, `?`, `[` or `]` is a glob pattern with the rules of a
 /// dataset listing: `*` also matches `/`. The endpoint deletes each file that
 /// matches and answers `200` with the deleted paths. One failed delete does not
-/// stop the other deletes; the answer is then `500` with the same body.
+/// stop the other deletes; the answer is then `500` with the same body. The
+/// endpoint does not check if a table uses a file.
 #[tracing::instrument(level = "info", skip(state))]
 #[utoipa::path(
     tag = "admin",
@@ -294,29 +349,181 @@ pub(crate) async fn abort_upload(
         (status = 204, description = "File deleted"),
         (status = 400, description = "Invalid path or pattern"),
         (status = 404, description = "Dataset not found, or no file matches the pattern"),
-        (status = 409, description = "Dataset is in use by one or more tables"),
         (status = 500, description = "One or more deletes of a pattern failed", body = DeleteReport)
     ),
     security(("basic-auth" = []), ("bearer" = []))
 )]
-#[deprecated = "use the /api/admin/files routes"]
 pub(crate) async fn delete_dataset(
     State(state): State<Arc<Server>>,
     Query(params): Query<PathParams>,
-) -> Result<Response, (StatusCode, String)> {
-    if !is_glob(&params.path) {
-        state.delete_dataset(&params.path).await.map_err(file_error)?;
+) -> Result<Response, HttpError> {
+    let store = state.store().as_ref();
+    let (base, glob) = split_path_and_glob(&params.path);
+    if glob.is_none() {
+        let path = parse_path(&params.path)?;
+        // The head makes a missing file a 404 on each store type.
+        store.head(&path).await.map_err(store_error)?;
+        store.delete(&path).await.map_err(store_error)?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    let report = state
-        .delete_datasets_matching(&params.path)
-        .await
-        .map_err(file_error)?;
+
+    // The listing starts at the literal folders before the first wildcard.
+    let prefix = match base.to_string_lossy().as_ref() {
+        "." => None,
+        base => Some(parse_path(base)?),
+    };
+    let report = delete_matching(store, prefix.as_ref(), &params.path).await?;
     let status = if report.failed.is_empty() {
         StatusCode::OK
     } else {
-        tracing::warn!(failed = report.failed.len(), "pattern delete left files behind");
+        tracing::warn!(
+            failed = report.failed.len(),
+            "pattern delete left files behind"
+        );
         StatusCode::INTERNAL_SERVER_ERROR
     };
     Ok((status, Json(report)).into_response())
+}
+
+/// Deletes each file below `prefix` that matches the glob `pattern`.
+///
+/// A file below [`INTERNAL_PREFIX`] never matches. No match is a `404`.
+async fn delete_matching(
+    store: &dyn ObjectStore,
+    prefix: Option<&Path>,
+    pattern: &str,
+) -> Result<DeleteReport, HttpError> {
+    let glob = glob::Pattern::new(pattern).map_err(bad_request)?;
+    let mut matches: Vec<Path> = store
+        .list(prefix)
+        .map_ok(|object| object.location)
+        .try_filter(|path| {
+            futures::future::ready(!is_internal(path) && glob.matches(path.as_ref()))
+        })
+        .try_collect()
+        .await
+        .map_err(store_error)?;
+    if matches.is_empty() {
+        return Err(file_error(FileError::NotFound(pattern.to_string())));
+    }
+    matches.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+
+    let mut report = DeleteReport::default();
+    for path in matches {
+        match store.delete(&path).await {
+            Ok(()) => report.deleted.push(path.to_string()),
+            // A different request deleted the file after the listing.
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(error) => report.failed.push(DeleteFailure {
+                path: path.to_string(),
+                error: error.to_string(),
+            }),
+        }
+    }
+    Ok(report)
+}
+
+/// The object key of a caller-supplied path.
+///
+/// The store refuses a `.` or `..` segment and an empty segment.
+fn parse_path(input: &str) -> Result<Path, HttpError> {
+    // On Windows a local store reads `\` as a separator.
+    if input.contains('\\') {
+        return Err(bad_request("the path contains a backslash"));
+    }
+    let path = Path::parse(input).map_err(bad_request)?;
+    if path.parts().next().is_none() {
+        return Err(bad_request("the path is empty"));
+    }
+    if is_internal(&path) {
+        return Err(bad_request(format!("'{INTERNAL_PREFIX}' is reserved")));
+    }
+    Ok(path)
+}
+
+/// Whether the first segment of the path is the Beacon-internal folder.
+fn is_internal(path: &Path) -> bool {
+    path.parts()
+        .next()
+        .is_some_and(|part| part.as_ref() == INTERNAL_PREFIX)
+}
+
+/// Fails with `409` when the store has a file at `path`.
+async fn ensure_absent(store: &dyn ObjectStore, path: &Path) -> Result<(), HttpError> {
+    match store.head(path).await {
+        Ok(_) => Err(file_error(FileError::AlreadyExists(path.to_string()))),
+        Err(object_store::Error::NotFound { .. }) => Ok(()),
+        Err(error) => Err(store_error(error)),
+    }
+}
+
+/// Parse an `upload_id` query value into a UUID, mapping a malformed id to `400`.
+fn parse_upload_id(raw: &str) -> Result<uuid::Uuid, HttpError> {
+    uuid::Uuid::parse_str(raw).map_err(|_| bad_request("invalid upload_id"))
+}
+
+/// Derive a safe `Content-Disposition` filename from the dataset key: the last
+/// path segment with any quote/control characters stripped to prevent header
+/// injection.
+fn attachment_filename(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or("download");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| *c != '"' && *c != '\\' && !c.is_control())
+        .collect();
+    if cleaned.is_empty() {
+        "download".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn bad_request(message: impl std::fmt::Display) -> HttpError {
+    (StatusCode::BAD_REQUEST, message.to_string())
+}
+
+/// A missing object is `404`; each other store error is `500`.
+fn store_error(error: object_store::Error) -> HttpError {
+    match error {
+        object_store::Error::NotFound { path, .. } => file_error(FileError::NotFound(path)),
+        error => file_error(FileError::Storage(error)),
+    }
+}
+
+/// Map a [`FileError`] to an HTTP status + message. The mapping is the contract
+/// the web UI relies on to distinguish (e.g.) "already exists" from "too large".
+fn file_error(err: FileError) -> HttpError {
+    let status = match &err {
+        FileError::InvalidPath(_) | FileError::Body(_) => StatusCode::BAD_REQUEST,
+        FileError::AlreadyExists(_) | FileError::PartOutOfOrder { .. } => StatusCode::CONFLICT,
+        FileError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        FileError::NotFound(_) | FileError::UnknownUpload(_) => StatusCode::NOT_FOUND,
+        FileError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    tracing::warn!(error = %err, "dataset file operation failed");
+    (status, err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[path = "../../../../../tests/support/failing_store.rs"]
+    mod failing_store;
+
+    use super::*;
+
+    /// One failed delete does not stop the other deletes, and the report names it.
+    #[tokio::test]
+    async fn a_failed_delete_is_reported_next_to_the_deleted_files() {
+        let store = failing_store::FailingDeleteStore::new("folder/b.csv");
+        for path in ["folder/a.csv", "folder/b.csv", "folder/c.csv"] {
+            store.put(&Path::from(path), "x".into()).await.unwrap();
+        }
+
+        let report = delete_matching(&store, None, "folder/*.csv").await.unwrap();
+
+        assert_eq!(report.deleted, ["folder/a.csv", "folder/c.csv"]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].path, "folder/b.csv");
+        assert!(store.head(&Path::from("folder/b.csv")).await.is_ok());
+    }
 }

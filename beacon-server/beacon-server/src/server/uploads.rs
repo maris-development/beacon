@@ -17,7 +17,45 @@ use object_store::{path::Path, ObjectStore, ObjectStoreExt, WriteMultipart};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::files::{FileError, UploadResult};
+/// Failure of a dataset file operation. Each variant maps to one HTTP status.
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    /// The path or the glob is not valid, or it is in a reserved folder. → 400.
+    #[error("invalid dataset path: {0}")]
+    InvalidPath(String),
+    /// A file already exists at the destination and `overwrite` was not set. → 409.
+    #[error("a file already exists at '{0}'; pass overwrite=true to replace it")]
+    AlreadyExists(String),
+    /// The streamed upload exceeded the configured size cap. → 413.
+    #[error("upload exceeds the maximum allowed size of {limit} bytes")]
+    TooLarge { limit: u64 },
+    /// No object exists at the requested path. → 404.
+    #[error("dataset not found: {0}")]
+    NotFound(String),
+    /// The referenced chunked-upload session does not exist (unknown id, or it
+    /// already completed/expired). → 404.
+    #[error("unknown or expired upload session: {0}")]
+    UnknownUpload(String),
+    /// A chunked-upload part arrived out of order (a gap relative to the next
+    /// expected part). → 409.
+    #[error("upload part {got} is out of order; expected part {expected}")]
+    PartOutOfOrder { got: u32, expected: u32 },
+    /// An error reading the request body stream. → 400.
+    #[error("error reading upload stream: {0}")]
+    Body(std::io::Error),
+    /// An underlying object-store failure. → 500.
+    #[error(transparent)]
+    Storage(#[from] object_store::Error),
+}
+
+/// Result of a successful upload.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct UploadResult {
+    /// The normalized object key the file was written to.
+    pub path: String,
+    /// The number of bytes written.
+    pub size: u64,
+}
 
 /// Part size advertised to clients. Large enough that a multi-gigabyte file needs
 /// a sane number of round trips, small enough to retry cheaply.
