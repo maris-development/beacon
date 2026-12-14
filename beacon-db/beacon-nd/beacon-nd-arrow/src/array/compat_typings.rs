@@ -117,11 +117,13 @@ pub fn attach_validity_mask(
     if null_buffer.null_count() == 0 {
         return Ok(base);
     }
+    // Keep the nulls that `base` has already, e.g. its fill values.
+    let nulls = arrow::buffer::NullBuffer::union(base.logical_nulls().as_ref(), Some(&null_buffer));
 
     let array_data = base
         .to_data()
         .into_builder()
-        .nulls(Some(null_buffer))
+        .nulls(nulls)
         .build()
         .map_err(|e| anyhow::anyhow!("Failed to attach validity mask: {e}"))?;
 
@@ -294,7 +296,10 @@ impl ArrowTypeConversion for chrono::DateTime<chrono::Utc> {
     }
 
     fn data_type() -> arrow::datatypes::DataType {
-        arrow::datatypes::TimestampNanosecondType::DATA_TYPE.clone()
+        arrow::datatypes::DataType::Timestamp(
+            arrow::datatypes::TimeUnit::Nanosecond,
+            Some("UTC".into()),
+        )
     }
 }
 
@@ -500,6 +505,7 @@ mod tests {
             array.data_type(),
             &DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
         );
+        assert_eq!(&chrono::DateTime::<chrono::Utc>::data_type(), array.data_type());
         // The naive variant deliberately carries no timezone.
         let naive = chrono::NaiveDateTime::arrow_from_array_view(&[dt.naive_utc()]).unwrap();
         assert_eq!(

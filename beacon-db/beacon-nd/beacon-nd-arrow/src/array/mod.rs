@@ -193,14 +193,13 @@ impl<T: ArrowTypeConversion, B: ArrayBackend<T>> NdArrowArray for NdArrowArrayDi
             .validity
             .map(|mask| mask.into_raw_vec_and_offset().0);
 
-        if let Some(validity) = validity {
-            let array = T::arrow_from_array_view(&slice)?;
-            return attach_validity_mask(array, &validity);
-        }
-
-        match self.backend.fill_value() {
-            Some(fill) => T::arrow_from_array_view_with_fill(&slice, &fill),
-            None => T::arrow_from_array_view(&slice),
+        let array = match self.backend.fill_value() {
+            Some(fill) => T::arrow_from_array_view_with_fill(&slice, &fill)?,
+            None => T::arrow_from_array_view(&slice)?,
+        };
+        match validity {
+            Some(validity) => attach_validity_mask(array, &validity),
+            None => Ok(array),
         }
     }
 
@@ -267,7 +266,12 @@ impl<T: ArrowTypeConversion, B: ArrayBackend<T>> NdArrowArray for NdArrowArrayDi
             )
         })?;
 
-        let broadcasted_vec = broadcasted.to_owned().into_raw_vec_and_offset().0;
+        // The raw vecs must be in C order.
+        let broadcasted_vec = broadcasted
+            .as_standard_layout()
+            .into_owned()
+            .into_raw_vec_and_offset()
+            .0;
         let broadcasted_validity = validity
             .map(|validity| {
                 let mut aligned_validity = validity
@@ -282,7 +286,7 @@ impl<T: ArrowTypeConversion, B: ArrayBackend<T>> NdArrowArray for NdArrowArrayDi
 
                 aligned_validity
                     .broadcast(target_shape)
-                    .map(|mask| mask.to_owned().into_raw_vec_and_offset().0)
+                    .map(|mask| mask.as_standard_layout().into_owned().into_raw_vec_and_offset().0)
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "Cannot broadcast validity mask of shape {:?} to target shape {:?}",
@@ -363,12 +367,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "known bug: a pure transposition (target shape equals the permuted source \
-                shape, so ndarray never has to expand anything) keeps the source memory \
-                layout through `to_owned()`, and `into_raw_vec_and_offset()` then hands \
-                Arrow the values in source order. Needs `.as_standard_layout()` before \
-                taking the raw vec. Cases that also expand an axis are unaffected — see \
-                `test_broadcast_reorders_and_inserts_simultaneously`."]
     async fn test_broadcast_reorders_source_axes_by_name() {
         // Source is stored as (lat, time); the target wants (time, lat), so the
         // values must be transposed — not merely reinterpreted.
@@ -559,6 +557,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_fill_value_is_null_also_with_a_validity_mask() {
+        let nd_array = NdArrowArrayDispatch::new_in_mem_with_validity(
+            vec![1, -999, 3],
+            vec![3],
+            dims(&["lat"]),
+            Some(-999),
+            Some(vec![true, true, false]),
+        )
+        .unwrap();
+        let array: Arc<dyn NdArrowArray> = Arc::new(nd_array);
+        let (_, nulls) = i32_parts(&array).await;
+        assert_eq!(nulls, vec![false, true, true]);
+    }
+
+    #[tokio::test]
     async fn test_subset_slices_values_and_keeps_dimension_names() {
         let nd_array = NdArrowArrayDispatch::new_in_mem(
             (0..12).collect::<Vec<i32>>(),
@@ -590,6 +603,14 @@ mod tests {
         .unwrap();
 
         let err = expect_err(nd_array.subset(ArraySubset::new(vec![2, 0], vec![2, 4])).await);
+        assert!(err.contains("exceeds axis size"), "unexpected error: {err}");
+
+        // A length near usize::MAX must not overflow the end index.
+        let err = expect_err(
+            nd_array
+                .subset(ArraySubset::new(vec![1, 0], vec![usize::MAX, 4]))
+                .await,
+        );
         assert!(err.contains("exceeds axis size"), "unexpected error: {err}");
     }
 

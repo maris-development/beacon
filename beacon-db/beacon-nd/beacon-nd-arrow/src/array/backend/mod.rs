@@ -74,10 +74,10 @@ pub trait ArrayBackend<T: ArrowTypeConversion>: Send + Sync + 'static + Debug {
                 ));
             }
 
-            if start + len > size {
+            if len > size - start {
                 return Err(anyhow::anyhow!(
                     "Subset end index {} exceeds axis size {} for axis {}",
-                    start + len,
+                    start as u128 + len as u128,
                     size,
                     axis
                 ));
