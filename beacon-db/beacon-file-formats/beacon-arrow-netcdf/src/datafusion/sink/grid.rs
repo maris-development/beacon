@@ -61,9 +61,9 @@ impl NetCDFNdSink {
     ) -> Result<Self, DataFusionError> {
         tracing::info!("Creating NetCDFNdSink with {} dimensions", ndims);
         for field in sink_config.output_schema().fields() {
-            if !field.data_type().is_primitive() {
+            if !is_grid_type(field.data_type()) {
                 return Err(DataFusionError::Execution(format!(
-                    "NetCDFNdSink only supports primitive data types, found {:?} in column '{}'",
+                    "NetCDFNdSink only supports primitive number, date and timestamp types, found {:?} in column '{}'",
                     field.data_type(),
                     field.name()
                 )));
@@ -109,13 +109,10 @@ impl DataSink for NetCDFNdSink {
             location
         );
 
-        let mut rows_written: u64 = 0;
         let mut pinned_stream = std::pin::pin!(data);
         let mut batches = vec![];
         while let Some(batch) = pinned_stream.next().await {
-            let batch = batch?;
-            rows_written += batch.num_rows() as u64;
-            batches.push(batch);
+            batches.push(batch?);
         }
 
         let concatted_batch =
@@ -133,10 +130,13 @@ impl DataSink for NetCDFNdSink {
             DataFusionError::Execution(format!("Failed to create NetCDF file: {}", e))
         })?;
         // A drop of the file puts it at its path, so an error discards it.
-        if let Err(e) = self.write_grid(&mut nc_file, &concatted_batch) {
-            discard(nc_file);
-            return Err(e);
-        }
+        let rows_written = match self.write_grid(&mut nc_file, &concatted_batch) {
+            Ok(rows) => rows,
+            Err(e) => {
+                discard(nc_file);
+                return Err(e);
+            }
+        };
 
         upload(nc_file, store.as_ref(), location).await?;
 
@@ -146,12 +146,12 @@ impl DataSink for NetCDFNdSink {
 
 impl NetCDFNdSink {
     /// Define the dimensions and variables of `nc_file` and write the rows of
-    /// `concatted_batch` into them.
+    /// `concatted_batch` into them. Returns the number of rows on the grid.
     fn write_grid(
         &self,
         nc_file: &mut FileMut,
         concatted_batch: &RecordBatch,
-    ) -> datafusion::error::Result<()> {
+    ) -> datafusion::error::Result<u64> {
         let unique_values_collection: Arc<ColumnValueMap> = self
             .unique_values
             .unique_values()?
@@ -218,6 +218,17 @@ impl NetCDFNdSink {
             ))
         })?;
 
+        let positions =
+            dimension_slab_positions(dimension_columns.clone(), unique_values_collection.clone())?;
+        let rows_on_grid = check_unique_cells(&dim_names, &positions)?;
+        let dropped = positions.len() - rows_on_grid;
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                "NetCDF grid write skips rows with a null or unknown dimension value"
+            );
+        }
+
         for field in &value_fields {
             let value_array =
                 concatted_batch.column(concatted_batch.schema().index_of(field.name()).unwrap());
@@ -239,8 +250,24 @@ impl NetCDFNdSink {
             )?;
         }
 
-        Ok(())
+        Ok(rows_on_grid as u64)
     }
+}
+
+/// The number of rows with a grid cell. Two rows with the same cell are an error.
+fn check_unique_cells(
+    dim_names: &[&str],
+    positions: &[Option<Vec<usize>>],
+) -> datafusion::error::Result<usize> {
+    let mut seen = std::collections::HashSet::with_capacity(positions.len());
+    for position in positions.iter().flatten() {
+        if !seen.insert(position.as_slice()) {
+            return Err(DataFusionError::Execution(format!(
+                "NetCDF grid write: two rows have the same dimension values (indices {position:?} of {dim_names:?}); make the dimension columns unique"
+            )));
+        }
+    }
+    Ok(seen.len())
 }
 
 // ─── NetCDF variable / dimension helpers ───────────────────────────────────
@@ -276,14 +303,18 @@ fn create_variable<'a>(
             .map_err(|e| df_err(variable.name(), "create boolean variable", e)),
         DataType::Int8 => add_filled_variable::<i8>(file, name, dims, "Int8"),
         DataType::Int16 => add_filled_variable::<i16>(file, name, dims, "Int16"),
-        DataType::Int32 | DataType::Date32 | DataType::Time32(_) => {
-            add_filled_variable::<i32>(file, name, dims, "Int32")
+        DataType::Int32 => add_filled_variable::<i32>(file, name, dims, "Int32"),
+        DataType::Int64 => add_filled_variable::<i64>(file, name, dims, "Int64"),
+        DataType::Date32 => {
+            let mut nc_variable = add_filled_variable::<i32>(file, name, dims, "Date32")?;
+            put_time_attributes(&mut nc_variable, name, "days")?;
+            Ok(nc_variable)
         }
-        DataType::Int64
-        | DataType::Date64
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_) => add_filled_variable::<i64>(file, name, dims, "Int64"),
+        DataType::Date64 => {
+            let mut nc_variable = add_filled_variable::<i64>(file, name, dims, "Date64")?;
+            put_time_attributes(&mut nc_variable, name, "milliseconds")?;
+            Ok(nc_variable)
+        }
         DataType::Timestamp(time_unit, _) => {
             let mut nc_variable = add_filled_variable::<i64>(file, name, dims, "Timestamp")?;
             let unit = match time_unit {
@@ -292,21 +323,7 @@ fn create_variable<'a>(
                 arrow::datatypes::TimeUnit::Microsecond => "microseconds",
                 arrow::datatypes::TimeUnit::Nanosecond => "nanoseconds",
             };
-            nc_variable
-                .put_attribute("units", format!("{} since 1970-01-01T00:00:00Z", unit))
-                .map_err(|e| df_err(variable.name(), "write timestamp units attribute", e))?;
-            nc_variable
-                .put_attribute("calendar", "gregorian")
-                .map_err(|e| df_err(variable.name(), "write timestamp calendar attribute", e))?;
-            nc_variable
-                .put_attribute("standard_name", "time")
-                .map_err(|e| {
-                    df_err(
-                        variable.name(),
-                        "write timestamp standard_name attribute",
-                        e,
-                    )
-                })?;
+            put_time_attributes(&mut nc_variable, name, unit)?;
             Ok(nc_variable)
         }
         DataType::UInt8 => add_filled_variable::<u8>(file, name, dims, "UInt8"),
@@ -321,6 +338,44 @@ fn create_variable<'a>(
             variable.name()
         ))),
     }
+}
+
+/// Put the CF `units`, `calendar` and `standard_name` of a time in `unit` since 1970.
+fn put_time_attributes(
+    nc_variable: &mut VariableMut,
+    name: &str,
+    unit: &str,
+) -> datafusion::error::Result<()> {
+    nc_variable
+        .put_attribute("units", format!("{unit} since 1970-01-01T00:00:00Z"))
+        .map_err(|e| df_err(name, "write time units attribute", e))?;
+    nc_variable
+        .put_attribute("calendar", "gregorian")
+        .map_err(|e| df_err(name, "write time calendar attribute", e))?;
+    nc_variable
+        .put_attribute("standard_name", "time")
+        .map_err(|e| df_err(name, "write time standard_name attribute", e))?;
+    Ok(())
+}
+
+/// True for a type that the grid sink writes: a number, a date or a timestamp.
+fn is_grid_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+            | DataType::Date32
+            | DataType::Date64
+            | DataType::Timestamp(_, _)
+    )
 }
 
 /// Create one NetCDF dimension + coordinate variable per entry in `unique_values`.
@@ -363,17 +418,12 @@ fn create_dimension_for_field(
             let mut variable = create_variable(file, field, &dims)?;
             write_numeric_dimension_values::<i16>(&mut variable, &dim_name, &values)?;
         }
-        DataType::Int32 | DataType::Date32 | DataType::Time32(_) => {
+        DataType::Int32 | DataType::Date32 => {
             let values = typed_values::<i32>(&dim_name, erased_values)?;
             let mut variable = create_variable(file, field, &dims)?;
             write_numeric_dimension_values::<i32>(&mut variable, &dim_name, &values)?;
         }
-        DataType::Int64
-        | DataType::Timestamp(_, _)
-        | DataType::Date64
-        | DataType::Time64(_)
-        | DataType::Duration(_)
-        | DataType::Interval(_) => {
+        DataType::Int64 | DataType::Timestamp(_, _) | DataType::Date64 => {
             let values = typed_values::<i64>(&dim_name, erased_values)?;
             let mut variable = create_variable(file, field, &dims)?;
             write_numeric_dimension_values::<i64>(&mut variable, &dim_name, &values)?;
@@ -541,6 +591,10 @@ fn write_ndarray_slab(
     }
 
     let positions = dimension_slab_positions(dimension_columns, unique_values)?;
+    // With no row on the grid, every cell keeps the declared fill value.
+    if positions.iter().all(Option::is_none) {
+        return Ok(());
+    }
     let extents = infer_extents(&positions)?;
     let slab_positions = relative_slab_positions(&extents, &positions);
     let dims = infer_slab_dims(&extents);
@@ -570,7 +624,7 @@ fn write_ndarray_slab(
             )?;
             put_slab(variable, name, "Int16", &slab, &extents)?;
         }
-        DataType::Int32 | DataType::Date32 | DataType::Time32(_) => {
+        DataType::Int32 => {
             let slab = fill_primitive_slab::<arrow::datatypes::Int32Type>(
                 &dims,
                 &slab_positions,
@@ -578,13 +632,29 @@ fn write_ndarray_slab(
             )?;
             put_slab(variable, name, "Int32", &slab, &extents)?;
         }
-        DataType::Int64 | DataType::Date64 | DataType::Time64(_) => {
+        DataType::Date32 => {
+            let slab = fill_primitive_slab::<arrow::datatypes::Date32Type>(
+                &dims,
+                &slab_positions,
+                &value_column,
+            )?;
+            put_slab(variable, name, "Date32", &slab, &extents)?;
+        }
+        DataType::Int64 => {
             let slab = fill_primitive_slab::<arrow::datatypes::Int64Type>(
                 &dims,
                 &slab_positions,
                 &value_column,
             )?;
             put_slab(variable, name, "Int64", &slab, &extents)?;
+        }
+        DataType::Date64 => {
+            let slab = fill_primitive_slab::<arrow::datatypes::Date64Type>(
+                &dims,
+                &slab_positions,
+                &value_column,
+            )?;
+            put_slab(variable, name, "Date64", &slab, &extents)?;
         }
         DataType::Timestamp(unit, _) => {
             let slab = match unit {
@@ -878,15 +948,17 @@ fn dimension_slab_positions(
             DataType::Int16 => {
                 push_primitive_positions!(arrow::datatypes::Int16Type, i16);
             }
-            DataType::Int32 | DataType::Date32 | DataType::Time32(_) => {
+            DataType::Int32 => {
                 push_primitive_positions!(arrow::datatypes::Int32Type, i32);
             }
-            DataType::Int64
-            | DataType::Date64
-            | DataType::Time64(_)
-            | DataType::Duration(_)
-            | DataType::Interval(_) => {
+            DataType::Date32 => {
+                push_primitive_positions!(arrow::datatypes::Date32Type, i32);
+            }
+            DataType::Int64 => {
                 push_primitive_positions!(arrow::datatypes::Int64Type, i64);
+            }
+            DataType::Date64 => {
+                push_primitive_positions!(arrow::datatypes::Date64Type, i64);
             }
             DataType::Timestamp(unit, _) => match unit {
                 arrow::datatypes::TimeUnit::Second => {

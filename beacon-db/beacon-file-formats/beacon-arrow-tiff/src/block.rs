@@ -160,6 +160,15 @@ impl_int_sample!(
 );
 impl_float_sample!(f32 => Float32Type, f64 => Float64Type);
 
+/// The product of `factors`, or `None` when it overflows `usize`.
+fn checked_product(factors: &[usize]) -> Option<usize> {
+    let mut product: usize = 1;
+    for factor in factors {
+        product = product.checked_mul(*factor)?;
+    }
+    Some(product)
+}
+
 /// The geometry and the decode settings of the blocks of one TIFF image.
 #[derive(Debug)]
 pub(crate) struct BlockLayout {
@@ -247,7 +256,20 @@ impl BlockLayout {
         let blocks_across = image_width.div_ceil(block_width);
         let blocks_down = image_height.div_ceil(block_height);
         let planes = if planar { n_bands } else { 1 };
-        let expected = blocks_across * blocks_down * planes;
+        let Some(expected) = checked_product(&[blocks_across, blocks_down, planes]) else {
+            anyhow::bail!(
+                "TIFF image has too many {kind}s ({blocks_across}x{blocks_down}x{planes})"
+            );
+        };
+        // The later size arithmetic on blocks and strips must not overflow.
+        let block_samples = if planar { 1 } else { n_bands };
+        let bytes_per_sample = usize::from(bits_per_sample / 8);
+        anyhow::ensure!(
+            checked_product(&[block_width, block_height, block_samples, bytes_per_sample])
+                .is_some()
+                && checked_product(&[block_height, image_width]).is_some(),
+            "TIFF {kind} size is too large ({block_width}x{block_height})"
+        );
         anyhow::ensure!(
             offsets.len() >= expected && byte_counts.len() >= expected,
             "TIFF image needs {expected} {kind} entries, but has {} offsets and {} byte counts",

@@ -262,6 +262,50 @@ fn patch_short_tag(bytes: &mut [u8], tag: u16, value: u16) {
     bytes[entry + 8..entry + 10].copy_from_slice(&value.to_le_bytes());
 }
 
+/// Make `tag` in the first IFD of a little-endian classic TIFF one LONG of `value`.
+fn patch_long_tag(bytes: &mut [u8], tag: u16, value: u32) {
+    const LONG: u16 = 4;
+    assert_eq!(&bytes[..4], b"II*\0", "a little-endian classic TIFF");
+    let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
+    let mut entry = None;
+    for i in 0..count {
+        let at = ifd + 2 + i * 12;
+        if u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()) == tag {
+            entry = Some(at);
+        }
+    }
+    let Some(entry) = entry else {
+        panic!("tag {tag} is not in the first IFD");
+    };
+    bytes[entry + 2..entry + 4].copy_from_slice(&LONG.to_le_bytes());
+    bytes[entry + 4..entry + 8].copy_from_slice(&1u32.to_le_bytes());
+    bytes[entry + 8..entry + 12].copy_from_slice(&value.to_le_bytes());
+}
+
+/// A block count past `usize` is a layout error, not an overflow.
+#[tokio::test]
+async fn a_huge_block_count_is_a_layout_error() {
+    const IMAGE_WIDTH: u16 = 256;
+    const IMAGE_LENGTH: u16 = 257;
+    const TILE_WIDTH: u16 = 322;
+    const TILE_LENGTH: u16 = 323;
+    // Two planes of (2^32 - 1)^2 one-pixel tiles: more than 2^64 tiles.
+    let mut bytes = fixture_bytes("planar_partly_sparse_u8.tif");
+    patch_long_tag(&mut bytes, IMAGE_WIDTH, u32::MAX);
+    patch_long_tag(&mut bytes, IMAGE_LENGTH, u32::MAX);
+    patch_long_tag(&mut bytes, TILE_WIDTH, 1);
+    patch_long_tag(&mut bytes, TILE_LENGTH, 1);
+    let error = open_bytes(bytes)
+        .await
+        .expect_err("2^64 tiles is not a valid layout");
+    let message = error.to_string();
+    assert!(
+        message.contains("Failed to read TIFF block layout") && message.contains("too many tiles"),
+        "unexpected error: {message}"
+    );
+}
+
 /// An unsupported layout gives an error that tells the reason.
 #[tokio::test]
 async fn a_layout_error_tells_the_reason() {

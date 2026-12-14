@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use arrow::array::{Array, AsArray, Float64Array, TimestampMicrosecondArray};
-use arrow::datatypes::{DataType, Float64Type};
+use arrow::datatypes::{DataType, Float64Type, Int64Type};
 use beacon_common::cf_time::parse_cf_time;
 use nd_arrow_array::compute::cf::{decode_cf, is_cf_key, ADD_OFFSET, SCALE_FACTOR};
 use nd_arrow_array::compute::elementwise::cast;
@@ -24,7 +24,12 @@ pub(crate) enum Decode {
         epoch: hifitime::Epoch,
         unit: hifitime::Unit,
     },
+    /// An integer nanosecond time variable, read as microseconds. The reference in nanoseconds.
+    NanoTime { reference_nanos: i64 },
 }
+
+/// 1582-10-15, the first day of the Gregorian calendar, in Unix microseconds.
+const REFORM_MICROS: i64 = -12_219_292_800_000_000;
 
 impl Decode {
     /// Spec 8.4: the choice from the stored type and the attributes. No I/O.
@@ -33,7 +38,7 @@ impl Decode {
         if !(stored.is_integer() || stored.is_floating()) {
             return Decode::None;
         }
-        if let Some(time) = Self::choose_time(attributes) {
+        if let Some(time) = Self::choose_time(stored, attributes) {
             return time;
         }
         if attributes.iter().any(|(key, _)| is_cf_key(key)) {
@@ -43,20 +48,26 @@ impl Decode {
         }
     }
 
-    /// `Time` or `JulianTime` for a CF time variable with a supported calendar.
-    fn choose_time(attributes: &Attributes) -> Option<Decode> {
+    /// `Time`, `JulianTime` or `NanoTime` for a CF time variable with a supported calendar.
+    fn choose_time(stored: &DataType, attributes: &Attributes) -> Option<Decode> {
         let units = attributes.get_str(UNITS)?;
-        CfTimeUnits::parse(units).ok()?;
         let calendar = attributes.get_str(CALENDAR);
-        match calendar.map(str::to_ascii_lowercase).as_deref() {
-            None | Some("standard" | "gregorian" | "proleptic_gregorian") => Some(Decode::Time),
-            Some("julian") => match parse_cf_time(units, calendar) {
-                Ok((epoch, unit)) => Some(Decode::JulianTime { epoch, unit }),
-                Err(error) => {
-                    tracing::debug!(units, %error, "no time decode for a Julian time variable");
-                    None
-                }
-            },
+        let calendar_key = calendar.map(str::to_ascii_lowercase);
+        let packed = attributes.contains(SCALE_FACTOR) || attributes.contains(ADD_OFFSET);
+        if stored.is_integer() && !packed {
+            if let Some(reference_nanos) = nano_reference(units, calendar_key.as_deref()) {
+                return Some(Decode::NanoTime { reference_nanos });
+            }
+        }
+        let parsed = CfTimeUnits::parse(units).ok()?;
+        match calendar_key.as_deref() {
+            Some("proleptic_gregorian") => Some(Decode::Time),
+            // The mixed calendar counts a reference before the reform in Julian dates.
+            None | Some("standard" | "gregorian") if parsed.reference_micros < REFORM_MICROS => {
+                julian_decode(units)
+            }
+            None | Some("standard" | "gregorian") => Some(Decode::Time),
+            Some("julian") => julian_decode(units),
             Some(other) => {
                 tracing::debug!(units, calendar = other, "no time decode for a CF calendar");
                 None
@@ -68,7 +79,7 @@ impl Decode {
     pub(crate) fn data_type(&self, stored: &DataType, attributes: &Attributes) -> DataType {
         match self {
             Decode::None => stored.clone(),
-            Decode::Time | Decode::JulianTime { .. } => timestamp_type(),
+            Decode::Time | Decode::JulianTime { .. } | Decode::NanoTime { .. } => timestamp_type(),
             Decode::Cf => {
                 let packing: Vec<DataType> = [SCALE_FACTOR, ADD_OFFSET]
                     .into_iter()
@@ -120,8 +131,62 @@ impl Decode {
                 Ok(NdArrowArray::try_new(Arc::new(stamps), raw.dims().clone())?
                     .with_attributes(kept))
             }
+            Decode::NanoTime { reference_nanos } => {
+                let (decoded, _) = decode_cf(&raw)?;
+                let offsets = cast(&decoded, &DataType::Int64)?;
+                let mut stamps = Vec::with_capacity(offsets.values().len());
+                for offset in offsets.values().as_primitive::<Int64Type>().iter() {
+                    stamps.push(nano_micros(*reference_nanos, offset));
+                }
+                let stamps = TimestampMicrosecondArray::from(stamps);
+                let mut kept = Attributes::new();
+                for (key, value) in decoded.attributes().iter() {
+                    if key != UNITS && key != CALENDAR {
+                        kept.try_insert_array(key, value.clone())?;
+                    }
+                }
+                Ok(NdArrowArray::try_new(Arc::new(stamps), raw.dims().clone())?
+                    .with_attributes(kept))
+            }
         }
     }
+}
+
+/// `reference + offset` nanoseconds, floored to microseconds, or `None` on overflow.
+fn nano_micros(reference_nanos: i64, offset: Option<i64>) -> Option<i64> {
+    let nanos = reference_nanos.checked_add(offset?)?;
+    Some(nanos.div_euclid(1000))
+}
+
+/// The `JulianTime` decode of `units`, or `None` when they do not parse.
+fn julian_decode(units: &str) -> Option<Decode> {
+    match parse_cf_time(units, Some("julian")) {
+        Ok((epoch, unit)) => Some(Decode::JulianTime { epoch, unit }),
+        Err(error) => {
+            tracing::debug!(units, %error, "no time decode for a Julian time variable");
+            None
+        }
+    }
+}
+
+/// The reference in nanoseconds of `<nanosecond unit> since <date>` units with a
+/// Gregorian calendar and a reference after the reform, else `None`.
+fn nano_reference(units: &str, calendar: Option<&str>) -> Option<i64> {
+    let (unit, date) = units.split_once(" since ")?;
+    if !matches!(
+        unit.trim().to_ascii_lowercase().as_str(),
+        "nanoseconds" | "nanosecond" | "ns"
+    ) {
+        return None;
+    }
+    // The kernel parses the date; the microsecond unit only makes the text valid.
+    let reference = CfTimeUnits::parse(&format!("microseconds since {date}")).ok()?;
+    match calendar {
+        Some("proleptic_gregorian") => {}
+        None | Some("standard" | "gregorian") if reference.reference_micros >= REFORM_MICROS => {}
+        _ => return None,
+    }
+    reference.reference_micros.checked_mul(1000)
 }
 
 /// `epoch + round(v * unit)` in microseconds, or `None` when it is not an `i64`.
@@ -186,7 +251,7 @@ mod tests {
         StringArray,
     };
     use arrow::datatypes::{
-        Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, TimestampMicrosecondType,
+        Float32Type, Float64Type, Int16Type, Int32Type, TimestampMicrosecondType,
     };
     use chrono::NaiveDate;
     use nd_arrow_array::compute::time::timestamp_type;
@@ -519,11 +584,76 @@ mod tests {
     }
 
     #[test]
-    fn nanosecond_units_stay_numbers() {
+    fn nanosecond_units_decode_to_microseconds() {
         let (decode, out) = decode(&nanosecond_time());
+        assert_eq!(decode, Decode::NanoTime { reference_nanos: 0 });
+        assert_eq!(stamps(&out), vec![Some(0)]);
+    }
+
+    #[test]
+    fn the_beacon_nanosecond_time_reads_back() {
+        let raw = array(
+            Arc::new(Int64Array::from(vec![86_400_000_001_999i64, i64::MAX, -1])),
+            Attributes::new()
+                .with("units", "nanoseconds since 1970-01-01T00:00:00Z")
+                .with("calendar", "gregorian")
+                .with("_FillValue", i64::MAX),
+        );
+        let (decode, out) = decode(&raw);
+        assert_eq!(decode, Decode::NanoTime { reference_nanos: 0 });
+        assert_eq!(stamps(&out), vec![Some(86_400_000_001), None, Some(-1)]);
+    }
+
+    #[test]
+    fn a_floating_nanosecond_time_stays_a_number() {
+        let raw = array(
+            Arc::new(Float64Array::from(vec![5.0])),
+            Attributes::new().with("units", "nanoseconds since 1970-01-01"),
+        );
+        let (decode, out) = decode(&raw);
         assert_eq!(decode, Decode::None);
-        let values: Vec<Option<i64>> = out.values().as_primitive::<Int64Type>().iter().collect();
-        assert_eq!(values, vec![Some(5)]);
+        assert_eq!(out.data_type(), &DataType::Float64);
+    }
+
+    fn calendar_days(units: &str, calendar: Option<&str>, value: f64) -> NdArrowArray {
+        let mut attributes = Attributes::new().with("units", units);
+        if let Some(calendar) = calendar {
+            attributes = attributes.with("calendar", calendar);
+        }
+        array(Arc::new(Float64Array::from(vec![value])), attributes)
+    }
+
+    #[test]
+    fn a_standard_reference_before_the_reform_is_julian() {
+        for calendar in [None, Some("standard"), Some("gregorian")] {
+            let (decode, out) = decode(&calendar_days("days since 1500-01-01", calendar, 0.0));
+            assert!(matches!(decode, Decode::JulianTime { .. }), "{calendar:?}");
+            // Julian 1500-01-01 is Gregorian 1500-01-10, as cftime gives it.
+            assert_eq!(
+                stamps(&out),
+                vec![Some(micros(1500, 1, 10, 0))],
+                "{calendar:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_standard_reference_after_the_reform_is_gregorian() {
+        let (decode, out) = decode(&calendar_days("days since 1582-10-15", None, -1.0));
+        assert_eq!(decode, Decode::Time);
+        // The day before the reform is Gregorian 1582-10-14, Julian 1582-10-04.
+        assert_eq!(stamps(&out), vec![Some(micros(1582, 10, 14, 0))]);
+    }
+
+    #[test]
+    fn a_proleptic_reference_before_the_reform_stays_gregorian() {
+        let (decode, out) = decode(&calendar_days(
+            "days since 1500-01-01",
+            Some("proleptic_gregorian"),
+            0.0,
+        ));
+        assert_eq!(decode, Decode::Time);
+        assert_eq!(stamps(&out), vec![Some(micros(1500, 1, 1, 0))]);
     }
 
     #[test]

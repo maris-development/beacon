@@ -329,6 +329,162 @@ async fn the_nd_sink_writes_through_the_object_store() {
     assert_no_scratch_file(scratch.path());
 }
 
+/// Write `batches` with the grid sink on `collection` to `a/b.nc` in a memory store.
+async fn write_grid_batches(
+    schema: SchemaRef,
+    collection: UniqueValuesHandleCollection,
+    batches: Vec<RecordBatch>,
+) -> (
+    datafusion::error::Result<u64>,
+    Arc<dyn object_store::ObjectStore>,
+) {
+    let scratch = tempfile::tempdir().unwrap();
+    let store: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let config = store_sink_config(schema.clone(), "memory://out/", "a/b.nc");
+    let sink = NetCDFNdSink::new(config, 2, collection).unwrap();
+    let context = context_with_store("memory://out/", store.clone(), scratch.path());
+    let result = sink
+        .write_all(batch_stream(schema, batches), &context)
+        .await;
+    (result, store)
+}
+
+/// The handles of a grid with no dimension value, as an empty result gives them.
+fn empty_grid_collection() -> UniqueValuesHandleCollection {
+    use beacon_datafusion_ext::unique_values::UniqueValuesHandle;
+    let lat: FieldRef = Arc::new(Field::new("lat", DataType::Int32, false));
+    let lon: FieldRef = Arc::new(Field::new("lon", DataType::Int32, false));
+    let handle = UniqueValuesHandle::try_new(&[lat, lon]).unwrap();
+    let collection = UniqueValuesHandleCollection::new();
+    collection.register_handle(Arc::new(handle));
+    collection
+}
+
+#[tokio::test]
+async fn the_nd_sink_writes_an_empty_result() {
+    let schema = grid_schema();
+    let (result, store) = write_grid_batches(schema, empty_grid_collection(), vec![]).await;
+
+    assert_eq!(result.unwrap(), 0);
+    let file = open_object(store.as_ref(), "a/b.nc").await;
+    let data = file
+        .variable("temperature")
+        .unwrap()
+        .get::<f64, _>(..)
+        .unwrap();
+    assert_eq!(data.shape(), &[0, 0]);
+}
+
+#[tokio::test]
+async fn the_nd_sink_fills_a_grid_with_no_row_on_it() {
+    let schema = grid_schema();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![99])),
+            Arc::new(Int32Array::from(vec![100])),
+            Arc::new(Float64Array::from(vec![1.0])),
+        ],
+    )
+    .unwrap();
+    let (result, store) = write_grid_batches(schema, grid_collection(), vec![batch]).await;
+
+    assert_eq!(result.unwrap(), 0, "a row off the grid is not written");
+    let file = open_object(store.as_ref(), "a/b.nc").await;
+    let data = file
+        .variable("temperature")
+        .unwrap()
+        .get::<f64, _>(..)
+        .unwrap();
+    assert_eq!(data.shape(), &[2, 3]);
+    for value in data.iter() {
+        assert_eq!(*value, f64::MAX);
+    }
+}
+
+#[tokio::test]
+async fn the_nd_sink_counts_only_the_rows_on_the_grid() {
+    let schema = grid_schema();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![10, 99, 20])),
+            Arc::new(Int32Array::from(vec![100, 100, 300])),
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0])),
+        ],
+    )
+    .unwrap();
+    let (result, _) = write_grid_batches(schema, grid_collection(), vec![batch]).await;
+
+    assert_eq!(result.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn the_nd_sink_rejects_two_rows_in_one_cell() {
+    let schema = grid_schema();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![10, 10])),
+            Arc::new(Int32Array::from(vec![100, 100])),
+            Arc::new(Float64Array::from(vec![1.0, 2.0])),
+        ],
+    )
+    .unwrap();
+    let (result, store) = write_grid_batches(schema, grid_collection(), vec![batch]).await;
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("same dimension values"), "{error}");
+    assert!(!has_object(store.as_ref(), "a/b.nc").await);
+}
+
+#[tokio::test]
+async fn the_nd_sink_writes_a_date_with_cf_units() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("lat", DataType::Int32, false),
+        Field::new("lon", DataType::Int32, false),
+        Field::new("day", DataType::Date32, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![10])),
+            Arc::new(Int32Array::from(vec![100])),
+            Arc::new(arrow::array::Date32Array::from(vec![3])),
+        ],
+    )
+    .unwrap();
+    let (result, store) = write_grid_batches(schema, grid_collection(), vec![batch]).await;
+
+    assert_eq!(result.unwrap(), 1);
+    let file = open_object(store.as_ref(), "a/b.nc").await;
+    let day = file.variable("day").unwrap();
+    let units = &day.attribute("units").unwrap().value;
+    assert_eq!(
+        units,
+        &oxcdf::AttributeValue::Str("days since 1970-01-01T00:00:00Z".to_string())
+    );
+    let data = day.get::<i32, _>(..).unwrap();
+    assert_eq!(data[[0, 0]], 3);
+    assert_eq!(data[[1, 2]], i32::MAX);
+}
+
+#[test]
+fn the_nd_sink_rejects_duration_interval_and_time_columns() {
+    for data_type in [
+        DataType::Duration(arrow::datatypes::TimeUnit::Second),
+        DataType::Interval(arrow::datatypes::IntervalUnit::DayTime),
+        DataType::Time32(arrow::datatypes::TimeUnit::Second),
+        DataType::Time64(arrow::datatypes::TimeUnit::Microsecond),
+    ] {
+        let schema = Arc::new(Schema::new(vec![Field::new("v", data_type.clone(), true)]));
+        let error = NetCDFNdSink::new(test_sink_config(schema), 1, grid_collection())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only supports"), "{data_type:?}: {error}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_flat_write_puts_nothing_in_the_store() {
     let scratch = tempfile::tempdir().unwrap();
@@ -370,7 +526,6 @@ async fn a_failed_flat_write_puts_nothing_in_the_store() {
 
 #[tokio::test]
 async fn a_failed_nd_write_puts_nothing_in_the_store() {
-    use arrow::array::DurationSecondArray;
     use beacon_datafusion_ext::unique_values::UniqueValuesHandle;
 
     let scratch = tempfile::tempdir().unwrap();
@@ -378,13 +533,8 @@ async fn a_failed_nd_write_puts_nothing_in_the_store() {
     let store: Arc<dyn object_store::ObjectStore> =
         Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.path()).unwrap());
     let lat: FieldRef = Arc::new(Field::new("lat", DataType::Int32, false));
-    // The test needs a column type that `write_ndarray_slab` rejects.
-    // The sink defines a Duration column but cannot write its slab.
-    let wait = Field::new(
-        "wait",
-        DataType::Duration(arrow::datatypes::TimeUnit::Second),
-        true,
-    );
+    // The sink defines the file, then two rows in one cell make the write fail.
+    let wait = Field::new("wait", DataType::Int64, true);
     let schema = Arc::new(Schema::new(vec![lat.as_ref().clone(), wait]));
     let config = store_sink_config(schema.clone(), "local://out/", "grid.nc");
 
@@ -402,8 +552,8 @@ async fn a_failed_nd_write_puts_nothing_in_the_store() {
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
-            Arc::new(Int32Array::from(vec![10, 20])),
-            Arc::new(DurationSecondArray::from(vec![1, 2])),
+            Arc::new(Int32Array::from(vec![10, 10])),
+            Arc::new(Int64Array::from(vec![1, 2])),
         ],
     )
     .unwrap();
@@ -413,10 +563,7 @@ async fn a_failed_nd_write_puts_nothing_in_the_store() {
         .await
         .unwrap_err();
 
-    assert!(
-        err.to_string().contains("slab writing not implemented"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("same dimension values"), "{err}");
     assert!(!has_object(store.as_ref(), "grid.nc").await);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     assert_no_scratch_file(scratch.path());
