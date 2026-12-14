@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use bytes::Bytes;
@@ -612,18 +613,32 @@ pub(crate) async fn uninstall(
     Ok(())
 }
 
-/// Deletes the temp folders of unfinished installs and uninstalls.
-fn clean_temp_dirs(plugins_dir: &Path) {
+/// The age from which a temp folder counts as left over. A younger one can be a running install.
+const TEMP_MAX_AGE: Duration = Duration::from_secs(3600);
+
+/// Deletes the temp folders of unfinished installs and uninstalls that are `max_age` old.
+fn clean_temp_dirs(plugins_dir: &Path, max_age: Duration) {
     let Ok(entries) = std::fs::read_dir(plugins_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_dir && name.starts_with(TEMP_PREFIX) {
-            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
-                tracing::warn!("Cannot delete {}: {error}", entry.path().display());
-            }
+        if !is_dir || !name.starts_with(TEMP_PREFIX) {
+            continue;
+        }
+        // A folder with no readable age counts as old.
+        let young = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < max_age);
+        if young {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!("Cannot delete {}: {error}", entry.path().display());
         }
     }
 }
@@ -648,7 +663,7 @@ pub(crate) async fn load_installed(
     registry: &PluginRegistry,
     plugins_dir: &Path,
 ) {
-    clean_temp_dirs(plugins_dir);
+    clean_temp_dirs(plugins_dir, TEMP_MAX_AGE);
     let Listing { records, broken } = match store::list(plugins_dir) {
         Ok(listing) => listing,
         Err(error) => {
@@ -678,5 +693,28 @@ pub(crate) async fn load_installed(
                 registry.add_failed(record.name.clone(), Some(record), kind, reason);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_keeps_a_young_temp_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join(".tmp-young");
+        std::fs::create_dir(&temp).unwrap();
+        clean_temp_dirs(root.path(), Duration::from_secs(3600));
+        assert!(temp.exists());
+    }
+
+    #[test]
+    fn clean_deletes_an_old_temp_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join(".tmp-old");
+        std::fs::create_dir(&temp).unwrap();
+        clean_temp_dirs(root.path(), Duration::ZERO);
+        assert!(!temp.exists());
     }
 }
