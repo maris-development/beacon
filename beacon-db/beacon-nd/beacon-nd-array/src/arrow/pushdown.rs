@@ -180,36 +180,26 @@ pub async fn resolve_array_mask(
     }
 
     macro_rules! resolve_typed {
-        ($ty:ty, $scalar_fn:ident) => {{
+        ($ty:ty, $scalar_fn:expr) => {{
             let typed = coord_array.as_any().downcast_ref::<NdArray<$ty>>()?;
             let values = typed.clone_into_raw_vec().await;
-            let min_val = range.min.as_ref().and_then(|(sv, _)| $scalar_fn(sv));
-            let max_val = range.max.as_ref().and_then(|(sv, _)| $scalar_fn(sv));
-            let min_inc = range.min.as_ref().map_or(true, |(_, inc)| *inc);
-            let max_inc = range.max.as_ref().map_or(true, |(_, inc)| *inc);
-            let min_bound = min_val.as_ref().map(|v| Bound {
-                value: v,
-                inclusive: min_inc,
-            });
-            let max_bound = max_val.as_ref().map(|v| Bound {
-                value: v,
-                inclusive: max_inc,
-            });
-            Some(compute_mask(&values, min_bound, max_bound))
+            let min = convert_bound(&range.min, Side::Lower, $scalar_fn);
+            let max = convert_bound(&range.max, Side::Upper, $scalar_fn);
+            Some(compute_mask(&values, as_bound(&min), as_bound(&max)))
         }};
     }
 
     match coord_array.datatype() {
-        NdArrayDataType::I8 => resolve_typed!(i8, scalar_to_i8),
-        NdArrayDataType::I16 => resolve_typed!(i16, scalar_to_i16),
-        NdArrayDataType::I32 => resolve_typed!(i32, scalar_to_i32),
-        NdArrayDataType::I64 => resolve_typed!(i64, scalar_to_i64),
-        NdArrayDataType::U8 => resolve_typed!(u8, scalar_to_u8),
-        NdArrayDataType::U16 => resolve_typed!(u16, scalar_to_u16),
-        NdArrayDataType::U32 => resolve_typed!(u32, scalar_to_u32),
-        NdArrayDataType::U64 => resolve_typed!(u64, scalar_to_u64),
-        NdArrayDataType::F32 => resolve_typed!(f32, scalar_to_f32),
-        NdArrayDataType::F64 => resolve_typed!(f64, scalar_to_f64),
+        NdArrayDataType::I8 => resolve_typed!(i8, to_int::<i8>),
+        NdArrayDataType::I16 => resolve_typed!(i16, to_int::<i16>),
+        NdArrayDataType::I32 => resolve_typed!(i32, to_int::<i32>),
+        NdArrayDataType::I64 => resolve_typed!(i64, to_int::<i64>),
+        NdArrayDataType::U8 => resolve_typed!(u8, to_int::<u8>),
+        NdArrayDataType::U16 => resolve_typed!(u16, to_int::<u16>),
+        NdArrayDataType::U32 => resolve_typed!(u32, to_int::<u32>),
+        NdArrayDataType::U64 => resolve_typed!(u64, to_int::<u64>),
+        NdArrayDataType::F32 => resolve_typed!(f32, to_f32),
+        NdArrayDataType::F64 => resolve_typed!(f64, to_f64),
         NdArrayDataType::Timestamp => {
             let typed = coord_array
                 .as_any()
@@ -318,132 +308,139 @@ pub fn mask_is_all_false(mask: &[bool]) -> bool {
 // ─── is_pushdown_type ──────────────────────────────────────────────────────
 
 // ─── Scalar conversion helpers ─────────────────────────────────────────────
+//
+// A bound converts to the column type exactly, or it becomes the inclusive
+// bound that keeps the same column values. A bound that does not fit is
+// dropped. So the mask never removes a value the predicate keeps.
 
-fn scalar_to_i8(sv: &ScalarValue) -> Option<i8> {
+/// The side of the range a bound is on.
+#[derive(Debug, Clone, Copy)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// A numeric scalar, wide enough to hold every integer type.
+enum Number {
+    Int(i128),
+    Float(f64),
+}
+
+/// From 2^53 on, an f64 does not hold every integer.
+const EXACT_F64_INT: f64 = 9_007_199_254_740_992.0;
+
+/// A converted bound: the value and its inclusive flag.
+type TypedBound<T> = Option<(T, bool)>;
+
+fn convert_bound<T>(
+    bound: &Option<(ScalarValue, bool)>,
+    side: Side,
+    convert: fn(&ScalarValue, Side) -> TypedBound<T>,
+) -> TypedBound<T> {
+    let (scalar, inclusive) = bound.as_ref()?;
+    let (value, exact) = convert(scalar, side)?;
+    Some((value, *inclusive || !exact))
+}
+
+fn as_bound<T>(bound: &TypedBound<T>) -> Option<Bound<'_, T>> {
+    match bound {
+        Some((value, inclusive)) => Some(Bound {
+            value,
+            inclusive: *inclusive,
+        }),
+        None => None,
+    }
+}
+
+fn scalar_number(sv: &ScalarValue) -> Option<Number> {
     match sv {
-        ScalarValue::Int8(Some(v)) => Some(*v),
-        ScalarValue::Int16(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
+        ScalarValue::Int8(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::Int16(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::Int32(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::Int64(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::UInt8(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::UInt16(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::UInt32(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::UInt64(Some(v)) => Some(Number::Int(i128::from(*v))),
+        ScalarValue::Float32(Some(v)) => Some(Number::Float(f64::from(*v))),
+        ScalarValue::Float64(Some(v)) => Some(Number::Float(*v)),
         _ => None,
     }
 }
 
-fn scalar_to_i16(sv: &ScalarValue) -> Option<i16> {
-    match sv {
-        ScalarValue::Int8(Some(v)) => Some(*v as i16),
-        ScalarValue::Int16(Some(v)) => Some(*v),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        _ => None,
+/// The value and whether it is exact.
+fn to_int<T: TryFrom<i128>>(sv: &ScalarValue, side: Side) -> TypedBound<T> {
+    match scalar_number(sv)? {
+        Number::Int(v) => Some((T::try_from(v).ok()?, true)),
+        Number::Float(v) => {
+            if !v.is_finite() {
+                return None;
+            }
+            // No integer lies between v and the next one inward.
+            let rounded = match side {
+                Side::Lower => v.ceil(),
+                Side::Upper => v.floor(),
+            };
+            if rounded.abs() >= EXACT_F64_INT {
+                return None;
+            }
+            Some((T::try_from(rounded as i128).ok()?, rounded == v))
+        }
     }
 }
 
-fn scalar_to_i32(sv: &ScalarValue) -> Option<i32> {
-    match sv {
-        ScalarValue::Int8(Some(v)) => Some(*v as i32),
-        ScalarValue::Int16(Some(v)) => Some(*v as i32),
-        ScalarValue::Int32(Some(v)) => Some(*v),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Float32(Some(v)) => Some(*v as i32),
-        ScalarValue::Float64(Some(v)) => Some(*v as i32),
-        _ => None,
+/// The value and whether it is exact.
+fn to_f64(sv: &ScalarValue, side: Side) -> TypedBound<f64> {
+    match scalar_number(sv)? {
+        Number::Float(v) if v.is_nan() => None,
+        Number::Float(v) => Some((v, true)),
+        Number::Int(v) => {
+            let near = v as f64;
+            let back = near as i128;
+            let value = match side {
+                Side::Lower if back > v => near.next_down(),
+                Side::Upper if back < v => near.next_up(),
+                _ => near,
+            };
+            Some((value, back == v))
+        }
     }
 }
 
-fn scalar_to_i64(sv: &ScalarValue) -> Option<i64> {
-    match sv {
-        ScalarValue::Int8(Some(v)) => Some(*v as i64),
-        ScalarValue::Int16(Some(v)) => Some(*v as i64),
-        ScalarValue::Int32(Some(v)) => Some(*v as i64),
-        ScalarValue::Int64(Some(v)) => Some(*v),
-        ScalarValue::Float32(Some(v)) => Some(*v as i64),
-        ScalarValue::Float64(Some(v)) => Some(*v as i64),
-        _ => None,
+/// The value and whether it is exact.
+fn to_f32(sv: &ScalarValue, side: Side) -> TypedBound<f32> {
+    match scalar_number(sv)? {
+        Number::Float(v) if v.is_nan() => None,
+        Number::Float(v) => {
+            let near = v as f32;
+            let back = f64::from(near);
+            let value = match side {
+                Side::Lower if back > v => near.next_down(),
+                Side::Upper if back < v => near.next_up(),
+                _ => near,
+            };
+            Some((value, back == v))
+        }
+        Number::Int(v) => {
+            let near = v as f32;
+            let back = near as i128;
+            let value = match side {
+                Side::Lower if back > v => near.next_down(),
+                Side::Upper if back < v => near.next_up(),
+                _ => near,
+            };
+            Some((value, back == v))
+        }
     }
 }
 
-fn scalar_to_u8(sv: &ScalarValue) -> Option<u8> {
-    match sv {
-        ScalarValue::UInt8(Some(v)) => Some(*v),
-        ScalarValue::UInt16(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::UInt32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::UInt64(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        _ => None,
-    }
-}
-
-fn scalar_to_u16(sv: &ScalarValue) -> Option<u16> {
-    match sv {
-        ScalarValue::UInt8(Some(v)) => Some(*v as u16),
-        ScalarValue::UInt16(Some(v)) => Some(*v),
-        ScalarValue::UInt32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::UInt64(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        _ => None,
-    }
-}
-
-fn scalar_to_u32(sv: &ScalarValue) -> Option<u32> {
-    match sv {
-        ScalarValue::UInt8(Some(v)) => Some(*v as u32),
-        ScalarValue::UInt16(Some(v)) => Some(*v as u32),
-        ScalarValue::UInt32(Some(v)) => Some(*v),
-        ScalarValue::UInt64(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        _ => None,
-    }
-}
-
-fn scalar_to_u64(sv: &ScalarValue) -> Option<u64> {
-    match sv {
-        ScalarValue::UInt8(Some(v)) => Some(*v as u64),
-        ScalarValue::UInt16(Some(v)) => Some(*v as u64),
-        ScalarValue::UInt32(Some(v)) => Some(*v as u64),
-        ScalarValue::UInt64(Some(v)) => Some(*v),
-        ScalarValue::Int32(Some(v)) => (*v).try_into().ok(),
-        ScalarValue::Int64(Some(v)) => (*v).try_into().ok(),
-        _ => None,
-    }
-}
-
-fn scalar_to_f32(sv: &ScalarValue) -> Option<f32> {
-    match sv {
-        ScalarValue::Float32(Some(v)) => Some(*v),
-        ScalarValue::Float64(Some(v)) => Some(*v as f32),
-        ScalarValue::Int32(Some(v)) => Some(*v as f32),
-        ScalarValue::Int64(Some(v)) => Some(*v as f32),
-        _ => None,
-    }
-}
-
-fn scalar_to_f64(sv: &ScalarValue) -> Option<f64> {
-    match sv {
-        ScalarValue::Float64(Some(v)) => Some(*v),
-        ScalarValue::Float32(Some(v)) => Some(*v as f64),
-        ScalarValue::Int8(Some(v)) => Some(*v as f64),
-        ScalarValue::Int16(Some(v)) => Some(*v as f64),
-        ScalarValue::Int32(Some(v)) => Some(*v as f64),
-        ScalarValue::Int64(Some(v)) => Some(*v as f64),
-        ScalarValue::UInt8(Some(v)) => Some(*v as f64),
-        ScalarValue::UInt16(Some(v)) => Some(*v as f64),
-        ScalarValue::UInt32(Some(v)) => Some(*v as f64),
-        ScalarValue::UInt64(Some(v)) => Some(*v as f64),
-        _ => None,
-    }
-}
-
-/// Convert any timestamp ScalarValue to nanoseconds (i64).
+/// Convert any timestamp ScalarValue to nanoseconds (i64). `None` on overflow.
 pub fn scalar_to_timestamp_nanos(sv: &ScalarValue) -> Option<i64> {
     match sv {
         ScalarValue::TimestampNanosecond(Some(ns), _) => Some(*ns),
-        ScalarValue::TimestampMicrosecond(Some(us), _) => Some(*us * 1_000),
-        ScalarValue::TimestampMillisecond(Some(ms), _) => Some(*ms * 1_000_000),
-        ScalarValue::TimestampSecond(Some(s), _) => Some(*s * 1_000_000_000),
+        ScalarValue::TimestampMicrosecond(Some(us), _) => us.checked_mul(1_000),
+        ScalarValue::TimestampMillisecond(Some(ms), _) => ms.checked_mul(1_000_000),
+        ScalarValue::TimestampSecond(Some(s), _) => s.checked_mul(1_000_000_000),
         ScalarValue::Int64(Some(v)) => Some(*v),
         _ => None,
     }
@@ -546,6 +543,48 @@ mod tests {
             }),
         );
         assert_eq!(mask, vec![false, true, true, false, false]);
+    }
+
+    async fn mask_of<T: crate::datatypes::NdArrayType>(
+        values: Vec<T>,
+        range: ValueRange,
+    ) -> Vec<bool> {
+        let len = values.len();
+        let array = NdArray::<T>::try_new_from_vec_in_mem(
+            values,
+            vec![len],
+            vec!["x".to_string()],
+            None,
+        )
+        .unwrap();
+        let array: Arc<dyn NdArrayD> = Arc::new(array);
+        resolve_array_mask(&array, &range).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_a_float_bound_on_an_int_column_keeps_the_same_values() {
+        // x < 2.5 keeps 2; x > 1.5 keeps 2.
+        let mut range = ValueRange::empty();
+        range.with_lower(ScalarValue::Float64(Some(1.5)), false);
+        range.with_upper(ScalarValue::Float64(Some(2.5)), false);
+        assert_eq!(
+            mask_of(vec![1i32, 2, 3], range).await,
+            vec![false, true, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_an_f64_bound_on_an_f32_column_rounds_outward() {
+        // 0.1f32 is above 0.1f64, so `x > 0.1` keeps it.
+        let mut range = ValueRange::empty();
+        range.with_lower(ScalarValue::Float64(Some(0.1)), false);
+        assert_eq!(mask_of(vec![0.05f32, 0.1], range).await, vec![false, true]);
+    }
+
+    #[test]
+    fn test_a_timestamp_past_i64_nanos_gives_no_bound() {
+        let seconds = ScalarValue::TimestampSecond(Some(i64::MAX), None);
+        assert_eq!(scalar_to_timestamp_nanos(&seconds), None);
     }
 
     #[test]

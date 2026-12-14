@@ -77,10 +77,10 @@ pub(crate) async fn plan_ragged_read(
             && let Some(value_range) = predicate.as_ref().and_then(|f| f.ranges().get(name))
         {
             let array_mask = mask_pushdown(array.clone(), value_range).await?;
-            assert_eq!(
-                array_mask.len(),
-                n,
-                "Pushdown mask length must match number of casts in the ragged dataset"
+            anyhow::ensure!(
+                array_mask.len() == n,
+                "instance variable '{name}' has {} values, but the ragged dataset has {n} casts",
+                array_mask.len()
             );
             for (i, keep) in array_mask.iter().enumerate() {
                 if !keep {
@@ -579,6 +579,13 @@ pub(crate) fn generate_chunk_subsets(shape: &[usize], chunk_shape: &[usize]) -> 
         return vec![ArraySubset::new(vec![], vec![])];
     }
 
+    // An axis without a chunk size is one chunk; an extra chunk size is ignored.
+    let mut full_chunk_shape = Vec::with_capacity(shape.len());
+    for (axis, &axis_len) in shape.iter().enumerate() {
+        full_chunk_shape.push(chunk_shape.get(axis).copied().unwrap_or(axis_len));
+    }
+    let chunk_shape = full_chunk_shape.as_slice();
+
     let chunk_counts: Vec<usize> = shape
         .iter()
         .zip(chunk_shape.iter())
@@ -861,6 +868,14 @@ mod tests {
         assert_eq!(subsets[0].shape, vec![3, 5]);
         assert_eq!(subsets[3].start, vec![9, 0]);
         assert_eq!(subsets[3].shape, vec![1, 5]); // remainder
+    }
+
+    #[test]
+    fn test_generate_chunk_subsets_short_chunk_shape() {
+        // The missing second axis is one chunk.
+        let subsets = generate_chunk_subsets(&[4, 3], &[2]);
+        assert_eq!(subsets.len(), 2);
+        assert_eq!(subsets[1].shape, vec![2, 3]);
     }
 
     #[test]

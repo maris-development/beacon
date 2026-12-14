@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrow::datatypes::{DataType, TimeUnit};
 use datafusion::logical_expr::Operator;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{BinaryExpr, CastExpr, Column, Literal};
@@ -111,23 +112,46 @@ fn flip_op(op: Operator) -> Operator {
     }
 }
 
+/// The column under `e`, through casts that keep the column's values.
 fn as_column_name(e: &Arc<dyn PhysicalExpr>) -> Option<String> {
-    let inner = peel_casts(e)?;
-    let col = downcast::<Column>(inner)?;
+    let mut cur = e;
+    while let Some(cast) = downcast::<CastExpr>(cur) {
+        if !keeps_values(cast.cast_type()) {
+            return None;
+        }
+        cur = cast.expr();
+    }
+    let col = downcast::<Column>(cur)?;
     Some(col.name().to_string())
+}
+
+/// Whether a cast of a pushdown column to `to` keeps its order and, up to
+/// rounding that the bound conversion covers, its values. A cast to an integer
+/// or to `Float32` can truncate or round a value onto the bound.
+fn keeps_values(to: &DataType) -> bool {
+    matches!(
+        to,
+        DataType::Float64 | DataType::Timestamp(TimeUnit::Nanosecond, _)
+    )
 }
 
 /// Extract a ScalarValue from a literal if it's a pushdown-supported type
 /// (numeric or timestamp).
 fn as_pushdown_scalar(e: &Arc<dyn PhysicalExpr>) -> Option<ScalarValue> {
-    let inner = peel_casts(e)?;
-    let lit = downcast::<Literal>(inner)?;
-    let sv = lit.value();
-    if is_pushdown_scalar(sv) {
-        Some(sv.clone())
+    let sv = literal_value(e)?;
+    if is_pushdown_scalar(&sv) {
+        Some(sv)
     } else {
         None
     }
+}
+
+/// The value of a literal, with any casts on it applied.
+fn literal_value(e: &Arc<dyn PhysicalExpr>) -> Option<ScalarValue> {
+    if let Some(cast) = downcast::<CastExpr>(e) {
+        return literal_value(cast.expr())?.cast_to(cast.cast_type()).ok();
+    }
+    Some(downcast::<Literal>(e)?.value().clone())
 }
 
 fn is_pushdown_scalar(sv: &ScalarValue) -> bool {
@@ -150,16 +174,6 @@ fn is_pushdown_scalar(sv: &ScalarValue) -> bool {
     )
 }
 
-fn peel_casts(e: &Arc<dyn PhysicalExpr>) -> Option<&Arc<dyn PhysicalExpr>> {
-    let mut cur = e;
-    loop {
-        if let Some(c) = downcast::<CastExpr>(cur) {
-            cur = c.expr();
-            continue;
-        }
-        return Some(cur);
-    }
-}
 
 fn downcast<T: PhysicalExpr>(expr: &Arc<dyn PhysicalExpr>) -> Option<&T> {
     expr.downcast_ref::<T>()
@@ -282,12 +296,35 @@ mod tests {
     #[test]
     fn test_casts_are_peeled_from_both_sides() {
         let casted_col: Arc<dyn PhysicalExpr> =
-            Arc::new(CastExpr::new(col("time"), DataType::Int64, None));
+            Arc::new(CastExpr::new(col("time"), DataType::Float64, None));
         let casted_lit: Arc<dyn PhysicalExpr> =
             Arc::new(CastExpr::new(lit_i64(5), DataType::Int64, None));
 
         let ranges = ranges_of(binary(casted_col, Operator::Gt, casted_lit));
         assert_eq!(bound(&ranges["time"].min), Some((5, false)));
+    }
+
+    #[test]
+    fn test_a_truncating_column_cast_gives_no_range() {
+        // CAST(x AS BIGINT) <= 2 holds for x = 2.7, so `x <= 2` is wrong.
+        let casted_col: Arc<dyn PhysicalExpr> =
+            Arc::new(CastExpr::new(col("x"), DataType::Int64, None));
+        let ranges = ranges_of(binary(casted_col, Operator::LtEq, lit_i64(2)));
+        assert!(ranges.is_empty(), "unexpected ranges: {ranges:?}");
+    }
+
+    #[test]
+    fn test_a_cast_on_the_literal_is_applied() {
+        // x >= CAST(2.5 AS BIGINT) is x >= 2 (or 3, by the cast rule), never x >= 2.5.
+        let float_lit: Arc<dyn PhysicalExpr> =
+            Arc::new(Literal::new(ScalarValue::Float64(Some(2.5))));
+        let casted_lit: Arc<dyn PhysicalExpr> =
+            Arc::new(CastExpr::new(float_lit, DataType::Int64, None));
+        let ranges = ranges_of(binary(col("x"), Operator::GtEq, casted_lit));
+        let expected = ScalarValue::Float64(Some(2.5))
+            .cast_to(&DataType::Int64)
+            .unwrap();
+        assert_eq!(ranges["x"].min, Some((expected, true)));
     }
 
     #[test]

@@ -10,24 +10,23 @@ use crate::{
     datatypes::{NdArrayDataType, TimestampNanosecond},
 };
 
+/// The min and max of `array`. A value that does not compare with itself
+/// (a NaN) is skipped; `None` when no other value is left.
 pub fn value_range_impl<T: PartialOrd + Copy>(array: &[T]) -> Option<(T, T)> {
-    if array.is_empty() {
-        return None;
-    }
-
-    let mut min = array[0];
-    let mut max = array[0];
-
-    for &value in array.iter().skip(1) {
-        if value < min {
-            min = value;
+    let mut range: Option<(T, T)> = None;
+    for &value in array {
+        if value.partial_cmp(&value).is_none() {
+            continue;
         }
-        if value > max {
-            max = value;
-        }
+        range = match range {
+            None => Some((value, value)),
+            Some((min, max)) => Some((
+                if value < min { value } else { min },
+                if value > max { value } else { max },
+            )),
+        };
     }
-
-    Some((min, max))
+    range
 }
 
 macro_rules! value_range_typed {
@@ -118,6 +117,16 @@ mod tests {
         let max = max.as_any().downcast_ref::<Float64Array>().unwrap();
         assert_eq!(min.value(0), -1.0);
         assert_eq!(max.value(0), 7.3);
+    }
+
+    #[tokio::test]
+    async fn test_a_leading_nan_is_skipped() {
+        let nd = make_nd(vec![f64::NAN, 2.0, -1.0], None);
+        let (min, max) = value_range(&nd).await.unwrap();
+        let min = min.as_any().downcast_ref::<Float64Array>().unwrap();
+        let max = max.as_any().downcast_ref::<Float64Array>().unwrap();
+        assert_eq!(min.value(0), -1.0);
+        assert_eq!(max.value(0), 2.0);
     }
 
     #[tokio::test]
