@@ -88,6 +88,20 @@ impl Filter {
         }
     }
 
+    /// The number of leaf predicates and `and`/`or` lists in the filter.
+    pub fn term_count(&self) -> usize {
+        match self {
+            Filter::And(And(filters)) | Filter::Or(Or(filters)) => {
+                let mut count = 1;
+                for filter in filters {
+                    count += filter.term_count();
+                }
+                count
+            }
+            _ => 1,
+        }
+    }
+
     /// Appends every column the filter reads, in the order the filter names them.
     pub fn collect_columns(&self, columns: &mut Vec<String>) {
         match self {
@@ -134,22 +148,154 @@ macro_rules! impl_leaf_column {
 
 impl_leaf_column!(between::Between, eq::Eq, neq::Neq, Gt, Gteq, Lt, Lteq);
 
-pub(crate) fn try_coerce_number_to_schema(literal: f64, dtype: &DataType) -> Expr {
-    let result = match dtype {
-        DataType::Int8 => cast::i8(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::Int16 => cast::i16(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::Int32 => cast::i32(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::Int64 => cast::i64(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::UInt8 => cast::u8(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::UInt16 => cast::u16(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::UInt32 => cast::u32(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::UInt64 => cast::u64(literal).map(|v| datafusion::logical_expr::lit(v)),
-        DataType::Float32 => cast::f32(literal).map(|v| datafusion::logical_expr::lit(v)),
-        _ => Ok(lit(literal)),
-    };
+/// The most terms (leaf predicates plus `and`/`or` lists) that the filters of one query can hold.
+///
+/// DataFusion rewrites a conjunction into a left-deep chain, so a long term list overflows the
+/// stack in the optimizer. This limit matches the expression depth limit of the SQL path.
+pub const MAX_FILTER_TERMS: usize = 1_000;
 
-    let optionally_coerced_expr = result.unwrap_or_else(|_| lit(literal));
-    optionally_coerced_expr
+/// A JSON number in a filter. An integer stays exact; it does not go through `f64`.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum FilterNumber {
+    /// A JSON number without a fraction that fits `i64`.
+    Integer(i64),
+    /// A JSON number without a fraction above `i64::MAX`.
+    Unsigned(u64),
+    /// Any other JSON number.
+    Float(f64),
+}
+
+impl FilterNumber {
+    /// The number as `f64`. A large integer can lose precision here.
+    pub fn as_f64(&self) -> f64 {
+        match self {
+            FilterNumber::Integer(value) => *value as f64,
+            FilterNumber::Unsigned(value) => *value as f64,
+            FilterNumber::Float(value) => *value,
+        }
+    }
+
+    /// The literal for a column of an unknown type.
+    pub fn to_expr(&self) -> Expr {
+        match self {
+            FilterNumber::Integer(value) => lit(*value),
+            FilterNumber::Unsigned(value) => lit(*value),
+            FilterNumber::Float(value) => lit(*value),
+        }
+    }
+}
+
+/// The literal of `number` in the type of the column, when the value fits that type exactly.
+///
+/// A literal of the column type keeps pushdown and statistics pruning. A value that does not fit
+/// exactly, such as `1.5` on an integer column, keeps its own type, so the comparison stays exact.
+pub(crate) fn try_coerce_number_to_schema(number: &FilterNumber, dtype: &DataType) -> Expr {
+    let coerced = match number {
+        FilterNumber::Integer(value) => coerce_integer(*value, dtype),
+        FilterNumber::Unsigned(value) => coerce_unsigned(*value, dtype),
+        FilterNumber::Float(value) => coerce_float(*value, dtype),
+    };
+    match coerced {
+        Some(expr) => expr,
+        None => number.to_expr(),
+    }
+}
+
+fn coerce_integer(value: i64, dtype: &DataType) -> Option<Expr> {
+    match dtype {
+        DataType::Int8 => cast::i8(value).ok().map(lit),
+        DataType::Int16 => cast::i16(value).ok().map(lit),
+        DataType::Int32 => cast::i32(value).ok().map(lit),
+        DataType::Int64 => Some(lit(value)),
+        DataType::UInt8 => cast::u8(value).ok().map(lit),
+        DataType::UInt16 => cast::u16(value).ok().map(lit),
+        DataType::UInt32 => cast::u32(value).ok().map(lit),
+        DataType::UInt64 => cast::u64(value).ok().map(lit),
+        DataType::Float32 => Some(lit(value as f32)),
+        _ => Some(lit(value as f64)),
+    }
+}
+
+fn coerce_unsigned(value: u64, dtype: &DataType) -> Option<Expr> {
+    match dtype {
+        DataType::UInt64 => Some(lit(value)),
+        DataType::Float32 => Some(lit(value as f32)),
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32 => None,
+        _ => Some(lit(value as f64)),
+    }
+}
+
+fn coerce_float(value: f64, dtype: &DataType) -> Option<Expr> {
+    let integral = value.fract() == 0.0;
+    match dtype {
+        DataType::Int8 if integral => cast::i8(value).ok().map(lit),
+        DataType::Int16 if integral => cast::i16(value).ok().map(lit),
+        DataType::Int32 if integral => cast::i32(value).ok().map(lit),
+        DataType::Int64 if integral => cast::i64(value).ok().map(lit),
+        DataType::UInt8 if integral => cast::u8(value).ok().map(lit),
+        DataType::UInt16 if integral => cast::u16(value).ok().map(lit),
+        DataType::UInt32 if integral => cast::u32(value).ok().map(lit),
+        DataType::UInt64 if integral => cast::u64(value).ok().map(lit),
+        DataType::Float32 => cast::f32(value).ok().map(lit),
+        _ => None,
+    }
+}
+
+/// The nanosecond timestamp literal of `value`.
+///
+/// A nanosecond timestamp holds the years 1677 to 2262 only, so a value outside is an error.
+pub(crate) fn timestamp_literal(value: &chrono::NaiveDateTime) -> datafusion::error::Result<Expr> {
+    match value.and_utc().timestamp_nanos_opt() {
+        Some(nanos) => Ok(datafusion::prelude::lit_timestamp_nano(nanos)),
+        None => Err(datafusion::error::DataFusionError::Plan(format!(
+            "the timestamp {value} is outside the range of a nanosecond timestamp \
+             (1677-09-21 to 2262-04-11)"
+        ))),
+    }
+}
+
+/// Joins `exprs` with `operator` as a balanced tree, so the depth grows with log2 of the count.
+///
+/// An empty list gives `identity`.
+pub(crate) fn balanced_tree(exprs: Vec<Expr>, operator: Operator, identity: Expr) -> Expr {
+    let mut level = exprs;
+    if level.is_empty() {
+        return identity;
+    }
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut items = level.into_iter();
+        while let Some(left) = items.next() {
+            match items.next() {
+                Some(right) => next.push(binary_expr(left, operator, right)),
+                None => next.push(left),
+            }
+        }
+        level = next;
+    }
+    level.remove(0)
+}
+
+/// Refuses `filters` when they hold more than [`MAX_FILTER_TERMS`] terms.
+pub fn check_filter_terms(filters: &[Filter]) -> anyhow::Result<()> {
+    let mut terms = 0;
+    for filter in filters {
+        terms += filter.term_count();
+    }
+    if terms > MAX_FILTER_TERMS {
+        anyhow::bail!(
+            "the query filter holds {terms} terms, more than the limit of {MAX_FILTER_TERMS}; \
+             write a long list of comparisons as a range or split the query"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn get_column_type(
@@ -198,33 +344,138 @@ mod tests {
     /// which would defeat pushdown and statistics pruning.
     #[test]
     fn number_literals_are_coerced_to_the_column_type() {
-        let expr = try_coerce_number_to_schema(3.0, &DataType::Int32);
+        let expr = try_coerce_number_to_schema(&FilterNumber::Float(3.0), &DataType::Int32);
         assert_eq!(expr, lit(3i32));
-        let expr = try_coerce_number_to_schema(3.0, &DataType::UInt8);
+        let expr = try_coerce_number_to_schema(&FilterNumber::Integer(3), &DataType::UInt8);
         assert_eq!(expr, lit(3u8));
-        // A type with no narrowing rule keeps the original Float64 literal.
-        let expr = try_coerce_number_to_schema(3.0, &DataType::Utf8);
+        // A type with no narrowing rule keeps the Float64 literal.
+        let expr = try_coerce_number_to_schema(&FilterNumber::Float(3.0), &DataType::Utf8);
+        assert_eq!(expr, lit(3.0f64));
+        let expr = try_coerce_number_to_schema(&FilterNumber::Integer(3), &DataType::Utf8);
         assert_eq!(expr, lit(3.0f64));
     }
 
-    /// Coercion is best-effort: a value that does not fit the column's type (or is
-    /// not integral) must fall back to the Float64 literal rather than silently
-    /// wrapping/truncating into a wrong-but-valid predicate.
+    /// A value that does not fit the column type keeps its own type. It does not wrap.
     #[test]
-    fn out_of_range_number_literals_fall_back_to_float() {
-        assert_eq!(try_coerce_number_to_schema(1e18, &DataType::Int8), lit(1e18));
-        assert_eq!(try_coerce_number_to_schema(-1.0, &DataType::UInt32), lit(-1.0f64));
+    fn out_of_range_number_literals_keep_their_own_type() {
+        assert_eq!(
+            try_coerce_number_to_schema(&FilterNumber::Float(1e18), &DataType::Int8),
+            lit(1e18)
+        );
+        assert_eq!(
+            try_coerce_number_to_schema(&FilterNumber::Float(-1.0), &DataType::UInt32),
+            lit(-1.0f64)
+        );
+        assert_eq!(
+            try_coerce_number_to_schema(&FilterNumber::Integer(-1), &DataType::UInt32),
+            lit(-1i64)
+        );
     }
 
-    /// A *fractional* bound on an integer column is truncated, not rejected:
-    /// `1.5` becomes the `Int32` literal `1`. This is lossy — `depth >= 1.5`
-    /// widens to `depth >= 1` — so the behaviour is pinned here deliberately;
-    /// changing it (to reject, or to round outward per operator) must be a
-    /// conscious decision rather than an accident.
+    /// A fractional bound on an integer column keeps its Float64 type, so `depth < 1.5`
+    /// does not become `depth < 1`.
     #[test]
-    fn fractional_literals_truncate_into_integer_columns() {
-        assert_eq!(try_coerce_number_to_schema(1.5, &DataType::Int32), lit(1i32));
-        assert_eq!(try_coerce_number_to_schema(-1.5, &DataType::Int64), lit(-1i64));
+    fn fractional_literals_stay_float_on_integer_columns() {
+        assert_eq!(
+            try_coerce_number_to_schema(&FilterNumber::Float(1.5), &DataType::Int32),
+            lit(1.5f64)
+        );
+        assert_eq!(
+            try_coerce_number_to_schema(&FilterNumber::Float(-1.5), &DataType::Int64),
+            lit(-1.5f64)
+        );
+        assert_eq!(
+            parse_json(r#"{"column": "depth", "lt": 1.5}"#),
+            parse_column_name("depth").lt(lit(1.5f64))
+        );
+    }
+
+    /// An integer above 2^53 stays exact on an Int64 or UInt64 column.
+    #[test]
+    fn large_integers_keep_their_precision() {
+        let big = 9_007_199_254_740_993i64;
+        let filter: Filter =
+            serde_json::from_str(&format!(r#"{{"column": "id", "eq": {big}}}"#)).unwrap();
+        let schema = Schema::new(vec![Field::new("id", DataType::Int64, true)]);
+        let expr = filter
+            .parse(&SessionContext::new().state(), &schema)
+            .unwrap();
+        assert_eq!(expr, parse_column_name("id").eq(lit(big)));
+
+        let huge = u64::MAX - 1;
+        let filter: Filter =
+            serde_json::from_str(&format!(r#"{{"column": "id", "eq": {huge}}}"#)).unwrap();
+        let schema = Schema::new(vec![Field::new("id", DataType::UInt64, true)]);
+        let expr = filter
+            .parse(&SessionContext::new().state(), &schema)
+            .unwrap();
+        assert_eq!(expr, parse_column_name("id").eq(lit(huge)));
+    }
+
+    /// A leaf with an extra key is an error. It does not drop the key.
+    #[test]
+    fn a_leaf_with_an_unknown_key_is_rejected() {
+        for json in [
+            r#"{"column": "depth", "gt": 0, "lt": 10}"#,
+            r#"{"column": "depth", "eq": 3, "typo": 1}"#,
+            r#"{"column": "depth", "gt_eq": 0, "lt_eq": 10, "lt": 5}"#,
+            r#"{"longitude_column": "lon", "latitude_column": "lat",
+                "geometry": {"type": "Point", "coordinates": [0.0, 0.0]}, "srid": 4326}"#,
+        ] {
+            assert!(serde_json::from_str::<Filter>(json).is_err(), "{json}");
+        }
+    }
+
+    /// A timestamp outside 1677-2262 is an error, not a panic.
+    #[test]
+    fn a_timestamp_outside_the_nanosecond_range_is_an_error() {
+        let session_ctx = SessionContext::new();
+        for json in [
+            r#"{"column": "depth", "eq": "1500-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "neq": "1500-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "gt": "2300-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "gt_eq": "2300-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "lt": "1500-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "lt_eq": "1500-01-01T00:00:00"}"#,
+            r#"{"column": "depth", "gt_eq": "2000-01-01T00:00:00", "lt_eq": "2300-01-01T00:00:00"}"#,
+        ] {
+            let filter: Filter = serde_json::from_str(json).expect(json);
+            assert!(
+                filter.parse(&session_ctx.state(), &schema()).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    /// A long `and` list becomes a balanced tree, so the depth stays small.
+    #[test]
+    fn long_combinator_lists_build_a_balanced_tree() {
+        let mut items = vec![];
+        for _ in 0..512 {
+            items.push(r#"{"column": "depth", "gt": 0}"#);
+        }
+        let expr = parse_json(&format!(r#"{{"and": [{}]}}"#, items.join(",")));
+        assert_eq!(expr_depth(&expr), 10);
+    }
+
+    fn expr_depth(expr: &Expr) -> usize {
+        match expr {
+            Expr::BinaryExpr(binary) if binary.op == Operator::And || binary.op == Operator::Or => {
+                1 + expr_depth(&binary.left).max(expr_depth(&binary.right))
+            }
+            _ => 1,
+        }
+    }
+
+    /// Every leaf and every `and`/`or` list counts against the term limit.
+    #[test]
+    fn term_count_counts_leaves_and_lists() {
+        let filter: Filter = serde_json::from_str(
+            r#"{"and": [{"column": "depth", "gt": 0}, {"or": [{"is_null": {"column": "q"}}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(filter.term_count(), 4);
+        assert!(check_filter_terms(&[filter]).is_ok());
     }
 
     /// An unknown column has no type to coerce against; the leaf predicates take
@@ -233,7 +484,7 @@ mod tests {
     fn unknown_column_has_no_type_and_is_left_uncoerced() {
         assert_eq!(get_column_type(&schema(), "ghost"), None);
         let expr = parse_json(r#"{"column": "ghost", "eq": 3}"#);
-        assert_eq!(expr, parse_column_name("ghost").eq(lit(3.0f64)));
+        assert_eq!(expr, parse_column_name("ghost").eq(lit(3i64)));
     }
 
     /// The comparison variants are untagged, so the payload's *field name* alone
@@ -304,9 +555,7 @@ mod tests {
         );
     }
 
-    /// `and` folds from a `true` seed and `or` from `false`, so an *empty*
-    /// combinator degenerates to a constant rather than erroring — `and: []`
-    /// matches everything and `or: []` matches nothing.
+    /// An empty `and` matches every row and an empty `or` matches no row.
     #[test]
     fn empty_boolean_combinators_fold_to_their_identity() {
         assert_eq!(parse_json(r#"{"and": []}"#), lit(true));
@@ -321,9 +570,9 @@ mod tests {
         let expr = parse_json(
             r#"{"and": [{"column": "depth", "gt": 0}, {"or": [{"is_null": {"column": "platform"}}]}]}"#,
         );
-        let expected = lit(true)
-            .and(parse_column_name("depth").gt(lit(0i32)))
-            .and(lit(false).or(parse_column_name("platform").is_null()));
+        let expected = parse_column_name("depth")
+            .gt(lit(0i32))
+            .and(parse_column_name("platform").is_null());
         assert_eq!(expr, expected);
     }
 

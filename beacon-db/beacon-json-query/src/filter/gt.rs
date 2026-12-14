@@ -1,22 +1,20 @@
 use chrono::NaiveDateTime;
 use datafusion::{
-    arrow::datatypes::Schema,
-    execution::SessionState,
-    logical_expr::lit,
-    prelude::{lit_timestamp_nano, Expr},
+    arrow::datatypes::Schema, execution::SessionState, logical_expr::lit, prelude::Expr,
 };
 
-use crate::filter::try_coerce_number_to_schema;
-
-use super::{get_column_type, parse_column_name};
+use super::{
+    get_column_type, parse_column_name, timestamp_literal, try_coerce_number_to_schema,
+    FilterNumber,
+};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Gt {
     Number {
         #[serde(alias = "for_query_parameter")]
         column: String,
-        gt: f64,
+        gt: FilterNumber,
     },
     Timestamp {
         #[serde(alias = "for_query_parameter")]
@@ -38,23 +36,20 @@ impl Gt {
     ) -> datafusion::error::Result<Expr> {
         match self {
             Gt::Number { gt, column } => {
-                let column_type = get_column_type(schema, &column);
-                let column = parse_column_name(&column);
+                let column_type = get_column_type(schema, column);
+                let column = parse_column_name(column);
 
                 match column_type {
-                    Some(dtype) => {
-                        let coerced_lit = try_coerce_number_to_schema(*gt, &dtype);
-                        Ok(column.gt(coerced_lit))
-                    }
-                    None => Ok(column.gt(lit(*gt))),
+                    Some(dtype) => Ok(column.gt(try_coerce_number_to_schema(gt, &dtype))),
+                    None => Ok(column.gt(gt.to_expr())),
                 }
             }
             Gt::Timestamp { gt, column } => {
-                let column = parse_column_name(&column);
-                Ok(column.gt(lit_timestamp_nano(gt.timestamp_nanos())))
+                let column = parse_column_name(column);
+                Ok(column.gt(timestamp_literal(gt)?))
             }
             Gt::String { gt, column } => {
-                let column = parse_column_name(&column);
+                let column = parse_column_name(column);
                 Ok(column.gt(lit(gt)))
             }
         }

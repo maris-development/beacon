@@ -18,6 +18,7 @@ const ST_GEOM_FROM_GEOJSON: &str = "st_geomfromgeojson";
 const ST_WITHIN: &str = "st_within";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GeoJsonFilter {
     #[serde(alias = "longitude_query_parameter")]
     longitude_column: String,

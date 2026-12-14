@@ -1,17 +1,20 @@
-use datafusion::prelude::{lit, lit_timestamp_nano};
+use datafusion::prelude::lit;
 
-use crate::filter::{get_column_type, parse_column_name};
+use super::{
+    get_column_type, parse_column_name, timestamp_literal, try_coerce_number_to_schema,
+    FilterNumber,
+};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Between {
     Number {
         #[serde(alias = "for_query_parameter")]
         column: String,
         #[serde(alias = "min", alias = "low")]
-        gt_eq: f64,
+        gt_eq: FilterNumber,
         #[serde(alias = "max", alias = "high")]
-        lt_eq: f64,
+        lt_eq: FilterNumber,
     },
     Timestamp {
         #[serde(alias = "for_query_parameter")]
@@ -43,18 +46,15 @@ impl Between {
                 gt_eq,
                 lt_eq,
             } => {
-                let column_type = get_column_type(schema, &column);
-                let column = parse_column_name(&column);
+                let column_type = get_column_type(schema, column);
+                let column = parse_column_name(column);
 
                 match column_type {
-                    Some(dtype) => {
-                        let coerced_lit =
-                            crate::filter::try_coerce_number_to_schema(*gt_eq, &dtype);
-                        let coerced_lit2 =
-                            crate::filter::try_coerce_number_to_schema(*lt_eq, &dtype);
-                        Ok(column.between(coerced_lit, coerced_lit2))
-                    }
-                    None => Ok(column.between(lit(*gt_eq), lit(*lt_eq))),
+                    Some(dtype) => Ok(column.between(
+                        try_coerce_number_to_schema(gt_eq, &dtype),
+                        try_coerce_number_to_schema(lt_eq, &dtype),
+                    )),
+                    None => Ok(column.between(gt_eq.to_expr(), lt_eq.to_expr())),
                 }
             }
             Between::Timestamp {
@@ -62,18 +62,15 @@ impl Between {
                 gt_eq,
                 lt_eq,
             } => {
-                let column = super::parse_column_name(column);
-                Ok(column.between(
-                    lit_timestamp_nano(gt_eq.timestamp_nanos()),
-                    lit_timestamp_nano(lt_eq.timestamp_nanos()),
-                ))
+                let column = parse_column_name(column);
+                Ok(column.between(timestamp_literal(gt_eq)?, timestamp_literal(lt_eq)?))
             }
             Between::String {
                 column,
                 gt_eq,
                 lt_eq,
             } => {
-                let column = super::parse_column_name(column);
+                let column = parse_column_name(column);
                 Ok(column.between(lit(gt_eq), lit(lt_eq)))
             }
         }

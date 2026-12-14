@@ -177,10 +177,17 @@ pub enum Sort {
 }
 
 impl Sort {
+    /// The column name, as the client wrote it.
+    pub fn column(&self) -> &str {
+        match self {
+            Sort::Asc(column) | Sort::Desc(column) => column,
+        }
+    }
+
     pub fn to_expr(&self) -> SortExpr {
         match self {
-            Sort::Asc(column) => SortExpr::new(col(column), true, false),
-            Sort::Desc(column) => SortExpr::new(col(column), false, false),
+            Sort::Asc(column) => SortExpr::new(column_name(column), true, false),
+            Sort::Desc(column) => SortExpr::new(column_name(column), false, false),
         }
     }
 }
@@ -202,9 +209,15 @@ mod tests {
     #[test]
     fn untagged_select_items_match_by_shape() {
         assert!(matches!(select(r#""depth""#), Select::ColumnName(name) if name == "depth"));
-        assert!(matches!(select(r#"{"column": "depth"}"#), Select::Column { .. }));
+        assert!(matches!(
+            select(r#"{"column": "depth"}"#),
+            Select::Column { .. }
+        ));
         // The legacy `column_name` spelling is still accepted.
-        assert!(matches!(select(r#"{"column_name": "depth"}"#), Select::Column { .. }));
+        assert!(matches!(
+            select(r#"{"column_name": "depth"}"#),
+            Select::Column { .. }
+        ));
         assert!(matches!(
             select(r#"{"function": "abs", "args": ["depth"]}"#),
             Select::Function { .. }
@@ -222,7 +235,10 @@ mod tests {
         );
         let mut columns = vec![];
         item.collect_columns(&mut columns);
-        assert_eq!(columns, vec!["depth".to_string(), "temperature".to_string()]);
+        assert_eq!(
+            columns,
+            vec!["depth".to_string(), "temperature".to_string()]
+        );
     }
 
     /// A literal contributes no column to the pushdown projection — it must not
@@ -296,11 +312,23 @@ mod tests {
     /// The body rejects an unknown key, so a typo is an error and not a dropped part of the query.
     #[test]
     fn a_query_body_keeps_its_fields_and_rejects_typos() {
-        let body: QueryBody = serde_json::from_str(r#"{"select": ["depth"], "limit": 10}"#).unwrap();
+        let body: QueryBody =
+            serde_json::from_str(r#"{"select": ["depth"], "limit": 10}"#).unwrap();
         assert_eq!(body.limit, Some(10));
         assert!(body.from.is_none());
 
-        assert!(serde_json::from_str::<QueryBody>(r#"{"select": ["depth"], "limmit": 10}"#).is_err());
+        assert!(
+            serde_json::from_str::<QueryBody>(r#"{"select": ["depth"], "limmit": 10}"#).is_err()
+        );
+    }
+
+    /// A sort column keeps its case and its dots, like a select column.
+    #[test]
+    fn sort_columns_keep_case_and_dots() {
+        let sort = Sort::Asc("Depth".to_string()).to_expr();
+        assert_eq!(sort.expr, col(Column::from_name("Depth")));
+        let sort = Sort::Desc("sea.level".to_string()).to_expr();
+        assert_eq!(sort.expr, col(Column::from_name("sea.level")));
     }
 
     /// The direction takes any case, so `asc` and `DESC` sort like `Asc` and `Desc`.

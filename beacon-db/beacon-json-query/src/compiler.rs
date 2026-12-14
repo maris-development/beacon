@@ -10,8 +10,8 @@ use datafusion::{
         DFSchema,
     },
     execution::SessionState,
-    logical_expr::{ExprSchemable, LogicalPlan},
-    prelude::{Expr, SessionContext},
+    logical_expr::{ExprSchemable, LogicalPlan, Operator},
+    prelude::{lit, Expr, SessionContext},
 };
 
 use crate::{QueryBody, Select};
@@ -36,20 +36,21 @@ impl Default for JsonQueryOptions {
 
 /// Compile a JSON query body into a DataFusion `LogicalPlan`.
 pub async fn compile_json_query(
-    query_body: QueryBody,
+    mut query_body: QueryBody,
     session: &SessionContext,
     options: &JsonQueryOptions,
 ) -> anyhow::Result<LogicalPlan> {
     let enable_pushdown_projection = options.enable_pushdown_projection;
-    let from = query_body
-        .from
-        .unwrap_or_else(|| crate::from::From::Table(options.default_table.clone()));
+    let from = match query_body.from.take() {
+        Some(from) => from,
+        None => crate::from::From::Table(options.default_table.clone()),
+    };
 
-    let filters: Vec<_> = query_body
-        .filter
-        .into_iter()
-        .chain(query_body.filters.into_iter().flatten())
-        .collect();
+    let mut filters: Vec<_> = query_body.filter.take().into_iter().collect();
+    if let Some(legacy) = query_body.filters.take() {
+        filters.extend(legacy);
+    }
+    crate::filter::check_filter_terms(&filters)?;
 
     let session_state = session.state();
 
@@ -60,34 +61,29 @@ pub async fn compile_json_query(
     let aliases = filter_aliases(&query_body.select, &filter_columns, &session_state)?;
 
     let mut builder = if enable_pushdown_projection {
-        let mut all_columns = vec![];
-        for select in &query_body.select {
-            select.collect_columns(&mut all_columns);
-        }
-        // A filter and a distinct can read a column that the select leaves out.
-        // The select already collects the columns behind an alias.
-        all_columns.extend(
-            filter_columns
-                .into_iter()
-                .filter(|column| !aliases.iter().any(|(alias, _)| alias == column)),
-        );
-        if let Some(distinct) = &query_body.distinct {
-            for select in distinct.on.iter().chain(&distinct.select) {
-                select.collect_columns(&mut all_columns);
-            }
-        }
-
+        let all_columns = pushdown_columns(&query_body, filter_columns, &aliases);
         from.init_builder(session, Some(&all_columns)).await?
     } else {
         from.init_builder(session, None).await?
     };
 
     // Filter before the projection, so the filter sees every source column and every alias.
+    // One balanced conjunction keeps the plan and the expression shallow.
     let df_schema = builder.schema().clone();
     let schema = filter_schema(&df_schema, &aliases)?;
+    let mut predicates = Vec::with_capacity(filters.len());
     for filter in &filters {
-        let predicate = resolve_aliases(filter.parse(&session_state, &schema)?, &aliases)?;
-        builder = builder.filter(predicate)?;
+        predicates.push(resolve_aliases(
+            filter.parse(&session_state, &schema)?,
+            &aliases,
+        )?);
+    }
+    if !predicates.is_empty() {
+        builder = builder.filter(crate::filter::balanced_tree(
+            predicates,
+            Operator::And,
+            lit(true),
+        ))?;
     }
 
     let select_exprs = query_body
@@ -129,6 +125,48 @@ pub async fn compile_json_query(
 
     let plan = builder.build()?;
     Ok(plan)
+}
+
+/// The source columns that the scan must keep when the compiler pushes the projection down.
+fn pushdown_columns(
+    query_body: &QueryBody,
+    filter_columns: Vec<String>,
+    aliases: &[(String, Expr)],
+) -> Vec<String> {
+    let mut all_columns = vec![];
+    for select in &query_body.select {
+        select.collect_columns(&mut all_columns);
+    }
+    // A filter, a distinct and a sort can read a column that the select leaves out.
+    // The select already collects the columns behind an alias.
+    for column in filter_columns {
+        if !is_alias(aliases, &column) {
+            all_columns.push(column);
+        }
+    }
+    if let Some(distinct) = &query_body.distinct {
+        for select in distinct.on.iter().chain(&distinct.select) {
+            select.collect_columns(&mut all_columns);
+        }
+    }
+    if let Some(sort_by) = &query_body.sort_by {
+        for sort in sort_by {
+            let column = sort.column();
+            if !is_alias(aliases, column) && !all_columns.contains(&column.to_string()) {
+                all_columns.push(column.to_string());
+            }
+        }
+    }
+    all_columns
+}
+
+fn is_alias(aliases: &[(String, Expr)], column: &str) -> bool {
+    for (alias, _) in aliases {
+        if alias == column {
+            return true;
+        }
+    }
+    false
 }
 
 /// The select aliases that a filter names, each with the unaliased expression it stands for.
@@ -324,6 +362,101 @@ mod tests {
             rows,
             vec![20],
             "the filter reads depth, not the source temperature"
+        );
+    }
+
+    fn depth_filters(count: usize) -> Vec<serde_json::Value> {
+        let mut filters = vec![];
+        for _ in 0..count {
+            filters.push(json!({"column": "depth", "gt_eq": 0}));
+        }
+        filters
+    }
+
+    async fn compile_error(body: serde_json::Value) -> String {
+        let body: QueryBody = serde_json::from_value(body).expect("body should deserialize");
+        compile_json_query(body, &session(), &JsonQueryOptions::default())
+            .await
+            .expect_err("the query must be refused")
+            .to_string()
+    }
+
+    /// A flat list past the term limit is refused before DataFusion plans it.
+    #[tokio::test]
+    async fn a_filter_list_past_the_term_limit_is_refused() {
+        let error = compile_error(json!({
+            "select": ["depth"],
+            "from": "t",
+            "filter": {"and": depth_filters(5000)}
+        }))
+        .await;
+        assert!(error.contains("limit"), "{error}");
+
+        let error = compile_error(json!({
+            "select": ["depth"],
+            "from": "t",
+            "filters": depth_filters(crate::filter::MAX_FILTER_TERMS + 1)
+        }))
+        .await;
+        assert!(error.contains("limit"), "{error}");
+    }
+
+    /// A query at the term limit plans and runs on a server thread (16 MiB stack).
+    #[test]
+    fn a_filter_list_at_the_term_limit_runs_on_a_server_thread() {
+        let worker = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(run_filter_list_at_the_limit)
+            .unwrap();
+        assert_eq!(worker.join().unwrap(), vec![0, 5, 20]);
+    }
+
+    fn run_filter_list_at_the_limit() -> Vec<i32> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(depths(json!({
+            "select": ["depth"],
+            "from": "t",
+            "filters": depth_filters(crate::filter::MAX_FILTER_TERMS),
+            "sort_by": [{"Asc": "depth"}]
+        })))
+    }
+
+    /// The legacy `filters` list becomes one filter node, not a chain of nodes.
+    #[tokio::test]
+    async fn a_legacy_filter_list_runs_as_one_filter() {
+        let session = session();
+        let plan = plan(
+            &session,
+            json!({"select": ["depth"], "from": "t", "filters": depth_filters(200)}),
+        )
+        .await;
+        let display = plan.display_indent().to_string();
+        assert_eq!(display.matches("Filter:").count(), 1, "{display}");
+
+        let rows = depths(json!({
+            "select": ["depth"],
+            "from": "t",
+            "filters": depth_filters(200),
+            "sort_by": [{"Asc": "depth"}]
+        }))
+        .await;
+        assert_eq!(rows, vec![0, 5, 20]);
+    }
+
+    /// The scan keeps a sort column that the select leaves out.
+    #[test]
+    fn pushdown_columns_keep_the_sort_columns() {
+        let body: QueryBody = serde_json::from_value(json!({
+            "select": ["depth"],
+            "from": "t",
+            "sort_by": [{"Desc": "temperature"}, {"Asc": "depth"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            pushdown_columns(&body, vec![], &[]),
+            vec!["depth".to_string(), "temperature".to_string()]
         );
     }
 

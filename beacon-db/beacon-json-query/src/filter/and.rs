@@ -1,6 +1,7 @@
 use datafusion::{
     arrow::datatypes::Schema,
     execution::SessionState,
+    logical_expr::Operator,
     prelude::{lit, Expr},
 };
 
@@ -16,11 +17,10 @@ impl And {
         session_state: &SessionState,
         schema: &Schema,
     ) -> datafusion::error::Result<Expr> {
-        self.0
-            .iter()
-            .map(|f| f.parse(session_state, schema))
-            .fold(Ok(lit(true)), |acc, expr| {
-                acc.and_then(|acc| expr.map(|expr| acc.and(expr)))
-            })
+        let mut exprs = Vec::with_capacity(self.0.len());
+        for filter in &self.0 {
+            exprs.push(filter.parse(session_state, schema)?);
+        }
+        Ok(super::balanced_tree(exprs, Operator::And, lit(true)))
     }
 }

@@ -74,7 +74,10 @@ impl UniqueValuesExec {
                 ))
             })?;
 
-            columns_to_track_indices.push(index);
+            // The handle keeps one collector per column, so a repeated name counts once.
+            if !columns_to_track_indices.contains(&index) {
+                columns_to_track_indices.push(index);
+            }
         }
 
         let handle_collection = UniqueValuesHandleCollection::new();
@@ -99,7 +102,8 @@ impl UniqueValuesExec {
         datafusion::physical_plan::PlanProperties::new(
             eq_properties,                       // Equivalence Properties
             input.output_partitioning().clone(), // Output Partitioning
-            datafusion::physical_plan::execution_plan::EmissionType::Final, // Emission Type
+            // The node forwards each batch as it arrives.
+            input.pipeline_behavior(),
             input.boundedness(),
         )
     }
@@ -284,8 +288,7 @@ fn merge_column_value_sets(
         | DataType::Date64
         | DataType::Time64(_)
         | DataType::Timestamp(_, _)
-        | DataType::Duration(_)
-        | DataType::Interval(_) => merge_values!(i64),
+        | DataType::Duration(_) => merge_values!(i64),
         DataType::UInt8 => merge_values!(u8),
         DataType::UInt16 => merge_values!(u16),
         DataType::UInt32 => merge_values!(u32),
@@ -365,8 +368,7 @@ impl UniqueValuesHandle {
             | DataType::Date64
             | DataType::Time64(_)
             | DataType::Timestamp(_, _)
-            | DataType::Duration(_)
-            | DataType::Interval(_) => {
+            | DataType::Duration(_) => {
                 Ok(Box::new(UniqueColumnValues::<i64> { values: Vec::new() }))
             }
             DataType::UInt8 => Ok(Box::new(UniqueColumnValues::<u8> { values: Vec::new() })),
@@ -504,14 +506,16 @@ impl UniqueValueStream {
         unique_values: &mut ColumnValueMap,
     ) -> Result<()> {
         let schema = batch.schema();
-        for &col_idx in projection {
+        // The handle holds one collector per tracked column, in projection order. A batch field
+        // can differ from the plan field in metadata or nullability, so the lookup uses the slot.
+        for (slot, &col_idx) in projection.iter().enumerate() {
             let field = schema.field(col_idx);
-            let field_name = field.name().clone();
-            let column_values_any = unique_values.get_mut(field).ok_or_else(|| {
-                DataFusionError::Internal(format!(
-                    "Unique values handle missing column {field_name}"
-                ))
-            })?;
+            let Some((_, column_values_any)) = unique_values.get_index_mut(slot) else {
+                return Err(DataFusionError::Internal(format!(
+                    "Unique values handle missing column {}",
+                    field.name()
+                )));
+            };
             Self::collect_column_values(field, batch.column(col_idx).clone(), column_values_any)?;
         }
         Ok(())
@@ -990,6 +994,64 @@ mod tests {
             .downcast_ref::<UniqueColumnValues<i32>>()
             .unwrap();
         assert_eq!(depth_values.values, vec![3, 5, 7]);
+    }
+
+    /// A batch field with other metadata than the plan field still reaches its collector.
+    #[tokio::test]
+    async fn batch_fields_with_other_metadata_are_collected() {
+        let plan_depth = Arc::new(Field::new("depth", DataType::Int32, true));
+        let batch_schema = Arc::new(Schema::new(vec![
+            Field::new("station", DataType::Utf8, true),
+            Field::new("depth", DataType::Int32, false).with_metadata(
+                std::collections::HashMap::from([("units".to_string(), "m".to_string())]),
+            ),
+        ]));
+        let batch = RecordBatch::try_new(
+            batch_schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["A", "B"])),
+                Arc::new(Int32Array::from(vec![4, 2])),
+            ],
+        )
+        .unwrap();
+        let exec = TestMemoryExec::try_new(&[vec![batch]], batch_schema, None).unwrap();
+        let input_stream = exec.execute(0, SessionContext::new().task_ctx()).unwrap();
+        let handle = Arc::new(UniqueValuesHandle::try_new(&[plan_depth]).unwrap());
+        let stream: SendableRecordBatchStream =
+            Box::pin(UniqueValueStream::new(input_stream, handle.clone(), vec![1]));
+        common::collect(stream).await.expect("collect stream");
+
+        let guard = handle.unique_column_values.lock();
+        let (_, values) = guard.get_index(0).unwrap();
+        let depths = values
+            .as_any()
+            .downcast_ref::<UniqueColumnValues<i32>>()
+            .unwrap();
+        assert_eq!(depths.values, vec![2, 4]);
+    }
+
+    /// The node forwards batches, so it keeps the emission type of its input.
+    #[test]
+    fn unique_values_exec_keeps_the_input_emission_type() {
+        let schema = build_schema();
+        let input: Arc<dyn ExecutionPlan> =
+            Arc::new(TestMemoryExec::try_new(&[vec![]], schema, None).unwrap());
+        let (plan, _) = UniqueValuesExec::new(input.clone(), vec!["depth".to_string()]).unwrap();
+        assert_eq!(
+            plan.properties().emission_type,
+            input.properties().emission_type
+        );
+    }
+
+    /// An Interval column has no collector, so the handle refuses it at once.
+    #[test]
+    fn interval_columns_are_refused_when_the_handle_is_made() {
+        let field = Arc::new(Field::new(
+            "gap",
+            DataType::Interval(arrow::datatypes::IntervalUnit::MonthDayNano),
+            true,
+        ));
+        assert!(UniqueValuesHandle::try_new(&[field]).is_err());
     }
 
     #[test]

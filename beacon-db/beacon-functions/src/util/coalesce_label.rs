@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, StringBuilder, UInt8Builder};
+use arrow::array::{ArrayRef, StringBuilder};
 use arrow::datatypes::DataType as ArrowDataType;
 use datafusion::arrow::array::Array;
 use datafusion::common::Result;
@@ -44,17 +44,20 @@ impl ScalarUDFImpl for CoalesceLabel {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.args.len() % 2 != 0 {
+            return Err(datafusion::common::DataFusionError::Execution(format!(
+                "coalesce_label takes (column, label) pairs, got {} arguments",
+                args.args.len()
+            )));
+        }
         let mut labels = vec![];
-        // Convert any scalars to arrays, then collect an ArrayRef per arg
         let mut arrays: Vec<ArrayRef> = vec![];
         for idx in 0..args.args.len() / 2 {
             let col = &args.args[idx * 2];
             let label = &args.args[idx * 2 + 1];
 
-            // Convert the column to an ArrayRef
             arrays.push(col.to_array(args.number_rows)?);
 
-            // Convert the label to a StringBuilder
             if let PhysicalColumnarValue::Scalar(ScalarValue::Utf8(Some(label_str))) = label {
                 labels.push(label_str.clone());
             } else {
@@ -64,22 +67,24 @@ impl ScalarUDFImpl for CoalesceLabel {
             }
         }
 
-        let mut index: Vec<Option<u8>> = vec![None; args.number_rows];
-        for x in 0..arrays.len() {
-            // Each pair of args should be a column and a label
-            let col_arr = &arrays[x];
-            let nulls = col_arr.nulls();
-            if let Some(nulls) = nulls {
-                nulls.iter().enumerate().for_each(|(i, is_not_null)| {
-                    if is_not_null {
-                        // If the column is not null, set the index to the label index
-                        index[i] = Some(x as u8);
+        let mut index: Vec<Option<usize>> = vec![None; args.number_rows];
+        for (x, col_arr) in arrays.iter().enumerate() {
+            // Logical nulls also cover a NULL literal and null dictionary values.
+            match col_arr.logical_nulls() {
+                Some(nulls) => {
+                    for (i, is_valid) in nulls.iter().enumerate() {
+                        // The first non-null column keeps the row.
+                        if is_valid && index[i].is_none() {
+                            index[i] = Some(x);
+                        }
                     }
-                });
-            } else {
-                // If there are no nulls, set the index for all rows
-                for i in 0..col_arr.len() {
-                    index[i] = Some(x as u8);
+                }
+                None => {
+                    for slot in index.iter_mut() {
+                        if slot.is_none() {
+                            *slot = Some(x);
+                        }
+                    }
                 }
             }
         }
@@ -87,12 +92,9 @@ impl ScalarUDFImpl for CoalesceLabel {
         let mut label_array_builder =
             StringBuilder::with_capacity(args.number_rows, args.number_rows * 4);
         for i in index {
-            if let Some(idx) = i {
-                // If we have a valid index, append the corresponding label
-                label_array_builder.append_value(&labels[idx as usize]);
-            } else {
-                // If no valid index, append null
-                label_array_builder.append_null();
+            match i {
+                Some(idx) => label_array_builder.append_value(&labels[idx]),
+                None => label_array_builder.append_null(),
             }
         }
 
@@ -154,13 +156,9 @@ mod tests {
         assert!(call(vec![col0, bad_label], 1).is_err());
     }
 
-    /// SUSPECTED BUG: the doc comment says "the label corresponding to the first
-    /// non-null column", but the implementation overwrites the chosen index for
-    /// every non-null column in ascending order, so the *last* non-null column's
-    /// label wins. This test pins the ACTUAL (last-non-null) behaviour; if the
-    /// intent is truly "first", `invoke_with_args` has an ordering bug.
+    /// The label of the first non-null column wins.
     #[test]
-    fn multiple_non_null_columns_currently_pick_the_last_not_the_first() {
+    fn multiple_non_null_columns_pick_the_first() {
         // Row 0: both columns non-null. Row 1: only the first is non-null.
         let col0 = ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(1), Some(1)])));
         let col1 = ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(2), None])));
@@ -169,11 +167,42 @@ mod tests {
             2,
         )
         .unwrap();
-        assert_eq!(
-            out.value(0),
-            "second",
-            "both non-null: the LAST non-null column's label wins (contradicts the doc's 'first')"
-        );
+        assert_eq!(out.value(0), "first", "both non-null: the first label wins");
         assert_eq!(out.value(1), "first", "only the first column is non-null here");
+    }
+
+    /// A NULL literal column has no null buffer, but it is null for every row.
+    #[test]
+    fn a_null_literal_column_counts_as_null() {
+        let null_col = ColumnarValue::Scalar(ScalarValue::Null);
+        let col1 = ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(2)])));
+        let out = call(
+            vec![null_col, utf8_scalar("none"), col1, utf8_scalar("second")],
+            1,
+        )
+        .unwrap();
+        assert_eq!(out.value(0), "second");
+    }
+
+    /// An odd argument count leaves a column without a label.
+    #[test]
+    fn an_odd_argument_count_is_an_error() {
+        let col0 = ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(1)])));
+        let col1 = ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(2)])));
+        assert!(call(vec![col0, utf8_scalar("a"), col1], 1).is_err());
+    }
+
+    /// More than 256 pairs still map each row to its own label.
+    #[test]
+    fn more_than_256_pairs_keep_the_right_label() {
+        let mut args = vec![];
+        for _ in 0..300 {
+            args.push(ColumnarValue::Scalar(ScalarValue::Int32(None)));
+            args.push(utf8_scalar("null"));
+        }
+        args.push(ColumnarValue::Array(Arc::new(Int32Array::from(vec![Some(1)]))));
+        args.push(utf8_scalar("last"));
+        let out = call(args, 1).unwrap();
+        assert_eq!(out.value(0), "last");
     }
 }
