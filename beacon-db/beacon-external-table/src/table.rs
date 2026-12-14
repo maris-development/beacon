@@ -114,12 +114,15 @@ impl ExternalTable {
             .collect()
     }
 
-    /// Whether `path` is below one of the table prefixes. A change to such a
-    /// path makes the file list of the table stale.
+    /// Whether `path` is one of the table prefixes or below one. A change to
+    /// such a path makes the file list of the table stale.
     pub fn covers(&self, path: &ObjectPath) -> bool {
-        self.prefixes()
-            .iter()
-            .any(|prefix| path_under_prefix(prefix, path))
+        for prefix in self.prefixes() {
+            if path_covered_by(&prefix, path) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Lists the files again, infers an inferred schema again and swaps in the new state.
@@ -255,6 +258,15 @@ fn path_under_prefix(prefix: &ObjectPath, path: &ObjectPath) -> bool {
         && prefix_parts.iter().zip(&path_parts).all(|(a, b)| a == b)
 }
 
+/// Whether a change to `path` touches the files below `prefix`.
+///
+/// A single-file table has the file itself as its prefix, so a path equal to a
+/// non-empty prefix counts too.
+fn path_covered_by(prefix: &ObjectPath, path: &ObjectPath) -> bool {
+    let is_the_prefix = path == prefix && prefix.parts().next().is_some();
+    is_the_prefix || path_under_prefix(prefix, path)
+}
+
 #[async_trait]
 impl TableProvider for ExternalTable {
     fn schema(&self) -> SchemaRef {
@@ -382,7 +394,7 @@ impl TableProvider for ExternalTable {
 
 #[cfg(test)]
 mod tests {
-    use super::path_under_prefix;
+    use super::{path_covered_by, path_under_prefix};
     use object_store::path::Path as ObjectPath;
 
     #[test]
@@ -410,6 +422,24 @@ mod tests {
             &ObjectPath::from("data/example")
         ));
         assert!(!path_under_prefix(&prefix, &ObjectPath::from("data")));
+    }
+
+    #[test]
+    fn a_single_file_prefix_covers_the_file() {
+        let file = ObjectPath::from("data/example/a.nc");
+        assert!(path_covered_by(&file, &file));
+        assert!(path_covered_by(
+            &ObjectPath::from("data"),
+            &ObjectPath::from("data/a.nc")
+        ));
+        assert!(!path_covered_by(
+            &file,
+            &ObjectPath::from("data/example/b.nc")
+        ));
+        assert!(!path_covered_by(
+            &ObjectPath::from(""),
+            &ObjectPath::from("")
+        ));
     }
 
     #[test]

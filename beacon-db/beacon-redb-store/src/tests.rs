@@ -62,6 +62,47 @@ async fn get_range_returns_slice() {
     assert_eq!(ranges[1].as_ref(), b"89");
 }
 
+/// A range that starts past the end is an error, as in `get_range`.
+#[tokio::test]
+async fn get_ranges_rejects_a_start_past_the_end() {
+    let (_dir, store) = store();
+    let path = Path::from("blob");
+    store.put(&path, "0123456789".into()).await.unwrap();
+
+    store.get_ranges(&path, &[20..30]).await.unwrap_err();
+    store.get_ranges(&path, &[0..2, 10..12]).await.unwrap_err();
+    // An end past the end is cut to the object, as in `get_range`.
+    let ranges = store.get_ranges(&path, &[8..20]).await.unwrap();
+    assert_eq!(ranges[0].as_ref(), b"89");
+}
+
+/// A copy or rename onto the same path keeps the object.
+#[tokio::test]
+async fn transfer_onto_itself_keeps_the_object() {
+    let (_dir, store) = store();
+    let path = Path::from("same");
+    store.put(&path, "payload".into()).await.unwrap();
+
+    store.rename(&path, &path).await.unwrap();
+    store.copy(&path, &path).await.unwrap();
+    let got = store.get(&path).await.unwrap().bytes().await.unwrap();
+    assert_eq!(got.as_ref(), b"payload");
+}
+
+/// A listing reads on the blocking pool, so it runs on a current-thread runtime.
+#[tokio::test(flavor = "current_thread")]
+async fn list_runs_off_the_async_thread() {
+    let (_dir, store) = store();
+    store.put(&Path::from("a/1"), "x".into()).await.unwrap();
+    store.put(&Path::from("a/b/2"), "y".into()).await.unwrap();
+
+    let all: Vec<_> = store.list(Some(&Path::from("a"))).try_collect().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let listing = store.list_with_delimiter(Some(&Path::from("a"))).await.unwrap();
+    assert_eq!(listing.objects.len(), 1);
+    assert_eq!(listing.common_prefixes, vec![Path::from("a/b")]);
+}
+
 #[tokio::test]
 async fn delete_then_get_is_not_found() {
     let (_dir, store) = store();
@@ -428,19 +469,6 @@ async fn rename_if_not_exists_rejects_existing_destination() {
     assert!(matches!(err, object_store::Error::AlreadyExists { .. }), "{err}");
     // The failed rename left the source in place.
     assert!(store.head(&from).await.unwrap().e_tag.is_some());
-}
-
-/// `get_ranges` clamps ranges to the object length instead of panicking, and an
-/// entirely out-of-bounds range yields an empty slice.
-#[tokio::test]
-async fn get_ranges_clamps_to_length() {
-    let (_dir, store) = store();
-    let path = Path::from("blob");
-    store.put(&path, "0123456789".into()).await.unwrap();
-
-    let ranges = store.get_ranges(&path, &[8..100, 50..60]).await.unwrap();
-    assert_eq!(ranges[0].as_ref(), b"89");
-    assert!(ranges[1].is_empty());
 }
 
 /// A `get` whose range starts beyond the object is a `Generic` error (mapped

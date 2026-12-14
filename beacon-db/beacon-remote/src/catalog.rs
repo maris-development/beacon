@@ -14,11 +14,12 @@ use std::sync::Arc;
 
 use arrow::array::{Array, StringArray};
 use async_trait::async_trait;
-use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::catalog::TableProvider;
+use datafusion::catalog::{CatalogProvider, SchemaProvider};
+use datafusion::common::TableReference;
 use datafusion::error::{DataFusionError, Result as DFResult};
-use datafusion_federation::sql::{RemoteTableRef, SQLFederationProvider, SQLTable, SQLTableSource};
 use datafusion_federation::FederatedTableProviderAdaptor;
+use datafusion_federation::sql::{RemoteTableRef, SQLFederationProvider, SQLTable, SQLTableSource};
 use parking_lot::Mutex;
 
 use super::connection::RemoteConnection;
@@ -54,8 +55,11 @@ impl RemoteCatalogProvider {
         let schemas = listing
             .into_iter()
             .map(|(schema, tables)| {
-                let provider =
-                    Arc::new(RemoteSchemaProvider::new(connection.clone(), schema.clone(), tables));
+                let provider = Arc::new(RemoteSchemaProvider::new(
+                    connection.clone(),
+                    schema.clone(),
+                    tables,
+                ));
                 (schema, provider)
             })
             .collect();
@@ -121,7 +125,7 @@ impl SchemaProvider for RemoteSchemaProvider {
         if let Some(cached) = self.cache.lock().get(name).cloned() {
             return Ok(Some(cached));
         }
-        let remote_table = format!("{}.{}", self.schema, name);
+        let remote_table = TableReference::partial(self.schema.as_str(), name);
         let provider = build_federated_provider(self.connection.clone(), remote_table)
             .await
             .map_err(|e| DataFusionError::External(format!("remote beacon catalog: {e}").into()))?;
@@ -137,15 +141,18 @@ impl SchemaProvider for RemoteSchemaProvider {
 /// attached catalog tables live only for the session.
 async fn build_federated_provider(
     connection: RemoteConnection,
-    remote_table: String,
+    table: TableReference,
 ) -> anyhow::Result<Arc<dyn TableProvider>> {
-    let schema = BeaconFlightSqlExecutor::fetch_schema(&connection, &remote_table)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to resolve remote table `{remote_table}`: {e}"))?;
+    // Quoted, so names with spaces, dots or capitals reach the remote unchanged.
+    let remote_table = table.to_quoted_string();
+    let schema = match BeaconFlightSqlExecutor::fetch_schema(&connection, &remote_table).await {
+        Ok(schema) => schema,
+        Err(e) => anyhow::bail!("failed to resolve remote table `{remote_table}`: {e}"),
+    };
 
     let executor = Arc::new(BeaconFlightSqlExecutor::new(connection.clone()));
     let provider = Arc::new(SQLFederationProvider::new(executor));
-    let table_ref = RemoteTableRef::try_from(remote_table.as_str())?;
+    let table_ref = RemoteTableRef::from(table);
 
     let definition = RemoteTableDefinition {
         name: remote_table.clone(),
@@ -216,9 +223,23 @@ mod tests {
 
     fn listing() -> BTreeMap<String, Vec<String>> {
         BTreeMap::from([
-            ("public".to_string(), vec!["obs".to_string(), "argo".to_string()]),
+            (
+                "public".to_string(),
+                vec!["obs".to_string(), "argo".to_string()],
+            ),
             ("system".to_string(), vec!["functions".to_string()]),
         ])
+    }
+
+    #[test]
+    fn a_remote_name_keeps_its_spaces_dots_and_capitals() {
+        // The quoted text goes to the remote and into the persisted definition.
+        for name in ["my table", "Obs", "a.b", "plain"] {
+            let table = TableReference::partial("Public", name);
+            let quoted = table.to_quoted_string();
+            let parsed = RemoteTableRef::try_from(quoted.as_str()).expect("quoted name parses");
+            assert_eq!(parsed.table_ref(), &table, "{quoted}");
+        }
     }
 
     #[test]

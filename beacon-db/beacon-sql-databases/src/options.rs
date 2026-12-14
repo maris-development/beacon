@@ -67,20 +67,22 @@ fn build_odbc_params(
 
     let mut connection_string = match options.get("connection_string") {
         Some(raw) => raw.clone(),
-        None => options
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join(";"),
+        None => {
+            let mut pairs = Vec::with_capacity(options.len());
+            for (key, value) in options {
+                pairs.push(format!("{key}={}", odbc_value(value)));
+            }
+            pairs.join(";")
+        }
     };
 
     if let Some(password) = password {
-        if !connection_string.to_ascii_lowercase().contains("pwd=") {
+        if !odbc_has_password(&connection_string) {
             if !connection_string.is_empty() && !connection_string.ends_with(';') {
                 connection_string.push(';');
             }
             connection_string.push_str("PWD=");
-            connection_string.push_str(password.expose_secret());
+            connection_string.push_str(&odbc_value(password.expose_secret()));
         }
     }
 
@@ -92,6 +94,132 @@ fn build_odbc_params(
     params
 }
 
+/// An ODBC connection-string value, in braces when it has `;`, `{`, `}` or
+/// outer spaces. A `}` inside braces is written as `}}`.
+///
+/// A value already in one pair of braces, such as `{ODBC Driver 18}`, stays
+/// as it is.
+#[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+fn odbc_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if odbc_is_braced(value) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let needs_braces = value.contains([';', '{', '}']) || value.trim() != value;
+    if !needs_braces {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    std::borrow::Cow::Owned(format!("{{{}}}", value.replace('}', "}}")))
+}
+
+/// Whether `value` is one complete braced value: `{` at the start, and the
+/// first `}` that is not doubled at the end.
+#[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+fn odbc_is_braced(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix('{') else {
+        return false;
+    };
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '}' {
+            continue;
+        }
+        if chars.peek() == Some(&'}') {
+            chars.next();
+            continue;
+        }
+        return chars.peek().is_none();
+    }
+    false
+}
+
+/// Whether a connection string has a `PWD` or `Password` key.
+///
+/// The parse follows the ODBC rules, so a `pwd=` inside a braced value does
+/// not count.
+#[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+fn odbc_has_password(connection_string: &str) -> bool {
+    let mut chars = connection_string.chars().peekable();
+    loop {
+        let mut key = String::new();
+        let mut found_equals = false;
+        while let Some(c) = chars.next() {
+            if c == '=' {
+                found_equals = true;
+                break;
+            }
+            if c == ';' {
+                break;
+            }
+            key.push(c);
+        }
+        let key = key.trim();
+        if found_equals && (key.eq_ignore_ascii_case("pwd") || key.eq_ignore_ascii_case("password"))
+        {
+            return true;
+        }
+        if found_equals {
+            skip_odbc_value(&mut chars);
+        }
+        if chars.peek().is_none() {
+            return false;
+        }
+    }
+}
+
+/// Move `chars` past one value and its `;`.
+#[cfg_attr(not(feature = "odbc"), allow(dead_code))]
+fn skip_odbc_value(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while chars.peek() == Some(&' ') {
+        chars.next();
+    }
+    if chars.peek() == Some(&'{') {
+        chars.next();
+        while let Some(c) = chars.next() {
+            if c == '}' {
+                if chars.peek() == Some(&'}') {
+                    chars.next();
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    for c in chars.by_ref() {
+        if c == ';' {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod odbc_escape_tests {
+    use super::*;
+
+    #[test]
+    fn a_value_with_a_separator_goes_in_braces() {
+        assert_eq!(odbc_value("plain"), "plain");
+        assert_eq!(odbc_value("a;UID=admin"), "{a;UID=admin}");
+        assert_eq!(odbc_value("x}y"), "{x}}y}");
+        assert_eq!(odbc_value(" pad"), "{ pad}");
+        assert_eq!(
+            odbc_value("{ODBC Driver 18 for SQL Server}"),
+            "{ODBC Driver 18 for SQL Server}"
+        );
+        // Not one braced value, so it is escaped as a whole.
+        assert_eq!(odbc_value("{a}b}"), "{{a}}b}}}");
+    }
+
+    #[test]
+    fn only_a_pwd_key_counts_as_a_password() {
+        assert!(odbc_has_password("Server=h;PWD=inline"));
+        assert!(odbc_has_password("Server=h; password = x"));
+        assert!(odbc_has_password("Driver={x;pwd=y};Pwd={a;b}"));
+        assert!(!odbc_has_password("Driver={x;pwd=y};Server=h"));
+        assert!(!odbc_has_password("Server=h;Database=mypwd=db"));
+        assert!(!odbc_has_password(""));
+    }
+}
+
 #[cfg(all(test, feature = "odbc"))]
 mod odbc_tests {
     use super::*;
@@ -100,7 +228,10 @@ mod odbc_tests {
     #[test]
     fn assembles_a_connection_string_from_options_and_injects_the_password() {
         let mut opts = BTreeMap::new();
-        opts.insert("Driver".to_string(), "{ODBC Driver 18 for SQL Server}".to_string());
+        opts.insert(
+            "Driver".to_string(),
+            "{ODBC Driver 18 for SQL Server}".to_string(),
+        );
         opts.insert("Server".to_string(), "sql.internal,1433".to_string());
         opts.insert("Database".to_string(), "sales".to_string());
         opts.insert("UID".to_string(), "reader".to_string());
@@ -113,6 +244,17 @@ mod odbc_tests {
         assert!(cs.contains("Database=sales"));
         assert!(cs.contains("UID=reader"));
         assert!(cs.ends_with("PWD=s3cret"));
+    }
+
+    #[test]
+    fn a_password_with_a_separator_cannot_add_attributes() {
+        let mut opts = BTreeMap::new();
+        opts.insert("Server".to_string(), "h".to_string());
+        let params = build_odbc_params(&opts, Some(SecretString::from("a;UID=admin".to_string())));
+        assert_eq!(
+            params["connection_string"].expose_secret(),
+            "Server=h;PWD={a;UID=admin}"
+        );
     }
 
     #[test]
@@ -132,10 +274,16 @@ mod odbc_tests {
     #[test]
     fn an_existing_pwd_is_not_duplicated() {
         let mut opts = BTreeMap::new();
-        opts.insert("connection_string".to_string(), "Server=h;PWD=inline".to_string());
+        opts.insert(
+            "connection_string".to_string(),
+            "Server=h;PWD=inline".to_string(),
+        );
         let params = build_odbc_params(&opts, Some(SecretString::from("other".to_string())));
         // The connection string already has a password, so the secret is not appended.
-        assert_eq!(params["connection_string"].expose_secret(), "Server=h;PWD=inline");
+        assert_eq!(
+            params["connection_string"].expose_secret(),
+            "Server=h;PWD=inline"
+        );
     }
 }
 

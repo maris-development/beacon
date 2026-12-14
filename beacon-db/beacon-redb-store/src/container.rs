@@ -156,8 +156,19 @@ impl Container {
     /// Re-map after the file has grown, so subsequent reads see new extents.
     fn remap(&self) -> io::Result<()> {
         let new = Self::map_file(&self.file)?;
-        *self.map.write().unwrap() = Arc::new(new);
+        self.install_map(new);
         Ok(())
+    }
+
+    /// Store `new` as the current mapping only when it is larger.
+    ///
+    /// Two remaps can race. The file only grows, so a smaller mapping is an
+    /// older one, and it must not replace a mapping that covers newer extents.
+    fn install_map(&self, new: Mmap) {
+        let mut current = self.map.write().unwrap();
+        if new.len() > current.len() {
+            *current = Arc::new(new);
+        }
     }
 
     /// Persist the superblock to the next slot and fsync. Also flushes any blob
@@ -486,4 +497,32 @@ fn checksum(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stale, smaller mapping from a slower remap must not replace a newer one.
+    #[test]
+    fn an_older_smaller_map_does_not_replace_a_newer_one() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let container = Container::open(dir.path().join("beacon.db")).expect("open");
+        let first = container
+            .heap_write(&[Bytes::from_static(b"a")])
+            .expect("write");
+
+        // The map of the file as it was before the second write.
+        let stale = Container::map_file(&container.file).expect("map");
+
+        let blob = Bytes::from(vec![7u8; 1 << 20]);
+        let second = container
+            .heap_write(std::slice::from_ref(&blob))
+            .expect("write");
+        container.install_map(stale);
+
+        let read = container.read_extents(&[first, second]);
+        assert_eq!(read[0].as_ref(), b"a");
+        assert_eq!(read[1].as_ref(), blob.as_ref());
+    }
 }

@@ -6,9 +6,10 @@
 //! and the built-in `file://`). On a lookup **miss** for a
 //! supported remote scheme (`s3`/`gs`/`az`/`http`…), it builds the backing
 //! store from the environment, layering in credentials from a matching
-//! [`Secret`] (see [`crate::secrets`]), caches it in the inner registry, and
-//! returns it. Subsequent lookups hit the cache.
+//! [`Secret`] (see [`crate::secrets`]), caches it, and returns it. Subsequent
+//! lookups hit the cache until a secret is added or removed.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,6 +21,8 @@ use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
 use object_store::gcp::{GoogleCloudStorageBuilder, GoogleConfigKey};
 use object_store::http::HttpBuilder;
 use object_store::local::LocalFileSystem;
+use object_store::{ClientConfigKey, ClientOptions};
+use parking_lot::RwLock;
 use url::Url;
 
 use crate::secrets::{Secret, SecretStore};
@@ -28,8 +31,18 @@ use crate::secrets::{Secret, SecretStore};
 /// credentials from an in-memory [`SecretStore`].
 pub struct LazyObjectStoreRegistry {
     inner: DefaultObjectStoreRegistry,
+    /// The stores built on a miss, by store key, with the secret generation
+    /// they were built from. A store from an older generation is rebuilt, so
+    /// CREATE SECRET and DROP SECRET apply to the next query.
+    lazy: RwLock<HashMap<Url, LazyStore>>,
     secrets: Arc<SecretStore>,
     local_files: LocalFiles,
+}
+
+/// A store built on a miss, see [`LazyObjectStoreRegistry::lazy`].
+struct LazyStore {
+    generation: u64,
+    store: Arc<dyn ObjectStore>,
 }
 
 /// What a `file://` URL reaches.
@@ -51,6 +64,7 @@ impl LazyObjectStoreRegistry {
     pub fn new(secrets: Arc<SecretStore>) -> Self {
         Self {
             inner: DefaultObjectStoreRegistry::new(),
+            lazy: RwLock::new(HashMap::new()),
             secrets,
             local_files: LocalFiles::WholeDisk,
         }
@@ -113,12 +127,24 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
         url: &Url,
         store: Arc<dyn ObjectStore>,
     ) -> Option<Arc<dyn ObjectStore>> {
-        self.inner.register_store(url, store)
+        // An explicit store replaces a lazily built one for the same key.
+        let lazy = self.lazy.write().remove(&store_key_url(url));
+        let previous = self.inner.register_store(url, store);
+        match previous {
+            Some(previous) => Some(previous),
+            None => lazy.map(lazy_store_handle),
+        }
+    }
+
+    fn deregister_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
+        if let Some(lazy) = self.lazy.write().remove(&store_key_url(url)) {
+            return Ok(lazy.store);
+        }
+        self.inner.deregister_store(url)
     }
 
     fn get_store(&self, url: &Url) -> datafusion::error::Result<Arc<dyn ObjectStore>> {
-        // Fast path: already registered (eager beacon stores, file://, or a
-        // previously-materialized remote store).
+        // Fast path: an eager beacon store or file://.
         if let Ok(store) = self.inner.get_store(url) {
             return Ok(store);
         }
@@ -129,12 +155,27 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
             return Err(refusal);
         }
 
-        // Miss: lazily build for a supported remote scheme, using the best
-        // matching secret (or the environment chain if none applies).
+        // Read the generation before the secrets, so a change during the build
+        // marks the new store as stale.
+        let generation = self.secrets.generation();
         let key = store_key_url(url);
+        if let Some(lazy) = self.lazy.read().get(&key)
+            && lazy.generation == generation
+        {
+            return Ok(lazy.store.clone());
+        }
+
+        // Miss or stale: build for a supported remote scheme, using the best
+        // matching secret (or the environment chain if none applies).
         let secret = self.secrets.resolve(url);
         let store = build_object_store(&key, secret.as_ref())?;
-        self.inner.register_store(&key, store.clone());
+        self.lazy.write().insert(
+            key.clone(),
+            LazyStore {
+                generation,
+                store: store.clone(),
+            },
+        );
         tracing::debug!(
             store = %key,
             secret = ?secret.as_ref().map(|s| &s.name),
@@ -142,6 +183,50 @@ impl ObjectStoreRegistry for LazyObjectStoreRegistry {
         );
         Ok(store)
     }
+}
+
+/// The client options of a TYPE HTTP secret.
+///
+/// `bearer_token` (or `token`) sends an `Authorization: Bearer` header. The
+/// other keys are `object_store` client keys, e.g. `timeout` or `allow_http`.
+/// An unknown key is an error, so a secret never applies only in part.
+fn http_client_options(
+    url: &Url,
+    opts: &HashMap<String, String>,
+) -> datafusion::error::Result<ClientOptions> {
+    let mut client = ClientOptions::new();
+    let mut headers = http::HeaderMap::new();
+    for (k, v) in opts {
+        if k == "bearer_token" || k == "token" {
+            let mut value = match http::HeaderValue::from_str(&format!("Bearer {v}")) {
+                Ok(value) => value,
+                Err(e) => {
+                    return Err(exec_datafusion_err!(
+                        "invalid HTTP secret token for {url}: {e}"
+                    ));
+                }
+            };
+            value.set_sensitive(true);
+            headers.insert(http::header::AUTHORIZATION, value);
+            continue;
+        }
+        match k.parse::<ClientConfigKey>() {
+            Ok(key) => client = client.with_config(key, v.as_str()),
+            Err(e) => {
+                return Err(exec_datafusion_err!(
+                    "unknown HTTP secret option `{k}` for {url}: {e}"
+                ));
+            }
+        }
+    }
+    if !headers.is_empty() {
+        client = client.with_default_headers(headers);
+    }
+    Ok(client)
+}
+
+fn lazy_store_handle(lazy: LazyStore) -> Arc<dyn ObjectStore> {
+    lazy.store
 }
 
 /// The `scheme://authority` key an [`ObjectStoreRegistry`] uses to identify a
@@ -219,12 +304,20 @@ pub fn build_object_store(
                 })?,
             )
         }
-        "http" | "https" => Arc::new(
-            HttpBuilder::new()
-                .with_url(url.as_str())
-                .build()
-                .map_err(|e| exec_datafusion_err!("failed to build HTTP store for {url}: {e}"))?,
-        ),
+        "http" | "https" => {
+            let mut builder = HttpBuilder::new().with_url(url.as_str());
+            if let Some(opts) = opts {
+                builder = builder.with_client_options(http_client_options(url, opts)?);
+            }
+            match builder.build() {
+                Ok(store) => Arc::new(store),
+                Err(e) => {
+                    return Err(exec_datafusion_err!(
+                        "failed to build HTTP store for {url}: {e}"
+                    ));
+                }
+            }
+        }
         "file" => Arc::new(LocalFileSystem::new()),
         other => {
             return Err(exec_datafusion_err!(
@@ -286,6 +379,87 @@ mod tests {
                 .get_store(&Url::parse("s3://bucket/a/x.parquet").unwrap())
                 .is_ok()
         );
+    }
+
+    fn s3_secret(name: &str, scope: &str) -> Secret {
+        Secret {
+            name: name.into(),
+            secret_type: SecretType::S3,
+            scope: scope.into(),
+            options: HashMap::from([("region".to_string(), "eu-west-1".to_string())]),
+            persistent: false,
+        }
+    }
+
+    #[test]
+    fn a_secret_change_rebuilds_the_cached_store() {
+        let secrets = Arc::new(SecretStore::new());
+        let registry = LazyObjectStoreRegistry::new(secrets.clone());
+        let url = Url::parse("s3://bucket/").unwrap();
+
+        let without = registry.get_store(&url).unwrap();
+        secrets.add(s3_secret("s", "s3://bucket"));
+        let with = registry.get_store(&url).unwrap();
+        assert!(
+            !Arc::ptr_eq(&without, &with),
+            "CREATE SECRET kept the old store"
+        );
+        assert!(
+            Arc::ptr_eq(&with, &registry.get_store(&url).unwrap()),
+            "no cache"
+        );
+
+        secrets.remove("s");
+        let dropped = registry.get_store(&url).unwrap();
+        assert!(
+            !Arc::ptr_eq(&with, &dropped),
+            "DROP SECRET kept the old store"
+        );
+    }
+
+    #[test]
+    fn a_lazy_store_can_be_deregistered_and_replaced() {
+        let registry = LazyObjectStoreRegistry::new(Arc::new(SecretStore::new()));
+        let url = Url::parse("s3://bucket/").unwrap();
+        let built = registry.get_store(&url).unwrap();
+        let removed = registry.deregister_store(&url).unwrap();
+        assert!(Arc::ptr_eq(&built, &removed));
+
+        let explicit: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        registry.get_store(&url).unwrap();
+        registry.register_store(&url, explicit.clone());
+        assert!(Arc::ptr_eq(&explicit, &registry.get_store(&url).unwrap()));
+    }
+
+    #[test]
+    fn an_http_secret_applies_or_fails() {
+        let secrets = Arc::new(SecretStore::new());
+        secrets.add(Secret {
+            name: "web".into(),
+            secret_type: SecretType::Http,
+            scope: "https://data.example.org".into(),
+            options: HashMap::from([
+                ("bearer_token".to_string(), "abc".to_string()),
+                ("timeout".to_string(), "30s".to_string()),
+            ]),
+            persistent: false,
+        });
+        secrets.add(Secret {
+            name: "typo".into(),
+            secret_type: SecretType::Http,
+            scope: "https://other.example.org".into(),
+            options: HashMap::from([("not_a_key".to_string(), "x".to_string())]),
+            persistent: false,
+        });
+        let registry = LazyObjectStoreRegistry::new(secrets);
+
+        registry
+            .get_store(&Url::parse("https://data.example.org/").unwrap())
+            .unwrap();
+        let err = registry
+            .get_store(&Url::parse("https://other.example.org/").unwrap())
+            .unwrap_err();
+        assert!(err.to_string().contains("not_a_key"), "{err}");
     }
 
     #[test]

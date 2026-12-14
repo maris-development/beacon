@@ -59,7 +59,8 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures::{FutureExt, StreamExt, TryStreamExt, stream::BoxStream};
 use object_store::{
-    Attributes, CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
+    Attributes, CopyOptions, GetOptions, GetRange, GetResult, GetResultPayload, ListResult,
+    MultipartUpload,
     ObjectMeta, ObjectStore, PutMode, PutMultipartOptions, PutOptions, PutPayload, PutResult,
     RenameOptions, RenameTargetMode, Result as OsResult, UploadPart, path::Path,
 };
@@ -453,6 +454,10 @@ impl Inner {
                     source: "destination already exists".into(),
                 });
             }
+            // A transfer onto itself keeps the object. A move must not delete it.
+            if from == to {
+                return Ok(());
+            }
 
             let seq = state
                 .get(SEQ_KEY)
@@ -728,12 +733,12 @@ impl ObjectStore for RedbStore {
         ranges: &[std::ops::Range<u64>],
     ) -> OsResult<Vec<Bytes>> {
         let (full, _meta) = self.fetch(location).await?;
-        let len = full.len();
+        let len = full.len() as u64;
         let mut out = Vec::with_capacity(ranges.len());
         for r in ranges {
-            let end = (r.end as usize).min(len);
-            let start = (r.start as usize).min(end);
-            out.push(full.slice(start..end)); // zero-copy
+            // Same checks as `get_opts`: a start past the end is an error.
+            let range = GetRange::Bounded(r.clone()).as_range(len).map_err(generic)?;
+            out.push(full.slice(range.start as usize..range.end as usize)); // zero-copy
         }
         Ok(out)
     }
@@ -757,10 +762,9 @@ impl ObjectStore for RedbStore {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, OsResult<ObjectMeta>> {
-        match self.inner.list(prefix) {
-            Ok(metas) => futures::stream::iter(metas.into_iter().map(Ok)).boxed(),
-            Err(e) => futures::stream::once(async move { Err(e) }).boxed(),
-        }
+        futures::stream::once(list_blocking(self.inner.clone(), prefix.cloned()))
+            .flat_map(listing_stream)
+            .boxed()
     }
 
     fn list_with_offset(
@@ -776,7 +780,7 @@ impl ObjectStore for RedbStore {
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> OsResult<ListResult> {
         let prefix = prefix.cloned().unwrap_or_default();
-        let metas = self.inner.list(Some(&prefix))?;
+        let metas = list_blocking(self.inner.clone(), Some(prefix.clone())).await?;
 
         let mut objects = Vec::new();
         let mut common_prefixes = BTreeSet::new();
@@ -904,6 +908,19 @@ where
     T: Send + 'static,
 {
     tokio::task::spawn_blocking(f).await.map_err(generic)?
+}
+
+/// Read the listing under `prefix` on the blocking pool, off the async thread.
+async fn list_blocking(inner: Arc<Inner>, prefix: Option<Path>) -> OsResult<Vec<ObjectMeta>> {
+    block(move || inner.list(prefix.as_ref())).await
+}
+
+/// Turn a listing result into a stream of its entries, or of its one error.
+fn listing_stream(listing: OsResult<Vec<ObjectMeta>>) -> BoxStream<'static, OsResult<ObjectMeta>> {
+    match listing {
+        Ok(metas) => futures::stream::iter(metas.into_iter().map(Ok)).boxed(),
+        Err(e) => futures::stream::iter([Err(e)]).boxed(),
+    }
 }
 
 fn object_meta(location: Path, meta: &StoredMeta) -> ObjectMeta {

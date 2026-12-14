@@ -20,7 +20,8 @@ use datafusion::physical_plan::{PhysicalExpr, SendableRecordBatchStream};
 use datafusion::sql::unparser::dialect::{DefaultDialect, Dialect};
 use datafusion_federation::schema_cast::record_convert::try_cast_to;
 use datafusion_federation::sql::SQLExecutor;
-use futures::TryStreamExt;
+use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
 
 use super::connection::RemoteConnection;
 
@@ -73,22 +74,54 @@ fn rows_without_columns(counts: &RecordBatch, schema: &SchemaRef) -> DFResult<Re
     let rows = counts.iter().flatten().sum::<i64>();
     let rows = usize::try_from(rows).map_err(remote_err)?;
     let options = RecordBatchOptions::new().with_row_count(Some(rows));
-    Ok(RecordBatch::try_new_with_options(Arc::clone(schema), vec![], &options)?)
+    Ok(RecordBatch::try_new_with_options(
+        Arc::clone(schema),
+        vec![],
+        &options,
+    )?)
+}
+
+/// Run `query` on the remote and stream the batches of every endpoint of the answer.
+///
+/// The result can be split across endpoints, and each part is in the answer once.
+/// Each ticket is fetched through this connection, in endpoint order.
+async fn open_remote_stream(
+    connection: RemoteConnection,
+    query: String,
+) -> DFResult<BoxStream<'static, DFResult<RecordBatch>>> {
+    let mut client = connection.connect().await.map_err(remote_err)?;
+    let info = client.execute(query, None).await.map_err(remote_err)?;
+    if info.endpoint.is_empty() {
+        return Err(remote_err("remote returned no flight endpoints"));
+    }
+    let mut parts = Vec::with_capacity(info.endpoint.len());
+    for endpoint in info.endpoint {
+        let Some(ticket) = endpoint.ticket else {
+            return Err(remote_err("remote flight endpoint missing ticket"));
+        };
+        let record_stream = client.do_get(ticket).await.map_err(remote_err)?;
+        parts.push(record_stream.map_err(remote_err).boxed());
+    }
+    Ok(futures::stream::iter(parts).flatten().boxed())
 }
 
 /// Executes federated SQL against a remote Beacon over Flight SQL.
 #[derive(Debug)]
 pub struct BeaconFlightSqlExecutor {
     connection: RemoteConnection,
-    /// Stable identity of the remote compute context (its endpoint URL). Tables
-    /// sharing a context federate together so joins/aggregates push down to the
-    /// remote; distinct URLs never co-federate.
+    /// Stable identity of the remote compute context: the endpoint URL plus a
+    /// fingerprint of the credential. Tables sharing a context federate
+    /// together so joins/aggregates push down to the remote. Distinct URLs or
+    /// credentials never co-federate, because one query runs as one credential.
     context: String,
 }
 
 impl BeaconFlightSqlExecutor {
     pub fn new(connection: RemoteConnection) -> Self {
-        let context = connection.url.clone();
+        let context = match connection.credential_fingerprint() {
+            Some(fingerprint) => format!("{}#credential={fingerprint:016x}", connection.url),
+            None => connection.url.clone(),
+        };
         Self {
             connection,
             context,
@@ -97,10 +130,7 @@ impl BeaconFlightSqlExecutor {
 
     /// Fetch a remote table's schema without transferring data, via a
     /// `LIMIT 0` query whose `FlightInfo` carries the IPC-encoded schema.
-    pub async fn fetch_schema(
-        connection: &RemoteConnection,
-        table: &str,
-    ) -> DFResult<SchemaRef> {
+    pub async fn fetch_schema(connection: &RemoteConnection, table: &str) -> DFResult<SchemaRef> {
         let mut client = connection.connect().await.map_err(remote_err)?;
         let info = client
             .execute(format!("SELECT * FROM {table} LIMIT 0"), None)
@@ -147,28 +177,15 @@ impl SQLExecutor for BeaconFlightSqlExecutor {
         // Defer all async Flight work into the stream's first poll so `execute`
         // never blocks and needs no runtime handle — the same async→sync bridge
         // beacon uses elsewhere for streaming exec nodes.
-        let stream = futures::stream::once(async move {
-            let mut client = connection.connect().await.map_err(remote_err)?;
-            let info = client.execute(query, None).await.map_err(remote_err)?;
-            let endpoint = info
-                .endpoint
-                .into_iter()
-                .next()
-                .ok_or_else(|| remote_err("remote returned no flight endpoints"))?;
-            let ticket = endpoint
-                .ticket
-                .ok_or_else(|| remote_err("remote flight endpoint missing ticket"))?;
-            let record_stream = client.do_get(ticket).await.map_err(remote_err)?;
-            Ok::<_, DataFusionError>(record_stream.map_err(remote_err))
-        })
-        .try_flatten()
-        .and_then(move |batch| {
-            futures::future::ready(if rows_only {
-                rows_without_columns(&batch, &output_schema)
-            } else {
-                Ok(batch)
-            })
-        });
+        let stream = futures::stream::once(open_remote_stream(connection, query))
+            .try_flatten()
+            .and_then(move |batch| {
+                futures::future::ready(if rows_only {
+                    rows_without_columns(&batch, &output_schema)
+                } else {
+                    Ok(batch)
+                })
+            });
 
         let stream = Box::pin(RecordBatchStreamAdapter::new(Arc::clone(&schema), stream));
         Ok(apply_pushed_filters(stream, schema, filters))
@@ -215,13 +232,44 @@ mod tests {
     }
 
     #[test]
+    /// One federated query runs as one credential, so a different credential on
+    /// the same endpoint is a different compute context.
+    fn compute_context_separates_credentials() {
+        use crate::connection::RemoteCredential;
+
+        fn with(credential: RemoteCredential) -> Option<String> {
+            let connection =
+                RemoteConnection::with_credential("http://host-a:50051".to_string(), credential);
+            BeaconFlightSqlExecutor::new(connection).compute_context()
+        }
+        let alice = RemoteCredential::Basic {
+            username: "alice".into(),
+            password: "pw".into(),
+        };
+        let bob = RemoteCredential::Bearer("token".into());
+
+        assert_eq!(with(alice.clone()), with(alice.clone()));
+        assert_ne!(with(alice.clone()), with(bob));
+        assert_ne!(with(alice.clone()), with(RemoteCredential::Anonymous));
+        let context = with(alice).unwrap();
+        assert!(
+            !context.contains("alice") && !context.contains("pw"),
+            "{context}"
+        );
+    }
+
+    #[test]
     /// A scan with no columns must keep its rows. The remote sends a count, and the
     /// executor turns it into a batch with no columns and that many rows.
     fn a_remote_count_becomes_rows_without_columns() {
         use arrow::datatypes::{DataType, Field, Schema};
 
         let counts = RecordBatch::try_new(
-            Arc::new(Schema::new(vec![Field::new("count(*)", DataType::Int64, false)])),
+            Arc::new(Schema::new(vec![Field::new(
+                "count(*)",
+                DataType::Int64,
+                false,
+            )])),
             vec![Arc::new(Int64Array::from(vec![10]))],
         )
         .unwrap();
@@ -233,7 +281,13 @@ mod tests {
     /// Auto-discovery is deliberately not implemented: remote tables are always
     /// declared with an explicit table reference.
     async fn table_names_are_not_enumerated() {
-        assert!(executor("http://host:50051").table_names().await.unwrap().is_empty());
+        assert!(
+            executor("http://host:50051")
+                .table_names()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

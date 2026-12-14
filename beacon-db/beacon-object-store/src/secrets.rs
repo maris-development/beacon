@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use object_store::ObjectStore;
 use parking_lot::RwLock;
@@ -135,6 +136,8 @@ impl fmt::Debug for Secret {
 #[derive(Default)]
 pub struct SecretStore {
     secrets: RwLock<HashMap<String, Secret>>,
+    /// See [`SecretStore::generation`].
+    generation: AtomicU64,
     master_key: Option<[u8; 32]>,
     /// The object store persistent secrets are written to and reloaded from. `None` for an
     /// in-memory database (`:memory:`), where persistence has nowhere durable to go.
@@ -175,7 +178,17 @@ impl SecretStore {
 
     /// Insert (or replace) a secret, returning the previous one with that name.
     pub fn add(&self, secret: Secret) -> Option<Secret> {
-        self.secrets.write().insert(secret.name.clone(), secret)
+        let mut secrets = self.secrets.write();
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        secrets.insert(secret.name.clone(), secret)
+    }
+
+    /// A counter that changes on each [`add`](Self::add) and each
+    /// [`remove`](Self::remove) of a secret.
+    ///
+    /// A store built from the secrets is stale when this value changes.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Look up a secret by name (a clone).
@@ -185,7 +198,12 @@ impl SecretStore {
 
     /// Remove a secret by name, returning it if present.
     pub fn remove(&self, name: &str) -> Option<Secret> {
-        self.secrets.write().remove(name)
+        let mut secrets = self.secrets.write();
+        let removed = secrets.remove(name);
+        if removed.is_some() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        removed
     }
 
     /// Snapshot of all secrets (clones).
@@ -200,16 +218,93 @@ impl SecretStore {
     /// The best secret for `url`: the longest-scope secret whose type matches
     /// the URL scheme and whose scope is a prefix of the URL. `None` if no
     /// secret applies (the caller then falls back to the environment chain).
+    ///
+    /// The registry calls this with a `scheme://authority` URL, because it
+    /// builds one store per bucket or container. A scope path then cannot
+    /// narrow the match, so the secret applies to the whole bucket. A URL with
+    /// a path must match the scope path at a segment boundary.
     pub fn resolve(&self, url: &Url) -> Option<Secret> {
-        let url_str = url.as_str();
-        let scheme = url.scheme();
-        self.secrets
-            .read()
-            .values()
-            .filter(|s| s.secret_type.matches_scheme(scheme) && scope_matches(&s.scope, url_str))
-            .max_by_key(|s| s.scope.len())
-            .cloned()
+        let secrets = self.secrets.read();
+        let mut best: Option<&Secret> = None;
+        for secret in secrets.values() {
+            if !secret.secret_type.matches_scheme(url.scheme())
+                || !scope_matches(&secret.scope, url)
+            {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some(current) => {
+                    (secret.scope.len(), &secret.name) > (current.scope.len(), &current.name)
+                }
+            };
+            if better {
+                best = Some(secret);
+            }
+        }
+        best.cloned()
     }
+}
+
+/// The scheme that names a whole backend, so its aliases match one scope.
+fn scheme_family(scheme: &str) -> String {
+    let scheme = scheme.to_ascii_lowercase();
+    match scheme.as_str() {
+        "s3a" => "s3".to_string(),
+        "azure" | "abfs" | "abfss" | "wasb" | "wasbs" | "adl" => "az".to_string(),
+        "http" => "https".to_string(),
+        _ => scheme,
+    }
+}
+
+/// The `[user@]host[:port]` part of `url`.
+fn url_authority(url: &Url) -> String {
+    let mut authority = String::new();
+    if !url.username().is_empty() {
+        authority.push_str(url.username());
+        authority.push('@');
+    }
+    authority.push_str(url.host_str().unwrap_or(""));
+    if let Some(port) = url.port() {
+        authority.push(':');
+        authority.push_str(&port.to_string());
+    }
+    authority
+}
+
+/// Whether `scope` covers `url`.
+///
+/// The scheme matches by family, so `az://` covers `abfss://` and `https://`
+/// covers `http://`. A scope with no authority covers the whole backend. Else
+/// the authority must be equal, without regard to case. The scope path counts
+/// only when `url` has a path; then it must be a prefix at a segment boundary,
+/// so `s3://bucket/a` covers `s3://bucket/a/x` but not `s3://bucket/ab`.
+fn scope_matches(scope: &str, url: &Url) -> bool {
+    let Some((scope_scheme, rest)) = scope.trim().split_once("://") else {
+        return false;
+    };
+    if scheme_family(scope_scheme) != scheme_family(url.scheme()) {
+        return false;
+    }
+    let (scope_authority, scope_path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, path),
+        None => (rest, ""),
+    };
+    if scope_authority.is_empty() {
+        return true;
+    }
+    if !scope_authority.eq_ignore_ascii_case(&url_authority(url)) {
+        return false;
+    }
+    let url_path = url.path().trim_start_matches('/');
+    let scope_path = scope_path.trim_matches('/');
+    if url_path.is_empty() || scope_path.is_empty() {
+        return true;
+    }
+    let Some(after) = url_path.strip_prefix(scope_path) else {
+        return false;
+    };
+    after.is_empty() || after.starts_with('/')
 }
 
 impl fmt::Debug for SecretStore {
@@ -220,15 +315,6 @@ impl fmt::Debug for SecretStore {
             .field("names", &names)
             .finish()
     }
-}
-
-/// Whether `scope` is a prefix of `url` respecting path-segment boundaries, so
-/// `s3://bucket` matches `s3://bucket/x` but not `s3://bucketother/x`.
-fn scope_matches(scope: &str, url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(scope) else {
-        return false;
-    };
-    rest.is_empty() || scope.ends_with('/') || rest.starts_with('/')
 }
 
 #[cfg(test)]
@@ -338,6 +424,77 @@ mod tests {
                 .resolve(&Url::parse("s3://bucket/other/x").unwrap())
                 .is_none()
         );
+    }
+
+    fn resolved_name(store: &SecretStore, url: &str) -> Option<String> {
+        let secret = store.resolve(&Url::parse(url).unwrap())?;
+        Some(secret.name)
+    }
+
+    #[test]
+    fn a_scope_with_a_path_covers_its_store_url() {
+        // The registry resolves `scheme://authority` URLs only.
+        let store = SecretStore::new();
+        store.add(secret("path", SecretType::S3, "s3://bucket/prefix"));
+        store.add(secret("slash", SecretType::Gcs, "gs://bucket/"));
+        assert_eq!(
+            resolved_name(&store, "s3://bucket").as_deref(),
+            Some("path")
+        );
+        assert_eq!(
+            resolved_name(&store, "s3://bucket/").as_deref(),
+            Some("path")
+        );
+        assert_eq!(
+            resolved_name(&store, "gs://bucket").as_deref(),
+            Some("slash")
+        );
+        assert_eq!(resolved_name(&store, "s3://other"), None);
+        // A URL with a path still respects the scope path.
+        assert_eq!(
+            resolved_name(&store, "s3://bucket/prefix/x").as_deref(),
+            Some("path")
+        );
+        assert_eq!(resolved_name(&store, "s3://bucket/prefixed/x"), None);
+    }
+
+    #[test]
+    fn a_scope_covers_every_alias_of_its_scheme() {
+        let store = SecretStore::new();
+        store.add(secret("az", SecretType::Azure, "az://"));
+        store.add(secret("web", SecretType::Http, "https://"));
+        store.add(secret("host", SecretType::Http, "https://Example.org"));
+        store.add(secret("s3", SecretType::S3, "s3://bucket"));
+        assert_eq!(
+            resolved_name(&store, "abfss://c@acct.dfs.core.windows.net").as_deref(),
+            Some("az")
+        );
+        assert_eq!(
+            resolved_name(&store, "wasbs://c@acct.blob.core.windows.net").as_deref(),
+            Some("az")
+        );
+        assert_eq!(
+            resolved_name(&store, "http://plain.org").as_deref(),
+            Some("web")
+        );
+        assert_eq!(
+            resolved_name(&store, "http://example.org").as_deref(),
+            Some("host")
+        );
+        assert_eq!(resolved_name(&store, "s3a://bucket").as_deref(), Some("s3"));
+    }
+
+    #[test]
+    fn the_generation_changes_on_add_and_remove() {
+        let store = SecretStore::new();
+        let start = store.generation();
+        store.add(secret("a", SecretType::S3, "s3://"));
+        let added = store.generation();
+        assert_ne!(start, added);
+        assert!(store.remove("missing").is_none());
+        assert_eq!(store.generation(), added, "no change, no new generation");
+        store.remove("a");
+        assert_ne!(store.generation(), added);
     }
 
     #[test]

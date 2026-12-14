@@ -2,11 +2,16 @@
 
 use anyhow::Context as _;
 use arrow::record_batch::RecordBatch;
-use arrow_flight::sql::client::FlightSqlServiceClient;
 use arrow_flight::FlightInfo;
+use arrow_flight::sql::client::FlightSqlServiceClient;
 use base64::Engine as _;
 use futures::TryStreamExt as _;
+use std::hash::BuildHasher as _;
 use tonic::transport::{Channel, Endpoint};
+
+/// The random hash key of [`RemoteConnection::credential_fingerprint`].
+static FINGERPRINT_KEY: std::sync::LazyLock<std::collections::hash_map::RandomState> =
+    std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
 
 /// How a remote-Beacon connection authenticates to the remote's Flight SQL server.
 ///
@@ -96,6 +101,17 @@ impl RemoteConnection {
         Self { url, credential }
     }
 
+    /// A process-local hash of the credential, or `None` for an anonymous connection.
+    ///
+    /// The hash key is random per process, so the value does not expose the
+    /// credential. Two connections with equal credentials get equal values.
+    pub fn credential_fingerprint(&self) -> Option<u64> {
+        if self.credential == RemoteCredential::Anonymous {
+            return None;
+        }
+        Some(FINGERPRINT_KEY.hash_one(&self.credential))
+    }
+
     /// Open a Flight SQL client to the remote, attaching the credential (if any).
     pub async fn connect(&self) -> anyhow::Result<FlightSqlServiceClient<Channel>> {
         let channel = Endpoint::from_shared(self.url.clone())
@@ -165,8 +181,15 @@ async fn drain(
         let ticket = endpoint
             .ticket
             .context("remote flight endpoint missing ticket")?;
-        let mut stream = client.do_get(ticket).await.context("remote beacon do_get failed")?;
-        while let Some(batch) = stream.try_next().await.context("remote beacon stream error")? {
+        let mut stream = client
+            .do_get(ticket)
+            .await
+            .context("remote beacon do_get failed")?;
+        while let Some(batch) = stream
+            .try_next()
+            .await
+            .context("remote beacon stream error")?
+        {
             batches.push(batch);
         }
     }

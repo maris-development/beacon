@@ -38,10 +38,11 @@
 //! Both parsers expect `<unit> since <date>[ <time>]`:
 //!
 //! * `<unit>` is one of `seconds`, `milliseconds`, `microseconds`,
-//!   `nanoseconds`, `minutes`, `hours`, `days`, or `weeks` (see
-//!   `extract_units`).
-//! * `<date>` is `[-]Y-M-D`; the optional `<time>` is `H:M:S`, separated by a
-//!   space or `T`, with any trailing timezone marker (e.g. `Z`) ignored.
+//!   `nanoseconds`, `minutes`, `hours`, `days`, or `weeks`, in any case, in
+//!   the singular or plural, or a common abbreviation (see `extract_units`).
+//! * `<date>` is `[-]Y-M-D`; the optional `<time>` is `H:M[:S[.f]]`, separated
+//!   by a space or `T`. An optional zone follows: `Z`, `UTC` or a `[+-]H[[:]MM]`
+//!   offset. The parsers convert the time and the offset to UTC.
 //!
 //! Examples: `"seconds since 1970-01-01"`, `"days since 1950-01-01T00:00:00"`,
 //! `"days since -4713-01-01T00:00:00Z"`.
@@ -70,27 +71,24 @@ use crate::error::{CommonError, Result};
 mod patterns {
     use super::{LazyLock, Regex};
 
-    /// `since <date>` where `<date>` is `[-]Y-M-D`.
-    pub(super) static GREGORIAN_EPOCH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"since (?P<epoch>-?\d{1,4}-\d{1,2}-\d{1,2})")
-            .expect("static CF-time epoch regex must compile")
-    });
-
-    /// `since <date>[ T]<time>` where the `H:M:S` part is optional and a
-    /// trailing timezone marker (e.g. `Z`) is ignored. Examples:
+    /// `since <date>[ T]<time>[ <zone>]`. The `H:M[:S[.f]]` part and the zone
+    /// are optional. The zone is `Z`, `UTC` or a `[+-]H[[:]MM]` offset.
+    /// Examples:
     ///   `days since 1950-01-01`
-    ///   `days since 1950-01-01T00:00:00`
+    ///   `days since 2000-01-01 12:00:00`
     ///   `days since -4713-01-01T00:00:00Z`
-    pub(super) static JULIAN_EPOCH: LazyLock<Regex> = LazyLock::new(|| {
+    ///   `seconds since 1992-10-8 15:15:42.5 -6:00`
+    pub(super) static EPOCH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"since\s+(?P<year>-?\d{1,4})-(?P<month>\d{1,2})-(?P<day>\d{1,2})(?:[ T](?P<hour>\d{1,2}):(?P<minute>\d{1,2}):(?P<second>\d{1,2}))?",
+            r"(?i)since\s+(?P<date>(?P<year>-?\d{1,4})-(?P<month>\d{1,2})-(?P<day>\d{1,2}))(?:(?:T|\s+)(?P<hour>\d{1,2}):(?P<minute>\d{1,2})(?::(?P<second>\d{1,2}(?:\.\d+)?))?)?(?:\s*(?:(?P<utc>Z|UTC)|(?P<tz_sign>[+-])(?P<tz_hour>\d{1,2})(?::?(?P<tz_minute>\d{2}))?))?",
         )
-        .expect("static CF-time Julian regex must compile")
+        .expect("static CF-time epoch regex must compile")
     });
 
-    /// The leading unit word, as in `seconds since`.
+    /// The leading unit word, as in `seconds since` or `Day since`.
     pub(super) static UNIT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?P<units>\w+) since").expect("static CF-time unit regex must compile")
+        Regex::new(r"(?i)^\s*(?P<units>\w+)\s+since\b")
+            .expect("static CF-time unit regex must compile")
     });
 }
 
@@ -245,17 +243,21 @@ pub fn parse_cf_time(units: &str, calendar: Option<&str>) -> Result<(Epoch, Unit
 /// Returns `Err` if the reference date cannot be parsed, or if the leading
 /// time unit is missing or unrecognised (see [`extract_units`]).
 fn parse_cf_time_epoch_gregorian(units: &str) -> Result<(Epoch, Unit)> {
-    let epoch = match patterns::GREGORIAN_EPOCH.captures(units) {
+    let epoch = match patterns::EPOCH.captures(units) {
         Some(caps) => {
-            let epoch_str = caps["epoch"].to_string();
-            // Previously the parse error was discarded with `.ok()`, hiding *why*
-            // an otherwise well-formed date failed; surface it instead.
-            Epoch::from_str(&epoch_str).map_err(|e| {
-                tracing::warn!(units, epoch = %epoch_str, error = %e, "failed to parse CF Gregorian epoch");
-                CommonError::CfTime(format!(
-                    "Failed to parse epoch '{epoch_str}' from units string: {units}: {e}"
-                ))
-            })?
+            let epoch_str = caps["date"].to_string();
+            let midnight = match Epoch::from_str(&epoch_str) {
+                Ok(midnight) => midnight,
+                Err(e) => {
+                    tracing::warn!(units, epoch = %epoch_str, error = %e, "failed to parse CF Gregorian epoch");
+                    return Err(CommonError::CfTime(format!(
+                        "Failed to parse epoch '{epoch_str}' from units string: {units}: {e}"
+                    )));
+                }
+            };
+            let utc_seconds =
+                time_of_day_seconds(&caps, units)? - zone_offset_seconds(&caps, units)?;
+            midnight + utc_seconds * Unit::Second
         }
         None => {
             return Err(CommonError::CfTime(format!(
@@ -304,7 +306,7 @@ fn parse_cf_time_epoch_gregorian(units: &str) -> Result<(Epoch, Unit)> {
 /// [Julian Date]: https://en.wikipedia.org/wiki/Julian_day
 /// [Julian Day Number]: https://en.wikipedia.org/wiki/Julian_day
 fn parse_cf_time_epoch_julian(units: &str) -> Result<(Epoch, Unit)> {
-    let caps = patterns::JULIAN_EPOCH.captures(units).ok_or_else(|| {
+    let caps = patterns::EPOCH.captures(units).ok_or_else(|| {
         tracing::warn!(units, "failed to match CF Julian epoch date");
         CommonError::CfTime(format!(
             "Failed to parse Julian epoch from units string: {units}"
@@ -312,18 +314,22 @@ fn parse_cf_time_epoch_julian(units: &str) -> Result<(Epoch, Unit)> {
     })?;
 
     // Parse the date into year, month, day
-    let mut year: i32 = caps["year"]
-        .parse()
-        .map_err(|e| CommonError::CfTime(format!("Invalid year in units string: {units}. Error: {e}")))?;
-    let month_num: u32 = caps["month"]
-        .parse()
-        .map_err(|e| CommonError::CfTime(format!("Invalid month in units string: {units}. Error: {e}")))?;
-    let month = julian::Month::try_from(month_num).map_err(|e| {
-        CommonError::CfTime(format!("Invalid month in units string: {units}. Error: {e:?}"))
+    let mut year: i32 = caps["year"].parse().map_err(|e| {
+        CommonError::CfTime(format!("Invalid year in units string: {units}. Error: {e}"))
     })?;
-    let day: u32 = caps["day"]
-        .parse()
-        .map_err(|e| CommonError::CfTime(format!("Invalid day in units string: {units}. Error: {e}")))?;
+    let month_num: u32 = caps["month"].parse().map_err(|e| {
+        CommonError::CfTime(format!(
+            "Invalid month in units string: {units}. Error: {e}"
+        ))
+    })?;
+    let month = julian::Month::try_from(month_num).map_err(|e| {
+        CommonError::CfTime(format!(
+            "Invalid month in units string: {units}. Error: {e:?}"
+        ))
+    })?;
+    let day: u32 = caps["day"].parse().map_err(|e| {
+        CommonError::CfTime(format!("Invalid day in units string: {units}. Error: {e}"))
+    })?;
 
     let jul_cal = julian::Calendar::JULIAN;
 
@@ -341,24 +347,14 @@ fn parse_cf_time_epoch_julian(units: &str) -> Result<(Epoch, Unit)> {
         ))
     })?;
 
-    // Parse the time into seconds for that day (defaults to midnight).
-    let time_part = |name: &str| -> Result<i64> {
-        caps.name(name)
-            .map(|m| m.as_str().parse::<i64>())
-            .transpose()
-            .map_err(|e| {
-                CommonError::CfTime(format!("Invalid time in units string: {units}. Error: {e}"))
-            })
-            .map(|v| v.unwrap_or(0))
-    };
-    let time_seconds: i64 =
-        time_part("hour")? * 3600 + time_part("minute")? * 60 + time_part("second")?;
+    // The UTC time of day in seconds, from the local time and the zone offset.
+    let time_seconds = time_of_day_seconds(&caps, units)? - zone_offset_seconds(&caps, units)?;
 
     // A Julian Day Number rolls over at *noon*, so the integer JDN corresponds
     // to 12:00 on the calendar day. Midnight (00:00) is therefore half a day
     // earlier: JD = JDN - 0.5 + time_of_day. This keeps `T12:00:00` mapping
     // exactly onto the integer JDN.
-    let offset_juld = epoch_date.julian_day_number() as f64 - 0.5 + time_seconds as f64 / 86400.0;
+    let offset_juld = epoch_date.julian_day_number() as f64 - 0.5 + time_seconds / 86400.0;
     let base_epoch = Epoch::from_jde_utc(offset_juld);
 
     let unit = extract_units(units).ok_or_else(|| {
@@ -370,23 +366,59 @@ fn parse_cf_time_epoch_julian(units: &str) -> Result<(Epoch, Unit)> {
     Ok((base_epoch, unit))
 }
 
+/// Parse one optional numeric capture, or `0` when the group did not match.
+fn capture_number(caps: &regex::Captures<'_>, name: &str, units: &str) -> Result<f64> {
+    match caps.name(name) {
+        None => Ok(0.0),
+        Some(m) => m.as_str().parse::<f64>().map_err(|e| {
+            CommonError::CfTime(format!("Invalid time in units string: {units}. Error: {e}"))
+        }),
+    }
+}
+
+/// The local time of day of an [`patterns::EPOCH`] match, in seconds.
+fn time_of_day_seconds(caps: &regex::Captures<'_>, units: &str) -> Result<f64> {
+    let hour = capture_number(caps, "hour", units)?;
+    let minute = capture_number(caps, "minute", units)?;
+    let second = capture_number(caps, "second", units)?;
+    Ok(hour * 3600.0 + minute * 60.0 + second)
+}
+
+/// The zone offset east of UTC of an [`patterns::EPOCH`] match, in seconds.
+fn zone_offset_seconds(caps: &regex::Captures<'_>, units: &str) -> Result<f64> {
+    let Some(sign) = caps.name("tz_sign") else {
+        return Ok(0.0);
+    };
+    let magnitude = capture_number(caps, "tz_hour", units)? * 3600.0
+        + capture_number(caps, "tz_minute", units)? * 60.0;
+    if sign.as_str() == "-" {
+        Ok(-magnitude)
+    } else {
+        Ok(magnitude)
+    }
+}
+
 /// Extract the time unit from a CF units string.
 ///
-/// Example accepted prefixes: `seconds since`, `days since`, `weeks since`.
+/// The match ignores case and accepts the singular, the plural and the
+/// common UDUNITS abbreviations, e.g. `seconds since`, `Day since`, `hrs since`.
 fn extract_units(input: &str) -> Option<hifitime::Unit> {
-    patterns::UNIT
-        .captures(input)
-        .and_then(|caps| match &caps["units"] {
-            "seconds" => Some(hifitime::Unit::Second),
-            "milliseconds" => Some(hifitime::Unit::Millisecond),
-            "microseconds" => Some(hifitime::Unit::Microsecond),
-            "nanoseconds" => Some(hifitime::Unit::Nanosecond),
-            "minutes" => Some(hifitime::Unit::Minute),
-            "hours" => Some(hifitime::Unit::Hour),
-            "days" => Some(hifitime::Unit::Day),
-            "weeks" => Some(hifitime::Unit::Week),
-            _ => None,
-        })
+    let caps = patterns::UNIT.captures(input)?;
+    match caps["units"].to_ascii_lowercase().as_str() {
+        "second" | "seconds" | "sec" | "secs" | "s" => Some(hifitime::Unit::Second),
+        "millisecond" | "milliseconds" | "msec" | "msecs" | "ms" => {
+            Some(hifitime::Unit::Millisecond)
+        }
+        "microsecond" | "microseconds" | "usec" | "usecs" | "us" => {
+            Some(hifitime::Unit::Microsecond)
+        }
+        "nanosecond" | "nanoseconds" | "nsec" | "nsecs" | "ns" => Some(hifitime::Unit::Nanosecond),
+        "minute" | "minutes" | "min" | "mins" => Some(hifitime::Unit::Minute),
+        "hour" | "hours" | "hr" | "hrs" | "h" => Some(hifitime::Unit::Hour),
+        "day" | "days" | "d" => Some(hifitime::Unit::Day),
+        "week" | "weeks" => Some(hifitime::Unit::Week),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -503,7 +535,11 @@ mod tests {
             ("days since 1970-01-02", 86_400 * 1_000_000_000),
         ] {
             let (epoch, unit) = parse_cf_time(units, None).unwrap();
-            assert_eq!(CfScale::new(epoch, unit).nanos(0.0), Some(expected), "{units}");
+            assert_eq!(
+                CfScale::new(epoch, unit).nanos(0.0),
+                Some(expected),
+                "{units}"
+            );
         }
     }
 
@@ -727,6 +763,65 @@ mod tests {
     }
 
     #[test]
+    fn gregorian_applies_the_time_of_day() {
+        // 2000-01-01T12:00:00Z is 946_684_800 + 43_200 seconds after 1970.
+        for units in [
+            "days since 2000-01-01 12:00:00",
+            "days since 2000-01-01T12:00:00",
+            "days since 2000-01-01T12:00:00Z",
+            "days since 2000-01-01 12:00",
+            "days since 2000-01-01 12:00:00 UTC",
+        ] {
+            let (epoch, _) = parse_cf_time(units, None).unwrap();
+            assert_eq!(epoch.to_unix_seconds(), 946_728_000.0, "{units}");
+        }
+    }
+
+    #[test]
+    fn gregorian_applies_the_zone_offset() {
+        // 15:15:42.5 at -6:00 is 21:15:42.5 UTC.
+        let expected = 718_502_400.0 + 21.0 * 3600.0 + 15.0 * 60.0 + 42.5;
+        for units in [
+            "seconds since 1992-10-08 15:15:42.5 -6:00",
+            "seconds since 1992-10-08T15:15:42.5-0600",
+            "seconds since 1992-10-08 15:15:42.5 -6",
+        ] {
+            let (epoch, _) = parse_cf_time(units, None).unwrap();
+            assert!((epoch.to_unix_seconds() - expected).abs() < 1e-6, "{units}");
+        }
+        let (epoch, _) = parse_cf_time("hours since 2000-01-01 05:30:00 +05:30", None).unwrap();
+        assert_eq!(epoch.to_unix_seconds(), 946_684_800.0);
+    }
+
+    #[test]
+    fn julian_applies_the_zone_offset() {
+        let utc = parse_cf_time("days since 1950-01-01T06:00:00Z", Some("julian"))
+            .unwrap()
+            .0;
+        let east = parse_cf_time("days since 1950-01-01T08:00:00+02:00", Some("julian"))
+            .unwrap()
+            .0;
+        assert!((utc.to_jde_utc_days() - east.to_jde_utc_days()).abs() < JD_EPS);
+    }
+
+    #[test]
+    fn units_ignore_case_number_and_spacing() {
+        for (units, expected) in [
+            ("Days since 1970-01-01", Unit::Day),
+            ("day since 1970-01-01", Unit::Day),
+            ("DAYS SINCE 1970-01-01", Unit::Day),
+            ("days  since  1970-01-01", Unit::Day),
+            ("hour since 1970-01-01", Unit::Hour),
+            ("sec since 1970-01-01", Unit::Second),
+            ("hrs since 1970-01-01", Unit::Hour),
+        ] {
+            let (epoch, unit) = parse_cf_time(units, None).unwrap();
+            assert_eq!(unit, expected, "{units}");
+            assert_eq!(epoch.to_unix_seconds(), 0.0, "{units}");
+        }
+    }
+
+    #[test]
     fn gregorian_unrecognised_unit_errors() {
         // The date parses, but `fortnights` is not a known unit.
         let err = parse_cf_time_epoch_gregorian("fortnights since 1970-01-01")
@@ -735,4 +830,3 @@ mod tests {
         assert!(err.contains("Failed to extract time unit"), "got: {err}");
     }
 }
-

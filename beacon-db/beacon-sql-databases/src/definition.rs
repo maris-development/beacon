@@ -13,19 +13,19 @@ use anyhow::anyhow;
 use arrow::datatypes::{Schema, SchemaRef};
 use beacon_datafusion_ext::secrets::SecretStore;
 use datafusion::catalog::TableProvider;
-use datafusion::prelude::SessionContext;
 use datafusion::common::TableReference;
-use datafusion_federation::sql::{SQLTable, SQLTableSource};
+use datafusion::prelude::SessionContext;
 use datafusion_federation::FederatedTableProviderAdaptor;
+use datafusion_federation::sql::{SQLTable, SQLTableSource};
 use secrecy::SecretString;
 
 use beacon_datafusion_ext::table_ext::TableDefinition;
 
+use crate::SqlEngine;
 use crate::executor::filtering_federation;
 use crate::options::build_pool_params;
 use crate::secret::EncryptedSecret;
 use crate::source::BeaconSqlTable;
-use crate::SqlEngine;
 
 /// Persisted configuration for an external PostgreSQL/MySQL table.
 ///
@@ -84,7 +84,7 @@ impl TableDefinition for SqlDatabaseTableDefinition {
     ) -> anyhow::Result<Arc<dyn TableProvider>> {
         let password = self.decrypt_password(&context)?;
         let params = build_pool_params(self.engine, &self.options, password);
-        let table_ref = TableReference::parse_str(&self.remote_table);
+        let table_ref = remote_table_reference(&self.remote_table);
 
         let provider = self
             .engine
@@ -155,9 +155,30 @@ pub fn unresolved_schema() -> SchemaRef {
     Arc::new(Schema::empty())
 }
 
+/// The table reference of a `LOCATION` such as `public.Companies`.
+///
+/// The case of each part stays as written, because the source database
+/// compares names with its own rules. Quotes still group a part with a dot.
+pub fn remote_table_reference(location: &str) -> TableReference {
+    TableReference::parse_str_normalized(location, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_keeps_its_case() {
+        assert_eq!(
+            remote_table_reference("public.Companies"),
+            TableReference::partial("public", "Companies")
+        );
+        assert_eq!(
+            remote_table_reference("dbo.\"a.b\""),
+            TableReference::partial("dbo", "a.b")
+        );
+        assert_eq!(remote_table_reference("obs"), TableReference::bare("obs"));
+    }
     use crate::secret::EncryptedSecret;
     use arrow::datatypes::{DataType, Field};
     use datafusion::prelude::SessionConfig;

@@ -2038,6 +2038,7 @@ dependencies = [
  "chrono",
  "datafusion",
  "futures",
+ "http",
  "moka",
  "object_store 0.13.2",
  "parking_lot",
