@@ -14,7 +14,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 - **Live query list and cancel.** `GET /api/admin/queries` lists the queries that run now.
   `DELETE /api/admin/queries/{query_id}` stops one. `beacon.system.running_queries` gives the same
-  list in SQL. Only the super-user can use the routes. See
+  list in SQL. Only the super-user can use the routes. The admin UI has a **Queries** page with the
+  list and a stop button. The TypeScript client has `admin.listRunningQueries`,
+  `admin.getRunningQuery` and `admin.cancelQuery`. See
   [See and stop the queries that run now](docs/docs/2.1.0/api/querying/index.md#see-and-stop-the-queries-that-run-now).
 
 - **GeoParquet `geometry_encoding` option.** `'geometry_encoding' 'wkb'` writes each geometry column
