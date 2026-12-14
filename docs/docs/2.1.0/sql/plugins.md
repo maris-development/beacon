@@ -143,10 +143,14 @@ A shared folder has these effects:
 - If a second connection installed the plugin, `INSTALL` loads it from the folder. It does not
   download the plugin again. If the source is different, Beacon refuses the `INSTALL`. Run
   `UNINSTALL` first.
-- `UNINSTALL` deletes the folder of the plugin. A different open connection keeps the plugin until
+- `UNINSTALL` deletes the folder of the plugin. A different open database keeps the plugin until
   it closes.
-- On Windows, `UNINSTALL` of a native plugin fails while a second process uses the plugin. Close
-  that process first.
+- On Windows, a process that uses a native plugin locks its library file. `UNINSTALL` then
+  succeeds, but the library file stays in a temporary folder. Beacon deletes that folder at a
+  later `connect()`.
+- An `INSTALL` that loads a plugin from the folder does not check the checksum again.
+- A second `connect()` to an open `beacon.db` file in the same process shares the database of the
+  first. Its `plugins` and `plugins_dir` options have no effect.
 
 A native plugin runs in your Python process. A fault in native code stops the process.
 

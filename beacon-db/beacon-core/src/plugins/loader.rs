@@ -631,12 +631,8 @@ pub(crate) async fn uninstall(
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
-                    "failed to delete the plugin folder {}; a different process can hold the plugin",
-                    dir.display()
-                )
-            })
+            return Err(error)
+                .with_context(|| format!("failed to delete the plugin folder {}", dir.display()))
         }
     };
     let names = registry.owned_names(name);

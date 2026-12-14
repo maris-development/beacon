@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 import beacondb
@@ -32,6 +34,17 @@ def demo_source(tmp_path):
     (source / "beacon-plugin.toml").write_text(MANIFEST)
     (source / "sql" / "functions.sql").write_text(FUNCTIONS)
     return source.as_uri()
+
+
+@pytest.fixture(scope="module")
+def module_plugins_base():
+    """The plugins base folder that a module-scoped fixture sees."""
+    return os.environ.get("BEACONDB_PLUGINS_DIR")
+
+
+def test_a_module_fixture_has_a_private_plugins_base(module_plugins_base):
+    # A module-scoped fixture runs before each function-scoped fixture.
+    assert module_plugins_base
 
 
 def test_install_and_call(tmp_path, demo_source):
