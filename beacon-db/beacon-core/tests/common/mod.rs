@@ -96,6 +96,11 @@ impl TestRuntime {
         self.storage.plugins_dir.clone()
     }
 
+    /// The single-file tables store, `<root>/beacon.db`. Only [`restartable_runtime`] has one.
+    pub fn db_path(&self) -> Option<&Path> {
+        self.storage.db_path.as_deref()
+    }
+
     /// Drops this runtime and builds a fresh one over the same storage, so a test can
     /// assert what survived. Only valid for [`restartable_runtime`].
     pub async fn restart(self) -> TestRuntime {

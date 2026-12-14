@@ -10,7 +10,9 @@ use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 use tracing::Instrument;
 
-use beacon_sql_parser::{beacon_parser::BeaconParser, statement::BeaconStatement};
+use beacon_sql_parser::{
+    beacon_parser::BeaconParser, redact::redact_credentials, statement::BeaconStatement,
+};
 use crate::{
     plan_validator::{PlanFacts, PlanValidator, QueryLimits, TableFacts},
     query_cpu::QueryCpuMeter,
@@ -164,6 +166,10 @@ impl Runtime {
         let span = query_span(query_id, validator.caller(), &query);
         let started = std::time::Instant::now();
         tracing::info!(parent: &span, "query started");
+        let redacted = match &query.inner {
+            crate::query::InnerQuery::Sql(sql) => Some(redact_credentials(sql)),
+            crate::query::InnerQuery::Json(_) => None,
+        };
 
         let limits = validator.limits();
         let meter = QueryCpuMeter::new(limits.cpu_budget);
@@ -171,14 +177,35 @@ impl Runtime {
         let runtime = self.clone();
         let metered = meter.meter_future({
             let meter = meter.clone();
+            let redacted_sql = redacted.as_ref().map(|redacted| redacted.sql.clone());
             async move {
                 runtime
-                    .run_query_on_executor(query_id, query, validator.as_ref(), limits, meter)
+                    .run_query_on_executor(
+                        query_id,
+                        query,
+                        redacted_sql,
+                        validator.as_ref(),
+                        limits,
+                        meter,
+                    )
                     .await
             }
         });
         // The executor and the result stream carry the span into every task they spawn.
         let result = self.executor.run(metered).instrument(span.clone()).await;
+        // A parser error can quote a credential value of the query.
+        let result = match (result, &redacted) {
+            (Err(error), Some(redacted)) if !redacted.is_unchanged() => {
+                let message = format!("{error:#}");
+                let scrubbed = redacted.scrub(&message);
+                if scrubbed == message {
+                    Err(error)
+                } else {
+                    Err(anyhow::anyhow!(scrubbed))
+                }
+            }
+            (result, _) => result,
+        };
         // A query that returns a stream logs its end when the caller drains it.
         if let Err(error) = &result {
             tracing::warn!(
@@ -196,11 +223,16 @@ impl Runtime {
         &self,
         query_id: uuid::Uuid,
         query: crate::query::Query,
+        redacted_sql: Option<String>,
         validator: &dyn PlanValidator,
         limits: QueryLimits,
         cpu_meter: Arc<QueryCpuMeter>,
     ) -> anyhow::Result<QueryResult> {
-        let query_json = serde_json::to_value(&query)?;
+        let mut query_json = serde_json::to_value(&query)?;
+        // The metrics keep the query text in the database file, so they get it without credentials.
+        if let (Some(sql), Some(object)) = (redacted_sql, query_json.as_object_mut()) {
+            object.insert("sql".to_string(), serde_json::Value::String(sql));
+        }
         let crate::query::Query {
             inner,
             output,
