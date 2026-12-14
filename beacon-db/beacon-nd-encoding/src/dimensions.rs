@@ -49,7 +49,8 @@ pub struct Dimensions {
 }
 
 impl Dimensions {
-    /// Create dimensions, validating that axis names are non-empty and unique.
+    /// Create dimensions, validating that axis names are non-empty and unique,
+    /// and that the number of elements fits in `usize`.
     pub fn try_new(dims: Vec<Dimension>) -> Result<Self> {
         for (i, dim) in dims.iter().enumerate() {
             if dim.name().is_empty() {
@@ -58,6 +59,9 @@ impl Dimensions {
             if dims[..i].iter().any(|d| d.name() == dim.name()) {
                 return plan_err!("duplicate nd dimension name '{}'", dim.name());
             }
+        }
+        if element_count(&dims).is_none() {
+            return plan_err!("nd dimensions {dims:?} have more elements than usize can hold");
         }
         Ok(Self { dims: dims.into() })
     }
@@ -85,7 +89,8 @@ impl Dimensions {
 
     /// Total number of logical elements (1 for a scalar, 0 if any axis is empty).
     pub fn num_elements(&self) -> usize {
-        self.dims.iter().map(|d| d.size()).product()
+        // `try_new` checks that the product fits.
+        element_count(&self.dims).unwrap_or(usize::MAX)
     }
 
     pub fn position(&self, name: &str) -> Option<usize> {
@@ -125,6 +130,20 @@ impl Dimensions {
         }
         strides
     }
+}
+
+/// The product of the axis sizes, or `None` when it overflows `usize`.
+fn element_count(dims: &[Dimension]) -> Option<usize> {
+    let mut total = Some(1usize);
+    for dim in dims {
+        if dim.size() == 0 {
+            return Some(0);
+        }
+        if let Some(count) = total {
+            total = count.checked_mul(dim.size());
+        }
+    }
+    total
 }
 
 impl fmt::Display for Dimensions {
@@ -172,6 +191,18 @@ mod tests {
     fn duplicate_names_rejected() {
         let result = Dimensions::try_new(vec![Dimension::new("x", 2), Dimension::new("x", 3)]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_element_count_past_usize_is_rejected() {
+        let huge = vec![Dimension::new("a", usize::MAX), Dimension::new("b", 2)];
+        assert!(Dimensions::try_new(huge).is_err());
+        let empty = vec![
+            Dimension::new("a", usize::MAX),
+            Dimension::new("b", 2),
+            Dimension::new("c", 0),
+        ];
+        assert_eq!(Dimensions::try_new(empty).unwrap().num_elements(), 0);
     }
 
     #[test]

@@ -942,3 +942,132 @@ fn explain_shows_the_mode() {
         "NdSourceExec: grid=given[prof, calib]"
     );
 }
+
+// ---- review fixes: filter fetch and fallible projections ----
+
+use datafusion::common::config::ConfigOptions;
+use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_plan::filter::FilterExecBuilder;
+
+fn broadcast_source() -> Arc<dyn ExecutionPlan> {
+    Arc::new(NdBroadcastExec::try_new(test_source()).unwrap())
+}
+
+fn lat_above(schema: &arrow::datatypes::SchemaRef, value: i32) -> Arc<dyn PhysicalExpr> {
+    binary(col("lat", schema).unwrap(), Operator::Gt, lit(value), schema).unwrap()
+}
+
+fn optimize_nd(plan: Arc<dyn ExecutionPlan>) -> Arc<dyn ExecutionPlan> {
+    let config = ConfigOptions::default();
+    let plan = NdFilterPushdown::new().optimize(plan, &config).unwrap();
+    NdProjectionPushdown::new().optimize(plan, &config).unwrap()
+}
+
+/// LimitPushdown moves a LIMIT into `FilterExec.fetch` on a single-partition plan.
+#[tokio::test]
+async fn pushdown_rule_keeps_the_filter_fetch() {
+    let schema = test_source().schema();
+    let filter = FilterExecBuilder::new(lat_above(&schema, -1), broadcast_source())
+        .with_fetch(Some(3))
+        .build()
+        .unwrap();
+    let optimized = optimize_nd(Arc::new(filter));
+    assert_eq!(run(optimized).await.unwrap().num_rows(), 3);
+}
+
+/// The fetch stays on the residual filter when a conjunct cannot sink.
+#[tokio::test]
+async fn pushdown_rule_keeps_the_fetch_on_the_residual_filter() {
+    use datafusion::physical_expr::expressions::in_list;
+
+    let schema = test_source().schema();
+    let residual = in_list(
+        col("lat", &schema).unwrap(),
+        vec![lit(0i32), lit(30i32)],
+        &false,
+        &schema,
+    )
+    .unwrap();
+    let lon = binary(col("lon", &schema).unwrap(), Operator::Eq, lit(5i32), &schema).unwrap();
+    let predicate = binary(lon, Operator::And, residual, &schema).unwrap();
+    let filter = FilterExecBuilder::new(predicate, broadcast_source())
+        .with_fetch(Some(1))
+        .build()
+        .unwrap();
+    let optimized = optimize_nd(Arc::new(filter));
+    let rendered = datafusion::physical_plan::displayable(optimized.as_ref())
+        .indent(true)
+        .to_string();
+    assert!(rendered.contains("NdFilterExec"), "{rendered}");
+    assert_eq!(run(optimized).await.unwrap().num_rows(), 1);
+}
+
+/// `SELECT 100 / lat ... WHERE lat <> 0`: the division must not see lat = 0.
+#[tokio::test]
+async fn a_fallible_projection_stays_above_an_nd_filter() {
+    let schema = test_source().schema();
+    let predicate =
+        binary(col("lat", &schema).unwrap(), Operator::NotEq, lit(0i32), &schema).unwrap();
+    let divide =
+        binary(lit(100i32), Operator::Divide, col("lat", &schema).unwrap(), &schema).unwrap();
+
+    // Evaluated on every cell, the division fails.
+    let nd_filter = Arc::new(NdFilterExec::try_new(test_source(), vec![predicate.clone()]).unwrap());
+    let nd_projection = Arc::new(
+        NdProjectionExec::try_new(nd_filter, vec![(divide.clone(), "q".to_string())]).unwrap(),
+    );
+    let unsafe_plan = Arc::new(NdBroadcastExec::try_new(nd_projection).unwrap());
+    assert!(run(unsafe_plan).await.is_err());
+
+    let filter = Arc::new(FilterExec::try_new(predicate, broadcast_source()).unwrap());
+    let original: Arc<dyn ExecutionPlan> = Arc::new(
+        ProjectionExec::try_new(
+            vec![ProjectionExpr {
+                expr: divide,
+                alias: "q".to_string(),
+            }],
+            filter,
+        )
+        .unwrap(),
+    );
+    let expected = run(original.clone()).await.unwrap();
+    assert_eq!(expected.num_rows(), 16);
+    let actual = run(optimize_nd(original)).await.unwrap();
+    assert_eq!(actual, expected);
+}
+
+/// A projection that cannot fail still sinks below the broadcast.
+#[tokio::test]
+async fn an_infallible_projection_sinks_over_an_nd_filter() {
+    let schema = test_source().schema();
+    let filter = Arc::new(FilterExec::try_new(lat_above(&schema, -1), broadcast_source()).unwrap());
+    let as_float = datafusion::physical_expr::expressions::cast(
+        col("lat", &schema).unwrap(),
+        &schema,
+        arrow::datatypes::DataType::Float64,
+    )
+    .unwrap();
+    let original: Arc<dyn ExecutionPlan> = Arc::new(
+        ProjectionExec::try_new(
+            vec![
+                ProjectionExpr {
+                    expr: as_float,
+                    alias: "lat".to_string(),
+                },
+                ProjectionExpr {
+                    expr: col("sst", &schema).unwrap(),
+                    alias: "sst".to_string(),
+                },
+            ],
+            filter,
+        )
+        .unwrap(),
+    );
+    let expected = run(original.clone()).await.unwrap();
+    let optimized = optimize_nd(original);
+    let rendered = datafusion::physical_plan::displayable(optimized.as_ref())
+        .indent(true)
+        .to_string();
+    assert!(rendered.contains("NdProjectionExec"), "{rendered}");
+    assert_eq!(run(optimized).await.unwrap(), expected);
+}

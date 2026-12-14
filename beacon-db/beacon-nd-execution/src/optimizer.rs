@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use arrow::datatypes::Schema;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::error::Result;
@@ -30,9 +31,10 @@ use datafusion::physical_expr::expressions::{
 use datafusion::physical_expr::{ScalarFunctionExpr, conjunction, split_conjunction};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::filter::{FilterExec, FilterExecBuilder};
+use datafusion::physical_plan::limit::LocalLimitExec;
 use datafusion::physical_plan::projection::ProjectionExec;
-use datafusion::logical_expr::Volatility;
+use datafusion::logical_expr::{Operator, Volatility};
 
 use crate::exec::{NdBroadcastExec, NdFilterExec, NdProjectionExec};
 
@@ -71,6 +73,12 @@ impl PhysicalOptimizerRule for NdProjectionPushdown {
                 .iter()
                 .all(|pe| is_pushable_expr(&pe.expr))
             {
+                return Ok(Transformed::no(node));
+            }
+
+            // Below a filter the projection also sees the removed cells, so it
+            // must not raise an error there (e.g. `100 / idx WHERE idx <> 0`).
+            if contains_nd_filter(broadcast.input()) && !all_infallible(projection) {
                 return Ok(Transformed::no(node));
             }
 
@@ -170,10 +178,18 @@ impl PhysicalOptimizerRule for NdFilterPushdown {
 
             let nd_filter = Arc::new(NdFilterExec::try_new(broadcast.input().clone(), push)?);
             let new_broadcast = Arc::new(NdBroadcastExec::try_new(nd_filter)?);
-            let rewritten: Arc<dyn ExecutionPlan> = if keep.is_empty() {
-                new_broadcast
+            // LimitPushdown can move a LIMIT into the filter's per-partition fetch.
+            let fetch = filter.fetch();
+            let rewritten: Arc<dyn ExecutionPlan> = if !keep.is_empty() {
+                Arc::new(
+                    FilterExecBuilder::new(conjunction(keep), new_broadcast)
+                        .with_fetch(fetch)
+                        .build()?,
+                )
+            } else if let Some(fetch) = fetch {
+                Arc::new(LocalLimitExec::new(new_broadcast, fetch))
             } else {
-                Arc::new(FilterExec::try_new(conjunction(keep), new_broadcast)?)
+                new_broadcast
             };
             Ok(Transformed::yes(rewritten))
         })
@@ -200,6 +216,82 @@ impl PhysicalOptimizerRule for NdFilterPushdown {
 /// the broadcast.
 pub fn is_pushable_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     is_elementwise_node(expr) && expr.children().iter().all(|c| is_pushable_expr(c))
+}
+
+/// Whether the nd plan below a broadcast has an [`NdFilterExec`].
+fn contains_nd_filter(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if plan.is::<NdFilterExec>() {
+        return true;
+    }
+    for child in plan.children() {
+        if contains_nd_filter(child) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether no output expression of `projection` can raise an error.
+fn all_infallible(projection: &ProjectionExec) -> bool {
+    let schema = projection.input().schema();
+    for projection_expr in projection.expr() {
+        if !is_infallible_expr(&projection_expr.expr, &schema) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether an expression gives a value for every input cell and never raises an
+/// error. Conservative: arithmetic (overflow, division by zero), most casts and
+/// all functions count as fallible.
+pub fn is_infallible_expr(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
+    if !is_infallible_node(expr, schema) {
+        return false;
+    }
+    for child in expr.children() {
+        if !is_infallible_expr(child, schema) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a single node (ignoring its children) never raises an error.
+fn is_infallible_node(expr: &Arc<dyn PhysicalExpr>, schema: &Schema) -> bool {
+    if expr.is::<Column>()
+        || expr.is::<Literal>()
+        || expr.is::<TryCastExpr>()
+        || expr.is::<NotExpr>()
+        || expr.is::<IsNullExpr>()
+        || expr.is::<IsNotNullExpr>()
+        || expr.is::<CaseExpr>()
+    {
+        return true;
+    }
+    if let Some(binary) = expr.downcast_ref::<BinaryExpr>() {
+        return matches!(
+            binary.op(),
+            Operator::Eq
+                | Operator::NotEq
+                | Operator::Lt
+                | Operator::LtEq
+                | Operator::Gt
+                | Operator::GtEq
+                | Operator::IsDistinctFrom
+                | Operator::IsNotDistinctFrom
+                | Operator::And
+                | Operator::Or
+        );
+    }
+    if let Some(cast) = expr.downcast_ref::<CastExpr>() {
+        // A cast from a number to a float cannot fail.
+        let Ok(from) = cast.expr().data_type(schema) else {
+            return false;
+        };
+        return cast.cast_type().is_floating() && from.is_numeric();
+    }
+    false
 }
 
 /// Whether a single node (ignoring its children) is a known element-wise,

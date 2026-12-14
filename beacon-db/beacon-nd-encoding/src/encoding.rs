@@ -231,7 +231,13 @@ pub fn encode_nd_record_batch(batch: &NdRecordBatch) -> Result<RecordBatch> {
 
     let columns: Vec<ArrayRef> = batch.columns().iter().map(encode_nd_array).collect();
 
-    let options = RecordBatchOptions::new().with_row_count(Some(1));
+    // A zero-column batch is a row carrier: its rows are the payload.
+    let row_count = if columns.is_empty() {
+        batch.num_rows()
+    } else {
+        1
+    };
+    let options = RecordBatchOptions::new().with_row_count(Some(row_count));
     RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), columns, &options)
         .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
 }
@@ -263,19 +269,30 @@ pub fn encode_flat_batch_as_nd(batch: &RecordBatch) -> Result<RecordBatch> {
 /// column is not read from a file at all — its value is in the path, and the
 /// scan always has it — so a format may encode it as the table declared it, and
 /// the table gets that column back exactly as it declared it.
+///
+/// Field and schema metadata are kept, except the `beacon.nd` extension keys
+/// that [`nd_encoded_field_of`] adds.
 pub fn logical_schema(encoded: &Schema) -> Result<SchemaRef> {
-    let fields = encoded
-        .fields()
-        .iter()
-        .map(|field| {
-            Ok(Field::new(
+    let mut fields = Vec::with_capacity(encoded.fields().len());
+    for field in encoded.fields() {
+        let mut metadata = field.metadata().clone();
+        if is_nd_encoded(field) {
+            metadata.remove("ARROW:extension:name");
+            metadata.remove("ARROW:extension:metadata");
+        }
+        fields.push(
+            Field::new(
                 field.name(),
                 nd_value_type(field.data_type())?,
                 field.is_nullable(),
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Arc::new(Schema::new(fields)))
+            )
+            .with_metadata(metadata),
+        );
+    }
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields,
+        encoded.metadata().clone(),
+    )))
 }
 
 /// Decode row 0 of an nd-encoded `RecordBatch` back into an [`NdRecordBatch`].
@@ -607,5 +624,30 @@ mod tests {
         let logical = logical_schema(&encoded).unwrap();
         assert_eq!(logical.field(0).data_type(), &DataType::Int32);
         assert_eq!(logical.field(1).data_type(), &DataType::Float64);
+    }
+
+    #[test]
+    fn logical_schema_keeps_the_metadata() {
+        let units = std::collections::HashMap::from([("units".to_string(), "K".to_string())]);
+        let table = std::collections::HashMap::from([("title".to_string(), "sst".to_string())]);
+        let declared = Schema::new_with_metadata(
+            vec![Field::new("sst", DataType::Float64, true).with_metadata(units)],
+            table,
+        );
+        let logical = logical_schema(&encoded_schema(&declared)).unwrap();
+        assert_eq!(logical.as_ref(), &declared);
+    }
+
+    #[test]
+    fn a_zero_column_batch_keeps_its_rows() {
+        let flat = RecordBatch::try_new_with_options(
+            Arc::new(Schema::empty()),
+            vec![],
+            &RecordBatchOptions::new().with_row_count(Some(5)),
+        )
+        .unwrap();
+        let encoded = encode_flat_batch_as_nd(&flat).unwrap();
+        assert_eq!(encoded.num_rows(), 5);
+        assert_eq!(decode_nd_record_batch(&encoded).unwrap().num_rows(), 5);
     }
 }

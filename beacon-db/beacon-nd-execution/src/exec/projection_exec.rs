@@ -198,7 +198,11 @@ impl ExecutionPlan for NdProjectionExec {
         let [input] = <[_; 1]>::try_from(children).map_err(|_| {
             DataFusionError::Internal("NdProjectionExec expects exactly one child".to_string())
         })?;
-        Ok(Arc::new(Self::try_new(input, self.exprs.clone())?))
+        Ok(Arc::new(Self::try_new_with_schema(
+            input,
+            self.exprs.clone(),
+            Some(self.schema.clone()),
+        )?))
     }
 
     fn execute(
@@ -295,6 +299,7 @@ mod tests {
     /// a schema that disagrees on types with the expressions must be refused, or
     /// the rewrite would silently change the plan's output type.
     #[test]
+    #[allow(deprecated)]
     fn a_type_incompatible_output_schema_is_rejected() {
         let schema = test_schema();
         let encoded = Arc::new(encoded_schema(&schema));
@@ -323,7 +328,12 @@ mod tests {
                 .with_metadata([("units".to_string(), "degrees_north".to_string())].into()),
         ]));
         let projection =
-            NdProjectionExec::try_new_with_schema(source, exprs, Some(annotated.clone())).unwrap();
+            NdProjectionExec::try_new_with_schema(source.clone(), exprs, Some(annotated.clone()))
+                .unwrap();
         assert_eq!(projection.schema(), annotated);
+
+        // The schema and its field metadata survive `with_new_children`.
+        let rebuilt = Arc::new(projection).with_new_children(vec![source]).unwrap();
+        assert_eq!(rebuilt.schema(), annotated);
     }
 }
