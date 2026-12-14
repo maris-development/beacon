@@ -25,7 +25,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 - **`DESCRIBE` is a read for each caller.** `DESCRIBE <table>` and `DESCRIBE <query>` need the
   grants that a `SELECT` of the table or the query needs. With grant enforcement on, `DESCRIBE`
-  was for the super-user only. The result columns and values do not change. See
+  was for the super-user only. The result columns and values do not change. A `DESCRIBE` inside
+  another statement, such as `EXPLAIN DESCRIBE t`, now fails for each caller. See
   [Access control](docs/docs/2.1.0/security/access-control.md).
 - **Nd plugin tables refuse columns with no common grid.** A plugin table with `beacon.nd` columns
   of different dimensions gave the cross product of those dimensions. Such a query now fails,

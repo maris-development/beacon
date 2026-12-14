@@ -405,15 +405,28 @@ async fn describe_of_a_metadata_table_needs_the_super_user() {
     }
 }
 
-/// A DataFusion describe node keeps no read, so it stays with the super-user.
+/// A `DESCRIBE` inside another statement keeps no read, so each caller gets an error.
 #[tokio::test(flavor = "multi_thread")]
-async fn explain_describe_stays_with_the_super_user() {
+async fn a_describe_inside_explain_is_refused_for_each_caller() {
     let ts = enforced_server().await;
     let table = unique("t");
     admin(&ts, &format!("CREATE TABLE {table} (a BIGINT)")).await;
     let granted = reader(&ts, &["GRANT SELECT TO ROLE {r}"]).await;
 
-    assert_denied(&ts, &format!("EXPLAIN DESCRIBE {table}"), &granted).await;
+    for sql in [
+        format!("EXPLAIN DESCRIBE {table}"),
+        "EXPLAIN DESCRIBE information_schema.tables".to_string(),
+    ] {
+        for who in [&granted, &AuthIdentity::system()] {
+            let result = ts.try_sql_as(&sql, who.clone()).await;
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|e| e.to_string().contains("inside another statement")),
+                "`{sql}` must be refused, got: {result:?}"
+            );
+        }
+    }
 }
 
 /// A table function that reads no data needs no grant.

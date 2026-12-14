@@ -105,24 +105,6 @@ impl<'a> PlanFacts<'a> {
         found
     }
 
-    /// Whether a node of the plan is a DataFusion `DescribeTable` node.
-    ///
-    /// Such a node plans no scan and keeps no table name, so [`Self::reads`] cannot report it.
-    /// Beacon lowers `DESCRIBE <table>` and `DESCRIBE <query>` to its own node over the described
-    /// read, so this is `false` for them. `EXPLAIN DESCRIBE <table>` still gives the DataFusion node.
-    pub fn describes_table(&self) -> bool {
-        let mut found = false;
-        let _ = self.plan.apply_with_subqueries(|node| {
-            found = matches!(node, LogicalPlan::DescribeTable(_));
-            Ok(if found {
-                TreeNodeRecursion::Stop
-            } else {
-                TreeNodeRecursion::Continue
-            })
-        });
-        found
-    }
-
     /// Every read of the plan: one entry for each table scan, with subqueries and write inputs.
     pub fn reads(&self) -> Vec<PlanRead> {
         let mut reads = Vec::new();

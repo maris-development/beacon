@@ -201,7 +201,32 @@ pub(crate) async fn lower_df_statement(
     let state = session_ctx.state();
     let factory = state.config().get_extension::<ListingFactory>();
     let plan = state.statement_to_plan(statement).await?;
+    refuse_nested_describe(&plan)?;
     rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
+}
+
+/// Refuses a `DESCRIBE` inside another statement, such as `EXPLAIN DESCRIBE t`.
+///
+/// DataFusion plans it to a node that keeps no read, so a plan validator cannot
+/// check it. A top-level `DESCRIBE` never gets here: it lowers to a Beacon node.
+fn refuse_nested_describe(plan: &LogicalPlan) -> anyhow::Result<()> {
+    use datafusion::common::tree_node::TreeNodeRecursion;
+
+    let mut nested = false;
+    plan.apply_with_subqueries(|node| {
+        nested = matches!(node, LogicalPlan::DescribeTable(_));
+        Ok(if nested {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    })?;
+    anyhow::ensure!(
+        !nested,
+        "DESCRIBE is not supported inside another statement; \
+         use DESCRIBE <table> or DESCRIBE <query> as the statement"
+    );
+    Ok(())
 }
 
 /// The name of a function, normalized as the planner normalizes function calls.
@@ -648,7 +673,6 @@ mod tests {
             let plan = lower_df_statement(&ctx, statement).await.unwrap();
 
             let facts = PlanFacts::new(&plan, &ctx);
-            assert!(!facts.describes_table(), "{sql}");
             assert!(facts.verify_unprivileged().is_ok(), "{sql}");
             let reads = facts.reads();
             assert!(
@@ -661,6 +685,32 @@ mod tests {
                 panic!("`{sql}` lost its node: {}", optimized.display_indent());
             };
             assert!(extension.node.as_any().is::<DescribeNode>(), "{sql}");
+        }
+    }
+
+    /// A `DESCRIBE` inside `EXPLAIN` has no read to check, so lowering refuses it.
+    #[tokio::test]
+    async fn a_describe_inside_another_statement_is_refused() {
+        let ctx = StdArc::new(session());
+        for sql in [
+            "EXPLAIN DESCRIBE t",
+            "EXPLAIN DESC t",
+            "EXPLAIN DESCRIBE SELECT id FROM t",
+            "EXPLAIN ANALYZE DESCRIBE t",
+        ] {
+            let statement = ctx
+                .state()
+                .sql_to_statement(sql, &datafusion::config::Dialect::Generic)
+                .unwrap();
+
+            let error = lower_df_statement(&ctx, statement)
+                .await
+                .expect_err("a nested DESCRIBE must not lower");
+
+            assert!(
+                error.to_string().contains("inside another statement"),
+                "{sql}: {error}"
+            );
         }
     }
 

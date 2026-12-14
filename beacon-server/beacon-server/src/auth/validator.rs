@@ -190,15 +190,6 @@ async fn authorize_reads(
         return Ok(());
     }
 
-    // Beacon lowers `DESCRIBE` to a node over the described read, which the loop below checks.
-    // A DataFusion describe node keeps no read, so no grant can be checked: `EXPLAIN DESCRIBE t`.
-    if facts.describes_table() {
-        anyhow::bail!(
-            "permission denied: this form of DESCRIBE is restricted to the super-user when \
-             authorization is enforced; use DESCRIBE <table> or DESCRIBE <query>"
-        );
-    }
-
     let checker = ReadChecker::new(facts, auth, identity);
     for read in &facts.reads() {
         checker.check(read).await?;

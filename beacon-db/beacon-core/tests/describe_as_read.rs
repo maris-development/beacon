@@ -198,6 +198,27 @@ async fn describe_of_an_internal_or_metadata_table_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn describe_inside_another_statement_is_refused() {
+    let rt = described_runtime("describe-nested").await;
+
+    for sql in [
+        "EXPLAIN DESCRIBE open_t",
+        "EXPLAIN DESCRIBE __beacon_query_metrics",
+        "EXPLAIN DESCRIBE SELECT * FROM open_t",
+    ] {
+        for validator in [rt.admin(), unprivileged()] {
+            let result = rt.try_sql_as(sql, validator).await;
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|e| format!("{e:#}").contains("inside another statement")),
+                "`{sql}` must be refused, got: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn describe_of_a_write_stays_refused() {
     let rt = described_runtime("describe-write").await;
 
