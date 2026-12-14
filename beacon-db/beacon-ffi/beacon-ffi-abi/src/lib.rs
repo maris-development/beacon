@@ -5,11 +5,25 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+mod extension;
+
+pub use extension::{
+    FFI_EchoFunctions, FFI_Extension, FFI_RequestExtensions, base_extension, extension_id,
+};
+
 /// The ABI version of the plugin SDK. Beacon refuses a plugin with a different value.
 ///
 /// It is the one version of all FFI types of the SDK: each table reports it in its
-/// `version` field, and an import refuses a table with another value. Increase it on
-/// any change of a table layout, of an FFI enum value, or of the `beacon.nd` encoding.
+/// `version` field, and an import refuses a table with another value.
+///
+/// The layout of each FFI type is frozen. A new feature does not change a layout and does
+/// not increase this value: it is an extension, see [`FFI_Extension`]. Increase the value
+/// only for:
+///
+/// - a changed layout of an FFI type or of a released extension table;
+/// - a new value of a `#[repr]` enum that crosses the boundary by value;
+/// - a new major version of `stabby` or `async-ffi`;
+/// - a change of the `beacon.nd` encoding that an old reader cannot ignore.
 pub const BEACON_PLUGIN_SDK_ABI: u32 = 8;
 
 /// [`BEACON_PLUGIN_SDK_ABI`] as the tables carry it.
