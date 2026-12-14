@@ -19,9 +19,7 @@ use arrow::datatypes::{Field, Schema, SchemaRef};
 use beacon_nd_dataset::{ChunkGrid, NdDataset, NdVariable, Region};
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::{PhysicalExpr, split_conjunction};
-use datafusion::physical_expr_adapter::{
-    DefaultPhysicalExprAdapterFactory, PhysicalExprAdapterFactory,
-};
+use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use datafusion::physical_expr_common::physical_expr::{is_volatile, snapshot_physical_expr};
 
 /// What the predicate rejects in one file.
@@ -84,10 +82,13 @@ type Coordinates = HashMap<String, ArrayRef>;
 /// A conjunct that cannot be evaluated is left out, so the scan reads each
 /// chunk that it bounds. The first conjunct that rejects the file ends the
 /// work: the conjuncts after it are not evaluated.
+/// `adapter_factory` is the expression adapter of the scan, so the prune casts
+/// as the scan does.
 pub(crate) async fn chunk_masks(
     dataset: &dyn NdDataset,
     predicate: &Arc<dyn PhysicalExpr>,
     filter_schema: &SchemaRef,
+    adapter_factory: &dyn PhysicalExprAdapterFactory,
     grid: &ChunkGrid,
     span: &Region,
 ) -> Masks {
@@ -97,6 +98,7 @@ pub(crate) async fn chunk_masks(
     let mut scope = Scope {
         dataset,
         filter_schema,
+        adapter_factory,
         grid,
         span,
         coordinates: Coordinates::new(),
@@ -166,6 +168,8 @@ pub(crate) fn is_pruned(masks: &Masks, grid: &ChunkGrid, chunk: &Region) -> bool
 struct Scope<'a> {
     dataset: &'a dyn NdDataset,
     filter_schema: &'a SchemaRef,
+    /// The expression adapter of the scan.
+    adapter_factory: &'a dyn PhysicalExprAdapterFactory,
     grid: &'a ChunkGrid,
     /// The part of the grid that holds the chunks to prune.
     span: &'a Region,
@@ -252,7 +256,8 @@ impl Scope<'_> {
             .map_err(|e| e.to_string())?;
 
         // The adapter puts the cast of the scan around each column, and a null for a missing column.
-        let adapted = DefaultPhysicalExprAdapterFactory
+        let adapted = self
+            .adapter_factory
             .create(Arc::clone(self.filter_schema), file_schema)
             .and_then(|adapter| adapter.rewrite(Arc::clone(conjunct)))
             .map_err(|e| e.to_string())?;
@@ -321,6 +326,9 @@ mod tests {
     use beacon_nd_dataset::{MemoryDataset, MemoryVariable, NdArrowArray};
     use datafusion::common::DFSchema;
     use datafusion::logical_expr::{Expr, Operator, cast, col, lit, not};
+    use datafusion::physical_expr_adapter::{
+        DefaultPhysicalExprAdapterFactory, PhysicalExprAdapter,
+    };
     use datafusion::physical_expr::expressions::{BinaryExpr, DynamicFilterPhysicalExpr};
     use datafusion::prelude::{SessionContext, random};
     use datafusion::scalar::ScalarValue;
@@ -362,7 +370,15 @@ mod tests {
     ) -> Masks {
         let grid = ChunkGrid::try_new(dataset, 12).unwrap();
         let span = grid.span(0..grid.len()).unwrap();
-        chunk_masks(dataset, predicate, table_schema, &grid, &span).await
+        chunk_masks(
+            dataset,
+            predicate,
+            table_schema,
+            &DefaultPhysicalExprAdapterFactory,
+            &grid,
+            &span,
+        )
+        .await
     }
 
     /// The dimension masks of `masks`. Panics when a conjunct rejects the file.
@@ -634,7 +650,15 @@ mod tests {
         let span = grid.span(1..3).unwrap();
         let predicate = physical(col("n").gt(lit(12.5)), &table_schema);
 
-        let masks = chunk_masks(&dataset, &predicate, &table_schema, &grid, &span).await;
+        let masks = chunk_masks(
+            &dataset,
+            &predicate,
+            &table_schema,
+            &DefaultPhysicalExprAdapterFactory,
+            &grid,
+            &span,
+        )
+        .await;
 
         let mask = &kept(&masks)[0];
         assert_eq!(mask.offset, 6);
@@ -646,6 +670,44 @@ mod tests {
         // A chunk outside the span is not pruned, because the mask does not cover it.
         assert!(!is_pruned(&masks, &grid, &grid.chunk(0)));
         assert!(!is_pruned(&masks, &grid, &grid.chunk(3)));
+    }
+
+    /// An adapter factory that counts its adapters.
+    #[derive(Debug, Default)]
+    struct CountingFactory {
+        created: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PhysicalExprAdapterFactory for CountingFactory {
+        fn create(
+            &self,
+            logical_file_schema: SchemaRef,
+            physical_file_schema: SchemaRef,
+        ) -> datafusion::error::Result<Arc<dyn PhysicalExprAdapter>> {
+            self.created
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            DefaultPhysicalExprAdapterFactory.create(logical_file_schema, physical_file_schema)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_prune_uses_the_adapter_of_the_scan() {
+        let values: ArrayRef = Arc::new(Float64Array::from_iter_values((0..24).map(f64::from)));
+        let dataset = coordinate("n", values);
+        let table_schema = logical(&[("n", DataType::Float64)]);
+        let grid = ChunkGrid::try_new(&dataset, 6).unwrap();
+        let span = grid.span(0..grid.len()).unwrap();
+        let predicate = physical(col("n").gt(lit(12.5)), &table_schema);
+        let factory = CountingFactory::default();
+
+        let masks =
+            chunk_masks(&dataset, &predicate, &table_schema, &factory, &grid, &span).await;
+
+        assert_eq!(kept(&masks).len(), 1);
+        assert_eq!(
+            factory.created.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[tokio::test]

@@ -301,7 +301,15 @@ async fn select_chunks(
         return Vec::new();
     };
 
-    let masks = chunk_masks(dataset, predicate, &context.filter_schema, grid, &span).await;
+    let masks = chunk_masks(
+        dataset,
+        predicate,
+        &context.filter_schema,
+        context.adapter_factory.as_ref(),
+        grid,
+        &span,
+    )
+    .await;
     if masks.prune_nothing() {
         return range.collect();
     }
