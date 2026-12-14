@@ -2,7 +2,7 @@
 description: Beta. Add functions, file formats and table types to Beacon with INSTALL and UNINSTALL. Install a plugin from a file, a web server or a GitHub release.
 ---
 
-# Plugins <Badge type="warning" text="beta" /> <Badge type="info" text="server only" /> <Badge type="tip" text="New in 2.1" />
+# Plugins <Badge type="warning" text="beta" /> <Badge type="tip" text="New in 2.1" />
 
 ::: warning Beta. In development
 Plugins are in development. The plugin format, the SQL statements and the SDK can change in a
@@ -47,8 +47,8 @@ UNINSTALL <name>
 
 | Source | Meaning |
 | --- | --- |
-| `file:///path/plugin.tar.gz` | A `.tar.gz` file on the server. An optional `SHA256SUMS` file in the same folder checks it. |
-| `file:///path/plugin/` | An unpacked plugin folder on the server. |
+| `file:///path/plugin.tar.gz` | A `.tar.gz` file on the computer that runs Beacon. An optional `SHA256SUMS` file in the same folder checks it. |
+| `file:///path/plugin/` | An unpacked plugin folder on the computer that runs Beacon. |
 | `https://host/path/` | A folder URL. The folder must hold the archives and a `SHA256SUMS` file. |
 | `github:<owner>/<repo>@<tag>` | The assets of a GitHub release. The release must have a `SHA256SUMS` asset. |
 
@@ -94,7 +94,8 @@ the archive and the install time.
   `install.json` and renames the folder to `<name>/`.
 - Beacon checks the checksum at `INSTALL` only. At startup, Beacon loads each plugin folder as it is.
 - A plugin stays installed after a restart.
-- At startup, Beacon deletes the temporary folders of an incomplete `INSTALL` or `UNINSTALL`.
+- At startup, Beacon deletes the temporary folders of an incomplete `INSTALL` or `UNINSTALL` that
+  are older than 1 hour.
 - If a folder has no valid `install.json` or manifest, the plugin gets the status `failed`.
 - Beacon ignores a folder whose name is not a valid plugin name.
 - `UNINSTALL` deletes the folder of the plugin.
@@ -104,6 +105,50 @@ the archive and the install time.
 
 With Docker, mount `/beacon/data/plugins` to keep the plugins when you replace the container. The
 `tables` volume does not keep them.
+
+## Plugins in BeaconDB
+
+[BeaconDB](/docs/2.1.0/beacondb/) runs `INSTALL` and `UNINSTALL` with the same syntax and the same
+sources. BeaconDB has no data directory, so it keeps the plugins in one folder for each user:
+
+```text
+<home>/.beacondb/plugins/v<version>/<os>-<arch>/<name>/
+```
+
+An example is `~/.beacondb/plugins/v2.1.0/linux-x86_64/example/`.
+
+```python
+import beacondb
+
+con = beacondb.connect()
+con.execute("INSTALL example FROM 'github:my-org/my-plugin@v0.1.0'")
+con.sql("SELECT example_add_one(1.5)").fetchall()
+```
+
+- All databases of one user share the folder. This includes each `:memory:` database.
+- Each `connect()` loads every plugin in the folder. You install a plugin one time.
+- A new BeaconDB version has a new, empty folder. Install the plugins again after an upgrade.
+- `connect(plugins_dir="path")` uses the folder `path` as it is, with no version or platform level.
+- `connect(plugins=False)` loads no plugins and refuses `INSTALL`.
+- The environment variable `BEACONDB_PLUGINS_DIR` replaces `<home>/.beacondb/plugins`. BeaconDB
+  adds the version and the platform level.
+- If the computer has no home folder and no `BEACONDB_PLUGINS_DIR`, plugins are off.
+- `connect(read_only=True)` loads the plugins. It refuses `INSTALL` and `UNINSTALL`.
+- A source path, such as `file:///path/plugin/`, is a path on your own computer.
+- BeaconDB does not read `BEACON_PLUGINS`. Run `INSTALL` instead.
+- A `beacon.db` file holds no plugin. Install the plugins again on a different computer.
+
+A shared folder has these effects:
+
+- If a second connection installed the plugin, `INSTALL` loads it from the folder. It does not
+  download the plugin again. If the source is different, Beacon refuses the `INSTALL`. Run
+  `UNINSTALL` first.
+- `UNINSTALL` deletes the folder of the plugin. A different open connection keeps the plugin until
+  it closes.
+- On Windows, `UNINSTALL` of a native plugin fails while a second process uses the plugin. Close
+  that process first.
+
+A native plugin runs in your Python process. A fault in native code stops the process.
 
 Beacon loads these parts in this order at startup:
 

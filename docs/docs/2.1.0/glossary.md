@@ -22,7 +22,7 @@ Each term has a short definition and a link to its full page. The terms are in A
 | **Grid** | The dimensions of the variable with the largest data volume. Each row of the result is one point on the grid. See [Arrays to tables](/docs/2.1.0/arrays-to-tables#the-rule). |
 | **Managed table** | A table that Beacon owns and stores in `beacon.db`. It takes `INSERT`, `UPDATE` and `DELETE`. See [CREATE TABLE](/docs/2.1.0/sql/managed-tables). |
 | **Materialized view** | A view that stores its result as a Parquet file. A query reads the stored result. `REFRESH` runs the query again. See [CREATE MATERIALIZED VIEW](/docs/2.1.0/sql/create-materialized-view). |
-| **Plugin** | A package that adds functions, file formats or table types to a running server. It is in beta. See [Plugins](/docs/2.1.0/server/plugins). |
+| **Plugin** | A package that adds functions, file formats or table types to a running server or to BeaconDB. It is in beta. See [Plugins](/docs/2.1.0/server/plugins). |
 | **Read function** | A table function that reads files in a `FROM` clause, such as `read_netcdf('ctd/*.nc')`. You create no table first. See [Table functions](/docs/2.1.0/sql/table-functions). |
 | **Remote table** | An external table that points at one table on another Beacon server. Beacon sends filters, joins and aggregates to that server. See [Remote tables](/docs/2.1.0/data-sources/remote-tables). |
 | **Secret** | A named credential, such as the keys of an S3 bucket. A statement uses the name, so the keys never show in a query or a log. See [Secrets](/docs/2.1.0/sql/secrets). |

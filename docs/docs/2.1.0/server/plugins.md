@@ -2,7 +2,7 @@
 description: Beta. Extend a Beacon server with plugins. Add SQL functions, native functions, file formats and table types. Start a new plugin from the beacon-plugin-template repository.
 ---
 
-# Plugins <Badge type="warning" text="beta" /> <Badge type="info" text="server only" /> <Badge type="tip" text="New in 2.1" />
+# Plugins <Badge type="warning" text="beta" /> <Badge type="tip" text="New in 2.1" />
 
 ::: warning Beta. In development
 Plugins are in development. The plugin format, the SQL statements and the SDK can change in a
@@ -12,6 +12,9 @@ new release without notice. Do not build production workflows on them yet. Repor
 
 A plugin adds features to a running Beacon server. You do not build a new Beacon release, and you do
 not change the server image.
+
+This page is about the server. BeaconDB also runs plugins. See
+[Plugins in BeaconDB](/docs/2.1.0/sql/plugins#plugins-in-beacondb).
 
 | A plugin adds | You use it with |
 | --- | --- |
