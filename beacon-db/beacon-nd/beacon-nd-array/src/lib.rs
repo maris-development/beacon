@@ -297,7 +297,8 @@ impl<T: NdArrayType> NdArray<T> {
         })?;
 
         let backend = InMemoryArrayBackend::new(
-            broadcasted.to_owned(),
+            // The raw vec of the backend must be in C order.
+            broadcasted.as_standard_layout().into_owned(),
             target_shape.to_vec(),
             dimensions.to_vec(),
             self.0.fill_value().clone(),
@@ -499,11 +500,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "known bug: a pure transposition (target shape equals the permuted source \
-                shape, so ndarray never has to expand anything) keeps the source memory \
-                layout through `to_owned()`. `clone_into_raw_vec` — and therefore the Arrow \
-                column built from it — then reports the values in source order. Needs \
-                `.as_standard_layout()` before storing the broadcast result."]
     async fn test_broadcast_transposes_values_when_dimension_order_differs() {
         // Stored as (lat, time): lat0 -> [0, 1, 2], lat1 -> [3, 4, 5].
         // In (time, lat) order that is [0, 3, 1, 4, 2, 5].
@@ -511,6 +507,19 @@ mod tests {
         let broadcasted = array.broadcast(&[3, 2], &dims(&["time", "lat"])).await.unwrap();
 
         assert_eq!(broadcasted.shape(), vec![3, 2]);
+        assert_eq!(
+            broadcasted.clone_into_raw_vec().await,
+            vec![0, 3, 1, 4, 2, 5]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_transposes_values_with_an_inserted_unit_axis() {
+        let array = i32_array((0..6).collect(), vec![2, 3], &["lat", "time"]);
+        let broadcasted = array
+            .broadcast(&[3, 1, 2], &dims(&["time", "depth", "lat"]))
+            .await
+            .unwrap();
         assert_eq!(
             broadcasted.clone_into_raw_vec().await,
             vec![0, 3, 1, 4, 2, 5]
