@@ -72,6 +72,8 @@ export type {
   CatalogSchema,
   CatalogTable,
   CatalogsView,
+  RunningQuery,
+  RunningQueryState,
   Crawler,
   ExternalTableSpec,
   TableDefinition,

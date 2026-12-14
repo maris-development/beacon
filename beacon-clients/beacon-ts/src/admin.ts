@@ -1,7 +1,7 @@
 /** Authenticated administrative endpoints (`/api/admin/*`). */
 
 import type { Http } from "./http.js";
-import type { Crawler, ExternalTableSpec, TableDefinition } from "./types.js";
+import type { Crawler, ExternalTableSpec, RunningQuery, TableDefinition } from "./types.js";
 
 /**
  * Sub-client for Beacon's admin surface. All endpoints require basic-auth
@@ -14,6 +14,29 @@ export class AdminClient {
   /** Verifies the configured admin credentials (`GET /api/admin/check`). */
   async check(): Promise<void> {
     await this.http.fetchRaw("GET", "/api/admin/check");
+  }
+
+  // -- live queries -----------------------------------------------------------
+
+  /** Lists the queries that run now (`GET /api/admin/queries`). Super-user only. */
+  listRunningQueries(): Promise<RunningQuery[]> {
+    return this.http.fetchJson<RunningQuery[]>("GET", "/api/admin/queries");
+  }
+
+  /** Gets one live query (`GET /api/admin/queries/{query_id}`). Fails with 404 when it ended. */
+  getRunningQuery(queryId: string): Promise<RunningQuery> {
+    return this.http.fetchJson<RunningQuery>(
+      "GET",
+      `/api/admin/queries/${encodeURIComponent(queryId)}`,
+    );
+  }
+
+  /**
+   * Stops a live query (`DELETE /api/admin/queries/{query_id}`). The client of
+   * that query gets status 409 with `query cancelled`.
+   */
+  async cancelQuery(queryId: string): Promise<void> {
+    await this.http.fetchRaw("DELETE", `/api/admin/queries/${encodeURIComponent(queryId)}`);
   }
 
   // -- crawlers ---------------------------------------------------------------
