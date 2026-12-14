@@ -133,11 +133,12 @@ See [Arrays to tables](/docs/2.1.0/arrays-to-tables#the-dimensions-argument).
 Check the columns and the types before you write a query:
 
 ```sql
-SELECT * FROM read_hdf5_schema('experiments/**/*.h5');
+DESCRIBE SELECT * FROM read_hdf5('experiments/**/*.h5');
 ```
 
-[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares the `_schema` functions,
-`SUMMARIZE`, `DESCRIBE` and `LIMIT 0`, and says what each one costs.
+`DESCRIBE` gives one row for each column and reads no rows.
+[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares `DESCRIBE`, the `_schema`
+functions, `SUMMARIZE` and `LIMIT 0`, and says what each one costs.
 
 ## As an external table
 

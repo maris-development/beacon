@@ -191,8 +191,7 @@ To find variables by standard name, query the attribute column:
 
 ```sql
 SELECT DISTINCT "temperature.standard_name"
-FROM read_netcdf('ctd/**/*.nc')
-LIMIT 0;
+FROM read_netcdf('ctd/**/*.nc');
 ```
 
 ## Zarr

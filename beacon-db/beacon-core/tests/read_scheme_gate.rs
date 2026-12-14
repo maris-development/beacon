@@ -3,6 +3,8 @@
 //! The refusal comes before planning opens a store, so the store at `s3://probe` sees no call.
 
 mod common;
+// The `DESCRIBE` read checks share this binary to save disk in CI.
+mod describe_as_read;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -275,6 +277,18 @@ async fn explain_refuses_a_read_by_scheme() {
         .explain_query(query(), allow_all())
         .await
         .expect("EXPLAIN with full access");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn describe_refuses_a_read_by_scheme() {
+    let (rt, probe) = probe_runtime("gate-describe").await;
+    let sql = "DESCRIBE SELECT * FROM read_parquet('s3://probe/a.parquet')";
+
+    let text = rendered(&rt.try_sql_as(sql, unprivileged()).await);
+    assert!(text.contains(GATE), "{text}");
+    assert_eq!(probe.calls(), 0);
+
+    assert_eq!(rendered(&rt.try_sql_as(sql, allow_all()).await), "1 rows");
 }
 
 #[tokio::test(flavor = "multi_thread")]

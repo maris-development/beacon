@@ -181,8 +181,9 @@ DROP TABLE ocean_profiles;
 Check the columns and the types before you write a query:
 
 ```sql
-SELECT * FROM read_delta('delta/ocean_profiles') LIMIT 0;
+DESCRIBE SELECT * FROM read_delta('delta/ocean_profiles');
 ```
 
-[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares the `_schema` functions,
-`SUMMARIZE`, `DESCRIBE` and `LIMIT 0`, and says what each one costs.
+`DESCRIBE` gives one row for each column and reads no rows.
+[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares `DESCRIBE`, the `_schema`
+functions, `SUMMARIZE` and `LIMIT 0`, and says what each one costs.

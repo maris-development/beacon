@@ -71,5 +71,7 @@ rows. See [Arrays to tables](/docs/2.1.0/arrays-to-tables).
 
 ## Before you query
 
-Each read function has a `_schema` function, for example `read_netcdf_schema`. It gives the columns
-and the types and reads no data. See [Inspect a schema](/docs/2.1.0/formats/inspect-a-schema).
+Use `DESCRIBE` to see the columns and the types of a read, for example
+`DESCRIBE SELECT * FROM read_netcdf('ctd/**/*.nc')`. It reads no data. Each read function also has
+a `_schema` function, which gives the same rows as a table. See
+[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema).
