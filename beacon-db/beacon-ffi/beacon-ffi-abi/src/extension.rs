@@ -130,7 +130,8 @@ pub unsafe extern "C" fn base_extension_fn<T>(_table: &T, id: u64) -> FFI_Extens
 /// New data of a request, by extension id. It is the last field of each request struct.
 #[repr(C)]
 pub struct FFI_RequestExtensions {
-    private_data: *mut c_void,
+    /// The data of the extensions. The exporter owns it.
+    pub private_data: *mut c_void,
     /// Returns the data of extension `id`, or null. The data lives as long as this struct.
     pub get: unsafe extern "C" fn(extensions: &Self, id: u64) -> *const c_void,
     /// Frees the data. A second call does nothing.

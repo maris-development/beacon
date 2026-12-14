@@ -284,6 +284,8 @@ same DataFusion major version. A new plugin feature in Beacon does not change th
 - The promise is for the built plugin. A newer SDK can need a small change of your Rust source.
 
 When the versions do not agree, `INSTALL` fails and the error tells you to build the plugin again.
+After an upgrade of Beacon, a plugin that is already installed fails at the server start. Its
+status in `beacon.system.plugins` is then `failed`, and the `error` column has the same text.
 
 ### Rules for native code
 

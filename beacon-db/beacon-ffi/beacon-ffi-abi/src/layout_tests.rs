@@ -10,7 +10,7 @@ const EXPECTED: &str = "
 BeaconPluginAbi size=16 align=8 sdk_abi=0 ffi_major=8
 FFI_Extension size=24 align=8 functions=0 private_data=8 release=16
 FFI_EchoFunctions size=8 align=8 echo=0
-FFI_RequestExtensions size=24 align=8 get=8 release=16
+FFI_RequestExtensions size=24 align=8 private_data=0 get=8 release=16
 ";
 
 fn actual() -> String {
@@ -25,8 +25,14 @@ fn actual() -> String {
         }
     );
     layout_line!(out, FFI_EchoFunctions { echo });
-    // `private_data` is private. It is the first field.
-    layout_line!(out, FFI_RequestExtensions { get, release });
+    layout_line!(
+        out,
+        FFI_RequestExtensions {
+            private_data,
+            get,
+            release
+        }
+    );
     out
 }
 

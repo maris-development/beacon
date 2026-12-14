@@ -233,9 +233,10 @@ Increase `BEACON_PLUGIN_SDK_ABI` only for:
 
 A new `u32` kind value, such as a new output kind, does not increase the SDK ABI. An old Beacon refuses a plugin that uses it, with a message that names the kind.
 
-Each `beacon-ffi-*` crate has a test `the_frozen_layout_does_not_change` in `src/layout_tests.rs`. It records the size and the alignment of each FFI type and the offset of each public field, for 64-bit targets. The test has limits:
+Each `beacon-ffi-*` crate has a test `the_frozen_layout_does_not_change` in `src/layout_tests.rs`. It records the size and the alignment of each FFI type and the offset of each field, for 64-bit targets. A struct field that is not in the list of the test is a compile error. The test has limits:
 
-- For a `#[repr(C, u8)]` enum it records only the size and the alignment.
+- For a `#[repr(C, u8)]` enum and for `FFI_Bytes`, which has private fields, it records only the size and the alignment.
+- A changed field type of the same size passes. This includes a changed signature of a function pointer.
 - For a type of `stabby`, `async-ffi` or `datafusion-ffi` it sees only a changed size or alignment. A changed field order of the same size passes.
 
 ## Scalar functions
