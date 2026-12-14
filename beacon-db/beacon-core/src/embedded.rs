@@ -92,6 +92,49 @@ impl From<PathBuf> for DbPath {
     }
 }
 
+/// The environment variable that replaces the base of the default plugins folder.
+pub const PLUGINS_DIR_ENV: &str = "BEACONDB_PLUGINS_DIR";
+
+/// Where an embedded database keeps its plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PluginsOption {
+    /// The folder of [`default_plugins_dir`], which all databases of one user share.
+    #[default]
+    Default,
+    /// This folder as it is, with no version or platform level.
+    Dir(PathBuf),
+    /// No plugins: nothing loads, and `INSTALL` fails.
+    Disabled,
+}
+
+/// `<base>/v<version>/<os>-<arch>`, the plugins folder of this Beacon build below `base`.
+///
+/// The version has no pre-release part, as in the `beacon` range check of a plugin manifest.
+pub fn versioned_plugins_dir(base: &Path) -> PathBuf {
+    base.join(format!("v{}", crate::plugins::beacon_version()))
+        .join(format!(
+            "{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+}
+
+/// The base of the default plugins folder: `env`, or `<home>/.beacondb/plugins`.
+fn plugins_base(env: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match env.filter(|value| !value.is_empty()) {
+        Some(value) => Some(PathBuf::from(value)),
+        None => home.map(|home| home.join(".beacondb").join("plugins")),
+    }
+}
+
+/// The folder of [`PluginsOption::Default`].
+///
+/// Returns `None` when the computer has no home folder and [`PLUGINS_DIR_ENV`] is not set.
+pub fn default_plugins_dir() -> Option<PathBuf> {
+    let base = plugins_base(std::env::var_os(PLUGINS_DIR_ENV), std::env::home_dir())?;
+    Some(versioned_plugins_dir(&base))
+}
+
 /// Everything an embedder can configure at open time.
 ///
 /// Defaults are chosen for an interactive, single-user embedding: crawlers available,
@@ -136,11 +179,19 @@ pub struct OpenOptions {
     /// in one file and a string in another. Defaults to [`TypeConflict::Fail`],
     /// which refuses such a collection.
     pub type_conflict: TypeConflict,
+    /// Where the plugins live. The default is one folder for each user and Beacon version.
+    pub plugins: PluginsOption,
 }
 
 impl OpenOptions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set where the plugins live, or switch them off.
+    pub fn with_plugins(mut self, plugins: PluginsOption) -> Self {
+        self.plugins = plugins;
+        self
     }
 
     pub fn with_runtime_handle(mut self, handle: Handle) -> Self {
@@ -289,6 +340,14 @@ impl Database {
         }
         if let Some(dir) = options.tmp_dir.clone() {
             builder = builder.with_tmp_dir_path(dir);
+        }
+        let plugins_dir = match &options.plugins {
+            PluginsOption::Default => default_plugins_dir(),
+            PluginsOption::Dir(dir) => Some(dir.clone()),
+            PluginsOption::Disabled => None,
+        };
+        if let Some(dir) = plugins_dir {
+            builder = builder.with_plugins_dir(dir);
         }
         // The master key for at-rest secret encryption: explicit option, else `BEACON_SECRETS_KEY`.
         if let Some(key) = options.secrets_key.or_else(secrets_key_from_env) {
@@ -640,6 +699,20 @@ pub(crate) fn normalize_remote_endpoint(url: &str, tls: bool) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_base_takes_the_env_value_first() {
+        let home = Some(PathBuf::from("home"));
+        assert_eq!(
+            plugins_base(Some("custom".into()), home.clone()),
+            Some(PathBuf::from("custom"))
+        );
+        let in_home = PathBuf::from("home").join(".beacondb").join("plugins");
+        assert_eq!(plugins_base(None, home.clone()), Some(in_home.clone()));
+        // An empty value counts as not set.
+        assert_eq!(plugins_base(Some("".into()), home), Some(in_home));
+        assert_eq!(plugins_base(None, None), None);
+    }
 
     #[test]
     fn normalize_endpoint_maps_schemes_and_tls() {
