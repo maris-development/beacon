@@ -14,6 +14,7 @@ use datafusion::prelude::SessionContext;
 use tokio::runtime::Handle;
 
 use crate::factory::PluginFileFormatFactory;
+use crate::options::SINGLE_FILE_OUTPUT;
 use crate::table_function::PluginReadFunc;
 
 /// Imports the factories that a plugin library exports. `handle` is the runtime that
@@ -43,6 +44,24 @@ fn valid_name(text: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// Checks the `read_<name>` option keys of `format`.
+///
+/// [`plugin_options`](crate::plugin_options) lowercases the keys, drops dotted keys and
+/// takes `single_file_output`. So a key must be lower case `[a-z0-9_]+` and not that name.
+fn check_option_keys(format: &PluginFileFormatFactory) -> Result<()> {
+    for spec in format.plugin().table_function_args() {
+        let key = spec.option_key;
+        if !valid_name(&key) || key == SINGLE_FILE_OUTPUT {
+            return plan_err!(
+                "invalid option key `{key}` of `read_{}`: use lower case a-z, 0-9 and _, \
+                 and not `{SINGLE_FILE_OUTPUT}`",
+                format.name()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A key that an uninstalled plugin format holds is free again.
 fn is_free(factory: &Arc<dyn FileFormatFactory>) -> bool {
     let any: &dyn Any = factory.as_ref();
@@ -66,6 +85,7 @@ pub fn check_formats(state: &SessionState, formats: &[PluginFileFormatFactory]) 
                 );
             }
         }
+        check_option_keys(format)?;
         let key = format.key();
         let taken = !seen.insert(key.clone())
             || state

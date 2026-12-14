@@ -81,10 +81,12 @@ impl ScalarUDFImpl for PanicSafeUdf {
     }
 
     fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        // A panic keeps the current UDF, as a UDF with no config update does.
+        let updated = self
+            .guard(|| Ok(self.imp().with_updated_config(config)))
+            .unwrap_or(None)?;
         // Keep the panic guard on the reconfigured UDF.
-        self.imp()
-            .with_updated_config(config)
-            .map(|udf| ScalarUDF::from(PanicSafeUdf::new(Arc::new(udf))))
+        Some(ScalarUDF::from(PanicSafeUdf::new(Arc::new(updated))))
     }
 
     fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
@@ -141,7 +143,7 @@ impl ScalarUDFImpl for PanicSafeUdf {
     }
 
     fn preserves_lex_ordering(&self, inputs: &[ExprProperties]) -> Result<bool> {
-        self.imp().preserves_lex_ordering(inputs)
+        self.guard(|| self.imp().preserves_lex_ordering(inputs))
     }
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
@@ -160,6 +162,8 @@ impl ScalarUDFImpl for PanicSafeUdf {
     }
 
     fn placement(&self, args: &[ExpressionPlacement]) -> ExpressionPlacement {
-        self.imp().placement(args)
+        // A panic gives the default placement of DataFusion.
+        self.guard(|| Ok(self.imp().placement(args)))
+            .unwrap_or(ExpressionPlacement::KeepInPlace)
     }
 }

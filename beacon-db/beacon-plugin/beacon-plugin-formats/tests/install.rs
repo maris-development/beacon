@@ -206,6 +206,50 @@ async fn invalid_names_are_refused() {
     }
 }
 
+/// A factory with one `read_<name>` option key.
+#[derive(Debug)]
+struct Keyed {
+    key: &'static str,
+}
+
+impl FormatFactory for Keyed {
+    fn name(&self) -> &str {
+        "keyed"
+    }
+
+    fn extensions(&self) -> Vec<String> {
+        vec!["kd".to_string()]
+    }
+
+    fn output_kind(&self) -> OutputKind {
+        OutputKind::Flat
+    }
+
+    fn table_function_args(&self) -> Vec<ArgSpec> {
+        vec![ArgSpec {
+            option_key: self.key.to_string(),
+            kind: ArgKind::String,
+        }]
+    }
+
+    fn create(&self, _: &HashMap<String, String>) -> Result<Arc<dyn FormatReader>> {
+        LineText::default().create(&HashMap::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_option_key_that_cannot_reach_the_plugin_is_refused() {
+    let ctx = session();
+    for key in ["Mode", "a.b", "format.x", "single_file_output", ""] {
+        let error = check_formats(&ctx.state(), &[wrap(Keyed { key })]).unwrap_err();
+        assert!(
+            error.to_string().contains("invalid option key"),
+            "{key}: {error}"
+        );
+    }
+    check_formats(&ctx.state(), &[wrap(Keyed { key: "mode_2" })]).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_key_is_refused() {
     let ctx = session();

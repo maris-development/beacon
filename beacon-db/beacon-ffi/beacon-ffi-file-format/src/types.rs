@@ -254,11 +254,22 @@ impl From<&WriteRequest> for FFI_WriteRequest {
     }
 }
 
+/// The output path from its FFI text, which is already in the encoded form of a [`Path`].
+///
+/// [`Path`]: object_store::path::Path
+fn write_path(text: &str) -> object_store::path::Path {
+    match object_store::path::Path::parse(text) {
+        Ok(path) => path,
+        // A text that is not an encoded path gets the encoding here.
+        Err(_) => object_store::path::Path::from(text),
+    }
+}
+
 impl From<FFI_WriteRequest> for WriteRequest {
     fn from(request: FFI_WriteRequest) -> Self {
         let local_path: Option<SString> = request.local_path.into();
         Self {
-            path: object_store::path::Path::from(request.path.as_str()),
+            path: write_path(request.path.as_str()),
             schema: SchemaRef::from(request.schema),
             local_path: local_path.map(|path| PathBuf::from(path.as_str())),
         }

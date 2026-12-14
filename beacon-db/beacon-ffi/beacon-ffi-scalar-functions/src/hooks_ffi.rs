@@ -21,7 +21,7 @@ use stabby::string::String as SString;
 use stabby::vec::Vec as SVec;
 
 use super::hooks::{FunctionHooks, Implied};
-use beacon_ffi_abi::panic_message;
+use beacon_ffi_abi::{drop_quietly, panic_message};
 
 /// An [`Implied`] predicate as FFI data.
 #[repr(C)]
@@ -189,8 +189,10 @@ unsafe extern "C" fn release_fn(this: &mut FFI_FunctionHooks) {
         return;
     }
     // SAFETY: `new` made the pointer with `Box::into_raw`.
-    drop(unsafe { Box::from_raw(this.private_data as *mut Arc<dyn FunctionHooks>) });
+    let hooks = unsafe { Box::from_raw(this.private_data as *mut Arc<dyn FunctionHooks>) };
     this.private_data = std::ptr::null_mut();
+    // A panic in the `Drop` of the hooks must not unwind across the boundary.
+    drop_quietly(move || drop(hooks));
 }
 
 /// The hooks of a plugin function, called through the plugin's hook table.
@@ -542,6 +544,26 @@ mod tests {
         assert_eq!(hooks.bounds(&[&x]).unwrap(), Some(Interval::TRUE_OR_FALSE));
         drop(hooks);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// Hooks whose `Drop` panics.
+    #[derive(Debug)]
+    struct PanicOnDropHooks;
+
+    impl FunctionHooks for PanicOnDropHooks {}
+
+    impl Drop for PanicOnDropHooks {
+        fn drop(&mut self) {
+            panic!("drop exploded");
+        }
+    }
+
+    #[test]
+    fn a_panic_in_the_drop_of_the_hooks_does_not_abort() {
+        let mut table = FFI_FunctionHooks::new("t_drop_panic", Arc::new(PanicOnDropHooks));
+        // SAFETY: `table` came from `new` and is released once here.
+        unsafe { (table.release)(&mut table) };
+        assert!(table.private_data.is_null());
     }
 
     #[test]

@@ -106,8 +106,10 @@ pub(crate) mod tests {
 
     use datafusion::arrow::datatypes::{DataType, Field};
     use datafusion::common::config::ConfigOptions;
+    use datafusion::logical_expr::sort_properties::ExprProperties;
     use datafusion::logical_expr::{
-        ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+        ColumnarValue, ExpressionPlacement, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility,
     };
     use datafusion::scalar::ScalarValue;
     use datafusion_ffi::util::FFI_Result;
@@ -159,6 +161,21 @@ pub(crate) mod tests {
             _arg_types: &[DataType],
         ) -> datafusion::common::Result<Vec<DataType>> {
             panic!("coerce exploded")
+        }
+
+        fn with_updated_config(&self, _config: &ConfigOptions) -> Option<ScalarUDF> {
+            panic!("config exploded")
+        }
+
+        fn preserves_lex_ordering(
+            &self,
+            _inputs: &[ExprProperties],
+        ) -> datafusion::common::Result<bool> {
+            panic!("ordering exploded")
+        }
+
+        fn placement(&self, _args: &[ExpressionPlacement]) -> ExpressionPlacement {
+            panic!("placement exploded")
         }
     }
 
@@ -263,5 +280,19 @@ pub(crate) mod tests {
         let err = udf.coerce_types(&[DataType::Int64]).unwrap_err();
         assert!(err.to_string().contains("panicked"), "{err}");
         assert!(err.to_string().contains("coerce exploded"), "{err}");
+    }
+
+    #[test]
+    fn a_panic_in_a_planner_call_behind_the_ffi_does_not_abort() {
+        let udf = foreign_udf();
+        let err = udf
+            .preserves_lex_ordering(&[ExprProperties::new_unknown()])
+            .unwrap_err();
+        assert!(err.to_string().contains("ordering exploded"), "{err}");
+        assert_eq!(
+            udf.placement(&[ExpressionPlacement::Column]),
+            ExpressionPlacement::KeepInPlace
+        );
+        assert!(udf.with_updated_config(&ConfigOptions::default()).is_none());
     }
 }

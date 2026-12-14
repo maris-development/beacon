@@ -131,8 +131,7 @@ impl Host {
             }
             None => (found.path.as_str(), None),
         };
-        // The store URL ends with `/`.
-        let url = ListingTableUrl::parse(format!("{}{folder}", store_url.as_str()))?;
+        let url = ListingTableUrl::parse(folder_url(store_url.as_ref(), folder)?.as_str())?;
         match glob {
             Some(glob) => url.with_glob(glob),
             None => Ok(url),
@@ -151,6 +150,21 @@ impl Host {
     pub fn datasets_base_url(&self) -> Option<Url> {
         self.api.datasets_base_url()
     }
+}
+
+/// The URL of `folder` in the store at `store_url`.
+///
+/// Each segment of `folder` is percent-encoded, so `#`, `?` and `%` stay in the path.
+fn folder_url(store_url: &Url, folder: &str) -> Result<Url> {
+    let mut url = store_url.clone();
+    let Ok(mut segments) = url.path_segments_mut() else {
+        return plan_err!("the store URL `{store_url}` cannot hold a path");
+    };
+    // The store URL ends with `/`, which is one empty segment.
+    segments.pop_if_empty();
+    segments.extend(folder.split('/'));
+    drop(segments);
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -210,6 +224,19 @@ mod tests {
         .map(|meta| meta.location.to_string())
         .collect();
         assert_eq!(files, vec!["a/x.txt".to_string()]);
+    }
+
+    #[test]
+    fn listing_url_keeps_special_characters_in_the_folder() {
+        let host = host();
+        let url = host.listing_url("data/run#1/*.nc").unwrap();
+        assert_eq!(url.object_store().as_str(), "datasets:///");
+        assert_eq!(url.prefix().as_ref(), "data/run#1");
+        let url = host.listing_url("data/a%b/x.nc").unwrap();
+        assert_eq!(url.prefix().as_ref(), "data/a%b/x.nc");
+        let url = host.listing_url("data/").unwrap();
+        assert_eq!(url.prefix().as_ref(), "data");
+        assert!(url.is_collection());
     }
 
     #[test]

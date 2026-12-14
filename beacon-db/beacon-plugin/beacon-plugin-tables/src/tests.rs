@@ -265,6 +265,35 @@ async fn the_definition_round_trips_and_rebuilds() {
     assert!(err.contains("table type 'greedy' is not loaded"), "{err}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_definition_keeps_order_unbounded_constraints_and_defaults() {
+    let installed = Arc::new(InstalledTableTypes::default());
+    installed.insert("p", foreign_types());
+    let ctx = session(installed.clone());
+    let sql = "CREATE UNBOUNDED EXTERNAL TABLE t (a BIGINT DEFAULT 7, b BIGINT, PRIMARY KEY (a)) \
+               STORED AS greedy WITH ORDER (a ASC) LOCATION 'x'";
+    let cmd = command(&ctx, sql).await;
+    assert!(cmd.unbounded && !cmd.order_exprs.is_empty());
+    let definition = PluginTableDefinition::from_command(&cmd, "greedy").unwrap();
+    let json = serde_json::to_value(&definition).unwrap();
+    let restored: PluginTableDefinition = serde_json::from_value(json).unwrap();
+    let rebuilt = restored.to_command(&ctx.task_ctx()).unwrap();
+    assert_eq!(rebuilt.order_exprs, cmd.order_exprs);
+    assert!(rebuilt.unbounded);
+    assert_eq!(rebuilt.constraints, cmd.constraints);
+    assert_eq!(rebuilt.column_defaults, cmd.column_defaults);
+
+    // A command without extras stores none, so older definitions read the same.
+    let plain = command(
+        &ctx,
+        "CREATE EXTERNAL TABLE t STORED AS greedy LOCATION 'x'",
+    )
+    .await;
+    let json = serde_json::to_value(PluginTableDefinition::from_command(&plain, "greedy").unwrap())
+        .unwrap();
+    assert!(json.get("extras").is_none(), "{json}");
+}
+
 async fn greedy_table(
     ctx: &SessionContext,
     installed: &InstalledTableTypes,

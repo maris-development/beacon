@@ -15,7 +15,9 @@ beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
 beacon-object-store = { path = "../../beacon-object-store" }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+base64 = { workspace = true }
 datafusion = { workspace = true }
+datafusion-proto = { workspace = true }
 futures = { workspace = true }
 parking_lot = { workspace = true }
 serde = { workspace = true }

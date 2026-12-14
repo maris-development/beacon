@@ -1,16 +1,21 @@
 //! A helper that builds a scalar function from a closure.
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use std::fmt;
 
-use datafusion::arrow::array::ArrayRef;
+use datafusion::arrow::array::{ArrayRef, new_empty_array};
 use datafusion::arrow::datatypes::DataType;
+use datafusion::common::exec_err;
 use datafusion::error::Result;
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::interval_arithmetic::Interval;
-use datafusion::logical_expr::{ColumnarValue, Expr, ScalarUDF, Volatility, create_udf};
+use datafusion::logical_expr::{
+    ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+    create_udf,
+};
 use datafusion::scalar::ScalarValue;
 
 use super::hooks::{FunctionHooks, HookedUdf, Implied};
@@ -166,8 +171,8 @@ impl FunctionBuilder {
     /// A scalar argument arrives as an array of `number_rows` values. When every argument
     /// is a scalar, as for `add_one(1.5)`, each array has one value, and the function
     /// returns the first value of the result as a scalar.
-    /// So a function without arguments gives one value for all rows. Use
-    /// [`FunctionBuilder::invoke`] when that is not correct.
+    /// A function without arguments gets no arrays. A `Volatile` one is called once
+    /// per row and gives one value per row. Other ones give one value for all rows.
     ///
     /// # Panics
     ///
@@ -176,17 +181,14 @@ impl FunctionBuilder {
     where
         F: Fn(&[ArrayRef]) -> Result<ArrayRef> + Send + Sync + 'static,
     {
-        self.invoke(move |args| {
-            let all_scalars = args.iter().all(|a| matches!(a, ColumnarValue::Scalar(_)));
-            let result = f(&ColumnarValue::values_to_arrays(args)?)?;
-            if all_scalars {
-                Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
-                    &result, 0,
-                )?))
-            } else {
-                Ok(ColumnarValue::Array(result))
-            }
-        })
+        let returns = self.return_type();
+        let udf = ScalarUDF::from(ArraysUdf {
+            name: self.name.clone(),
+            signature: Signature::exact(self.args.clone(), self.volatility),
+            returns,
+            body: Arc::new(f),
+        });
+        self.finish(udf)
     }
 
     /// Builds the function with `f` as its body. `f` gets the arguments as DataFusion
@@ -199,19 +201,132 @@ impl FunctionBuilder {
     where
         F: Fn(&[ColumnarValue]) -> Result<ColumnarValue> + Send + Sync + 'static,
     {
-        let Some(returns) = self.returns else {
+        let returns = self.return_type();
+        let udf = create_udf(
+            &self.name,
+            self.args.clone(),
+            returns,
+            self.volatility,
+            Arc::new(f),
+        );
+        self.finish(udf)
+    }
+
+    fn return_type(&self) -> DataType {
+        let Some(returns) = &self.returns else {
             panic!(
                 "function '{}' has no return type: call returns()",
                 self.name
             );
         };
-        let udf = create_udf(&self.name, self.args, returns, self.volatility, Arc::new(f));
-        let aliases: Vec<&'static str> = self.aliases.into_iter().map(static_name).collect();
+        returns.clone()
+    }
+
+    /// Adds the aliases and the hooks to `udf`.
+    fn finish(self, udf: ScalarUDF) -> ScalarUDF {
+        let mut aliases: Vec<&'static str> = Vec::with_capacity(self.aliases.len());
+        for alias in self.aliases {
+            aliases.push(static_name(alias));
+        }
         let udf = udf.with_aliases(aliases);
         if self.hooks.is_empty() {
             udf
         } else {
             ScalarUDF::from(HookedUdf::new(Arc::new(udf), Arc::new(self.hooks)))
+        }
+    }
+}
+
+type ArraysFn = dyn Fn(&[ArrayRef]) -> Result<ArrayRef> + Send + Sync;
+
+/// A function whose body gets arrays only, see [`FunctionBuilder::invoke_arrays`].
+struct ArraysUdf {
+    name: String,
+    signature: Signature,
+    returns: DataType,
+    body: Arc<ArraysFn>,
+}
+
+impl ArraysUdf {
+    /// The first value of `result`, as the scalar result of a call.
+    fn first_value(&self, result: &ArrayRef) -> Result<ScalarValue> {
+        if result.is_empty() {
+            return exec_err!("function '{}' returned no value", self.name);
+        }
+        ScalarValue::try_from_array(result, 0)
+    }
+
+    /// Calls the body once per row, for a volatile function without arguments.
+    fn invoke_per_row(&self, number_rows: usize) -> Result<ColumnarValue> {
+        let mut values = Vec::with_capacity(number_rows);
+        for _ in 0..number_rows {
+            let result = (self.body)(&[])?;
+            values.push(self.first_value(&result)?);
+        }
+        if values.is_empty() {
+            return Ok(ColumnarValue::Array(new_empty_array(&self.returns)));
+        }
+        Ok(ColumnarValue::Array(ScalarValue::iter_to_array(values)?))
+    }
+}
+
+impl fmt::Debug for ArraysUdf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArraysUdf")
+            .field("name", &self.name)
+            .field("signature", &self.signature)
+            .field("returns", &self.returns)
+            .finish()
+    }
+}
+
+impl PartialEq for ArraysUdf {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.signature == other.signature
+            && self.returns == other.returns
+            && std::ptr::addr_eq(Arc::as_ptr(&self.body), Arc::as_ptr(&other.body))
+    }
+}
+
+impl Eq for ArraysUdf {}
+
+impl Hash for ArraysUdf {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.signature.hash(state);
+        self.returns.hash(state);
+    }
+}
+
+impl ScalarUDFImpl for ArraysUdf {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
+        Ok(self.returns.clone())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.args.is_empty() && self.signature.volatility == Volatility::Volatile {
+            return self.invoke_per_row(args.number_rows);
+        }
+        let mut all_scalars = true;
+        for arg in &args.args {
+            if let ColumnarValue::Array(_) = arg {
+                all_scalars = false;
+            }
+        }
+        let result = (self.body)(&ColumnarValue::values_to_arrays(&args.args)?)?;
+        if all_scalars {
+            Ok(ColumnarValue::Scalar(self.first_value(&result)?))
+        } else {
+            Ok(ColumnarValue::Array(result))
         }
     }
 }
@@ -423,6 +538,55 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(values(result), vec![Some(11.0), None, Some(13.0)]);
+    }
+
+    /// A body without arguments that counts its calls from 1.
+    fn counter_body(_arrays: &[ArrayRef]) -> Result<ArrayRef> {
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Ok(Arc::new(Float64Array::from(vec![call as f64])))
+    }
+
+    fn empty_body(_arrays: &[ArrayRef]) -> Result<ArrayRef> {
+        Ok(Arc::new(Float64Array::from(Vec::<f64>::new())))
+    }
+
+    fn make_counter() -> Vec<ScalarUDF> {
+        vec![
+            function("h_counter")
+                .returns(DataType::Float64)
+                .volatile()
+                .invoke_arrays(counter_body),
+        ]
+    }
+
+    #[test]
+    fn a_volatile_function_without_arguments_gives_one_value_per_row() {
+        let udf = crate::tests::foreign_udf_from(make_counter);
+        let rows = values(udf.invoke_with_args(sum_args(Vec::new(), 3)).unwrap());
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0] != rows[1] && rows[1] != rows[2], "{rows:?}");
+    }
+
+    #[test]
+    fn an_immutable_function_without_arguments_gives_one_scalar() {
+        let udf = function("h_const")
+            .returns(DataType::Float64)
+            .invoke_arrays(counter_body);
+        let result = udf.invoke_with_args(sum_args(Vec::new(), 3)).unwrap();
+        assert!(matches!(
+            result,
+            ColumnarValue::Scalar(ScalarValue::Float64(Some(_)))
+        ));
+    }
+
+    #[test]
+    fn an_empty_result_for_scalar_arguments_is_an_error() {
+        let udf = add_arrays("h_empty").invoke_arrays(empty_body);
+        let err = udf
+            .invoke_with_args(sum_args(vec![scalar(1.0), scalar(2.0)], 1))
+            .unwrap_err();
+        assert!(err.to_string().contains("returned no value"), "{err}");
     }
 
     #[test]

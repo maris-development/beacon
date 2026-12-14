@@ -158,6 +158,19 @@ fn write_request_round_trip() {
 }
 
 #[test]
+fn write_request_keeps_a_path_with_special_characters() {
+    for raw in ["out/x#1.nc", "out/a=50%/b[1]~*?.nc", "out/a%20b.nc"] {
+        let request = WriteRequest {
+            path: object_store::path::Path::from(raw),
+            schema: two_columns(),
+            local_path: None,
+        };
+        let back = WriteRequest::from(FFI_WriteRequest::from(&request));
+        assert_eq!(back.path, request.path, "{raw}");
+    }
+}
+
+#[test]
 fn statistics_round_trip() {
     let statistics = Statistics {
         num_rows: Precision::Exact(3),

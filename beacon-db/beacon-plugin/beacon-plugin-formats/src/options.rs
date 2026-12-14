@@ -6,7 +6,7 @@ use datafusion::error::Result;
 
 use beacon_datafusion_ext::format_options::parse_bool_option;
 
-const SINGLE_FILE_OUTPUT: &str = "single_file_output";
+pub(crate) const SINGLE_FILE_OUTPUT: &str = "single_file_output";
 
 /// Splits raw table options into the options of the plugin and `single_file_output`.
 ///
