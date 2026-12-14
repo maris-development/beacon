@@ -12,6 +12,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Live query list and cancel.** `GET /api/admin/queries` lists the queries that run now.
+  `DELETE /api/admin/queries/{query_id}` stops one. `beacon.system.running_queries` gives the same
+  list in SQL. Only the super-user can use the routes. The admin UI has a **Queries** page with the
+  list and a stop button. The TypeScript client has `admin.listRunningQueries`,
+  `admin.getRunningQuery` and `admin.cancelQuery`. See
+  [See and stop the queries that run now](docs/docs/2.1.0/api/querying/index.md#see-and-stop-the-queries-that-run-now).
+
 - **GeoParquet `geometry_encoding` option.** `'geometry_encoding' 'wkb'` writes each geometry column
   as WKB, for readers that do not read native GeoArrow. The default `geoarrow` keeps the native
   encoding. The `geoparquet` output format takes the same key, and `to_geoparquet` takes
@@ -36,6 +43,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A client that disconnects stops its query.** A query with an output format ran to its end after
+  the client left. A heavy join also ran to its end. Both now stop.
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS
   GEOPARQUET`, the `geoparquet` output format and `to_geoparquet` write a GeoArrow column, for
   example from `ST_Point` or from a GeoParquet file, as it is. In 2.1.0 the writer always added a

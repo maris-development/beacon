@@ -562,7 +562,7 @@ pub(crate) async fn execute_statement_plan(
     plan: LogicalPlan,
 ) -> anyhow::Result<SendableRecordBatchStream> {
     let (stream, _physical_plan) =
-        execute_statement_plan_tracked(session_ctx, plan, None, None).await?;
+        execute_statement_plan_tracked(session_ctx, plan, None, None, None).await?;
     Ok(stream)
 }
 
@@ -575,12 +575,14 @@ pub(crate) async fn execute_statement_plan(
 ///
 /// With a `cpu_meter`, every node of the physical plan counts its CPU time
 /// against that meter, and the returned plan is the metered one. With an
-/// `output_row_limit`, the query fails when it outputs more rows.
+/// `output_row_limit`, the query fails when it outputs more rows. With a
+/// `cancellation` token, each scan of the plan gets that token from its session.
 pub(crate) async fn execute_statement_plan_tracked(
     session_ctx: &Arc<SessionContext>,
     plan: LogicalPlan,
     cpu_meter: Option<&Arc<crate::query_cpu::QueryCpuMeter>>,
     output_row_limit: Option<u64>,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> anyhow::Result<(
     SendableRecordBatchStream,
     Option<Arc<dyn datafusion::physical_plan::ExecutionPlan>>,
@@ -609,7 +611,14 @@ pub(crate) async fn execute_statement_plan_tracked(
         ));
     }
 
-    let mut physical_plan = session_ctx.state().create_physical_plan(&plan).await?;
+    // The state is a copy of the session state, so the token stays with this query.
+    let mut state = session_ctx.state();
+    if let Some(token) = cancellation {
+        state.config_mut().set_extension(Arc::new(
+            beacon_datafusion_ext::cancel::QueryCancellation::new(token.clone()),
+        ));
+    }
+    let mut physical_plan = state.create_physical_plan(&plan).await?;
     if let Some(limit) = output_row_limit {
         physical_plan = crate::query_row_limit::limit_output(physical_plan, limit)?;
     }
@@ -625,7 +634,7 @@ pub(crate) async fn execute_statement_plan_tracked(
     // read the whole year first. Ordering is worth restoring, but not that way.
     let stream = datafusion::physical_plan::execute_stream(
         physical_plan.clone(),
-        session_ctx.task_ctx(),
+        Arc::new(datafusion::execution::TaskContext::from(&state)),
     )?;
     let stream = CoalesceSqlStream::from_session(session_ctx).coalesce(stream);
 
@@ -666,6 +675,62 @@ mod tests {
             BeaconStatement::ShowIndexes(statement) => show_indexes_plan(statement),
             other => panic!("unexpected statement for `{sql}`: {other:?}"),
         }
+    }
+
+    /// A table whose scan stores the cancel token that the session gives it.
+    #[derive(Debug)]
+    struct TokenProbe {
+        seen: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl datafusion::catalog::TableProvider for TokenProbe {
+        fn schema(&self) -> arrow::datatypes::SchemaRef {
+            Arc::new(arrow::datatypes::Schema::new(vec![
+                arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int32, true),
+            ]))
+        }
+
+        fn table_type(&self) -> datafusion::logical_expr::TableType {
+            datafusion::logical_expr::TableType::Base
+        }
+
+        async fn scan(
+            &self,
+            state: &dyn datafusion::catalog::Session,
+            _projection: Option<&Vec<usize>>,
+            _filters: &[datafusion::logical_expr::Expr],
+            _limit: Option<usize>,
+        ) -> datafusion::error::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+            *self.seen.lock() = Some(beacon_datafusion_ext::cancel::query_cancellation(state));
+            Ok(Arc::new(datafusion::physical_plan::empty::EmptyExec::new(
+                self.schema(),
+            )))
+        }
+    }
+
+    /// A scan gets the token of its query through the session config.
+    #[tokio::test]
+    async fn the_scan_sees_the_token_of_the_query() {
+        let ctx = Arc::new(SessionContext::new());
+        let seen = Arc::new(parking_lot::Mutex::new(None));
+        ctx.register_table("probe", Arc::new(TokenProbe { seen: seen.clone() }))
+            .unwrap();
+        let plan = ctx
+            .state()
+            .create_logical_plan("SELECT * FROM probe")
+            .await
+            .unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+
+        execute_statement_plan_tracked(&ctx, plan, None, None, Some(&token))
+            .await
+            .unwrap();
+
+        let seen = seen.lock().clone().expect("the scan ran");
+        assert!(!seen.is_cancelled());
+        token.cancel();
+        assert!(seen.is_cancelled(), "the scan holds the token of the query");
     }
 
     async fn df_plan(sql: &str) -> LogicalPlan {

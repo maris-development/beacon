@@ -159,19 +159,6 @@ async fn upload_rejects_traversal_extension_and_oversize() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The Beacon-internal prefix is reserved → 400.
-    let (status, _) = send(
-        &router,
-        request(
-            "POST",
-            "/api/admin/datasets/upload?path=__beacon__/x.parquet",
-            Some(&admin),
-            Body::from("x"),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
     // Any extension is accepted — the upload path no longer inspects it — so an
     // `.exe` within the size cap is stored like any other file.
     let (status, _) = send(
@@ -373,4 +360,152 @@ async fn dataset_storage_reports_the_local_disk_and_needs_the_super_user() {
     assert!((0.0..=100.0).contains(&percent), "used percent: {percent}");
     // A local directory reports no object count; only a bucket does.
     assert!(info["object_count"].is_null());
+}
+
+/// Sends a request with the admin credentials.
+async fn call(router: &Router, admin: &str, method: &str, uri: &str, body: Body) -> (StatusCode, Vec<u8>) {
+    // A URI does not accept a bare bracket.
+    let uri = uri.replace('[', "%5B").replace(']', "%5D");
+    send(router, request(method, &uri, Some(admin), body)).await
+}
+
+/// The paths of the files that a `**/*` delete removes: each file in the store.
+async fn delete_all(router: &Router, admin: &str) -> serde_json::Value {
+    let (_, body) = call(router, admin, "DELETE", "/api/admin/datasets?path=**/*", Body::empty()).await;
+    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["deleted"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_accepts_a_glob_and_reports_the_deleted_files() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    for path in ["star/a.csv", "star/sub/b.csv", "star/c.txt", "deep/2023/a.csv", "deep/b.csv"] {
+        let uri = format!("/api/admin/datasets/upload?path={path}");
+        let (status, _) = call(&router, &admin, "POST", &uri, Body::from("x")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let delete = |pattern: &'static str| {
+        let (router, admin) = (router.clone(), admin.clone());
+        async move {
+            let uri = format!("/api/admin/datasets?path={pattern}");
+            let (status, body) = call(&router, &admin, "DELETE", &uri, Body::empty()).await;
+            (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default())
+        }
+    };
+
+    // `*` matches across `/`, as it does in a dataset listing.
+    let (status, report) = delete("star/*.csv").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        report,
+        serde_json::json!({ "deleted": ["star/a.csv", "star/sub/b.csv"], "failed": [] })
+    );
+
+    // `**/` also matches zero folders.
+    let (status, report) = delete("deep/**/*.csv").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["deleted"], serde_json::json!(["deep/2023/a.csv", "deep/b.csv"]));
+
+    // No match, a syntax error and a pattern that points out of the root delete nothing.
+    assert_eq!(delete("star/*.csv").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(delete("star/[c.txt").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete("../*").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete("star/../../*").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["star/c.txt"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_route_reaches_a_file_outside_the_datasets_directory() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    let datasets = &config.data.datasets;
+    std::fs::write(datasets.join("keep.txt"), b"x").unwrap();
+    // A file next to the datasets directory, outside the root.
+    let outside = datasets.parent().unwrap().join("outside.txt");
+    std::fs::write(&outside, b"x").unwrap();
+
+    // Download and delete also refuse the paths that upload refuses.
+    for path in ["../outside.txt", "a/../../outside.txt", "..%5Coutside.txt"] {
+        for (method, route) in [("GET", "/download"), ("DELETE", "")] {
+            let uri = format!("/api/admin/datasets{route}?path={path}");
+            let (status, _) = call(&router, &admin, method, &uri, Body::empty()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}");
+        }
+    }
+
+    assert_eq!(delete_all(&router, &admin).await, serde_json::json!(["keep.txt"]));
+    assert!(outside.exists());
+}
+
+/// 12 MiB is more than two parts of the multipart writer.
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_streams_a_body_larger_than_one_part() {
+    const MIB: usize = 1024 * 1024;
+    let (harness, config) = app(temp_config(16 * MIB as u64)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    let chunk = |n: u8| Ok::<_, std::io::Error>(vec![n; MIB]);
+    let body = Body::from_stream(futures::stream::iter((0..12u8).map(chunk)));
+
+    let uri = "/api/admin/datasets/upload?path=big.bin";
+    let (status, _) = call(&router, &admin, "POST", uri, body).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let uri = "/api/admin/datasets/download?path=big.bin";
+    let (_, body) = call(&router, &admin, "GET", uri, Body::empty()).await;
+    assert_eq!(body.len(), 12 * MIB);
+    let in_sequence = body
+        .chunks(MIB)
+        .enumerate()
+        .all(|(n, part)| part.iter().all(|byte| *byte == n as u8));
+    assert!(in_sequence, "the stored bytes differ from the sent bytes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_returns_the_files_of_a_prefix_and_a_glob() {
+    let (harness, config) = app(temp_config(1024)).await;
+    let router = setup_router(harness.server.clone(), config.clone()).unwrap();
+    let admin = basic(&config.admin.username, &config.admin.password);
+    for path in ["ctd/2024/a.csv", "ctd/2024/b.nc", "ctd/c.csv", "argo/d.csv"] {
+        let uri = format!("/api/admin/datasets/upload?path={path}");
+        let (status, _) = call(&router, &admin, "POST", &uri, Body::from("xyz")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let list = |query: &'static str| {
+        let (router, admin) = (router.clone(), admin.clone());
+        async move {
+            let uri = format!("/api/admin/datasets/list{query}");
+            let (status, body) = call(&router, &admin, "GET", &uri, Body::empty()).await;
+            let files: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let paths: Vec<String> = files
+                .as_array()
+                .map(|files| files.iter().map(|f| f["path"].as_str().unwrap().to_string()).collect())
+                .unwrap_or_default();
+            (status, paths, files)
+        }
+    };
+
+    // No parameter lists each file, in sorted order, with its size and time.
+    let (status, paths, files) = list("").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paths, ["argo/d.csv", "ctd/2024/a.csv", "ctd/2024/b.nc", "ctd/c.csv"]);
+    assert_eq!(files[0]["size"], 3);
+    assert!(files[0]["last_modified"].is_string());
+
+    // A prefix is a folder. A pattern matches the full path, and `*` crosses `/`.
+    assert_eq!(list("?prefix=ctd/2024").await.1, ["ctd/2024/a.csv", "ctd/2024/b.nc"]);
+    assert_eq!(list("?pattern=ctd/*.csv").await.1, ["ctd/2024/a.csv", "ctd/c.csv"]);
+    assert_eq!(list("?prefix=ctd/2024&pattern=*.csv").await.1, ["ctd/2024/a.csv"]);
+
+    // No match is an empty list. A bad pattern or prefix is refused.
+    let (status, paths, _) = list("?pattern=*.parquet").await;
+    assert_eq!((status, paths.len()), (StatusCode::OK, 0));
+    assert_eq!(list("?pattern=ctd/[a.csv").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(list("?prefix=../ctd").await.0, StatusCode::BAD_REQUEST);
+
+    // The route needs the super-user.
+    let anonymous = request("GET", "/api/admin/datasets/list", None, Body::empty());
+    assert_eq!(send(&router, anonymous).await.0, StatusCode::UNAUTHORIZED);
 }

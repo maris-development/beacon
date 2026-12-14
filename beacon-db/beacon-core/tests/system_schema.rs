@@ -46,6 +46,7 @@ async fn system_tables_are_listed_in_information_schema() {
             "comments",
             "plugins",
             "query_metrics",
+            "running_queries",
             "table_sizes"
         ],
         "the system schema should expose exactly these tables"
@@ -380,4 +381,41 @@ async fn query_metrics_survive_a_restart() {
         .await
         .expect("reading an unknown id succeeds");
     assert_eq!(total_rows(&unknown), 0);
+}
+
+/// The query that reads the list of live queries is in the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn running_queries_lists_the_query_that_reads_it() {
+    let rt = runtime("system-schema-running-queries").await;
+
+    let batches = rt
+        .sql("SELECT * FROM beacon.system.running_queries")
+        .await;
+
+    assert_eq!(total_rows(&batches), 1);
+    let batch = batches.iter().find(|batch| batch.num_rows() == 1).unwrap();
+    let names: Vec<&str> = batch
+        .schema_ref()
+        .fields()
+        .iter()
+        .map(|field| field.name().as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "query_id",
+            "username",
+            "state",
+            "started_at",
+            "elapsed_ms",
+            "cpu_time_ms",
+            "result_num_rows",
+            "query",
+        ]
+    );
+    assert_eq!(common::column_strings(&batches, 2), vec!["running".to_string()]);
+    let query = &common::column_strings(&batches, 7)[0];
+    assert!(query.contains("beacon.system.running_queries"), "{query}");
+    let query_id = &common::column_strings(&batches, 0)[0];
+    assert!(uuid::Uuid::parse_str(query_id).is_ok(), "{query_id}");
 }

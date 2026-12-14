@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
+  Activity,
   BookOpen,
   ChevronDown,
   ExternalLink,
@@ -34,6 +35,7 @@ const NAV = [
   { to: "/query", label: "Query editor", icon: TerminalSquare },
   { to: "/tables", label: "Tables", icon: TableProperties },
   { to: "/datasets", label: "Datasets", icon: FileStack },
+  { to: "/queries", label: "Queries", icon: Activity },
   { to: "/crawlers", label: "Crawlers", icon: Radar },
   { to: "/access", label: "Users & roles", icon: ShieldCheck },
   { to: "/server", label: "Server", icon: Server },

@@ -224,4 +224,4 @@ npm run build
 - **Datasets:** `datasets`, `datasetSchema`, `totalDatasets`
 - **Functions / info:** `functions`, `info`, `health`
 - **Arrow helpers (module-level):** `getArrowDecoder`, `rowsFromTable`, `rowsFromBatch`, `responseByteStream`
-- **Admin (`beacon.admin`):** `check`, `listCrawlers`, `createCrawler`, `getCrawler`, `runCrawler`, `dropCrawler`, `createExternalTable`
+- **Admin (`beacon.admin`):** `check`, `listCrawlers`, `createCrawler`, `getCrawler`, `runCrawler`, `dropCrawler`, `createExternalTable`, `listRunningQueries`, `getRunningQuery`, `cancelQuery`
