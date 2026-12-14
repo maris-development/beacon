@@ -12,6 +12,9 @@ pub(crate) const MAX_LIST_ITEMS: usize = 20;
 /// The largest number of near column names that a column error shows.
 pub(crate) const MAX_NEAR_NAMES: usize = 5;
 
+/// The text before the metrics list of a node in an `EXPLAIN ANALYZE` plan.
+const METRICS_LIST: &str = "metrics=";
+
 /// One open list during the scan of a line.
 struct Frame {
     /// The character that closes the list. The line itself has none.
@@ -20,14 +23,17 @@ struct Frame {
     items: Vec<String>,
     /// The current item.
     current: String,
+    /// `true` for a list that shows all its items.
+    keep_all: bool,
 }
 
 impl Frame {
-    fn new(close: Option<char>) -> Self {
+    fn new(close: Option<char>, keep_all: bool) -> Self {
         Self {
             close,
             items: Vec::new(),
             current: String::new(),
+            keep_all,
         }
     }
 
@@ -35,7 +41,7 @@ impl Frame {
     fn render(mut self) -> String {
         self.items.push(self.current);
         let total = self.items.len();
-        if total <= MAX_LIST_ITEMS {
+        if self.keep_all || total <= MAX_LIST_ITEMS {
             return self.items.join(",");
         }
         self.items.truncate(MAX_LIST_ITEMS);
@@ -60,19 +66,21 @@ fn shorten_line(line: &str) -> String {
     if line.matches(',').count() < MAX_LIST_ITEMS || line.contains(['│', '┌', '└']) {
         return line.to_string();
     }
-    let mut stack = vec![Frame::new(None)];
+    let mut stack = vec![Frame::new(None, false)];
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         let top = stack.last_mut().expect("the line frame stays on the stack");
         match c {
             '[' | '(' | '{' => {
+                // `EXPLAIN ANALYZE` gives each metric of a node one time, and each has a use.
+                let keep_all = top.keep_all || top.current.ends_with(METRICS_LIST);
                 top.current.push(c);
                 let close = match c {
                     '[' => ']',
                     '(' => ')',
                     _ => '}',
                 };
-                stack.push(Frame::new(Some(close)));
+                stack.push(Frame::new(Some(close), keep_all));
             }
             '\'' | '"' => {
                 top.current.push(c);
@@ -360,6 +368,24 @@ mod tests {
 
         let kept = items[..MAX_LIST_ITEMS].join(", ");
         assert_eq!(short, format!("Projection: {kept}, … (5 more)"));
+    }
+
+    #[test]
+    fn a_metrics_list_keeps_all_its_items() {
+        let mut metrics: Vec<String> = Vec::new();
+        for i in 0..30 {
+            metrics.push(format!("metric_{i}={i}"));
+        }
+        let line = format!(
+            "DataSourceExec: projection=[{}], metrics=[{}]",
+            names(30).join(", "),
+            metrics.join(", ")
+        );
+
+        let short = shorten_plan_text(&line);
+
+        assert!(short.contains("t.c19, … (10 more)], metrics=["), "{short}");
+        assert!(short.ends_with("metric_28=28, metric_29=29]"), "{short}");
     }
 
     #[test]
