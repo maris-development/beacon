@@ -7,6 +7,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod extension;
 
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;
+
 pub use extension::{
     FFI_EchoFunctions, FFI_Extension, FFI_RequestExtensions, base_extension, base_extension_fn,
     extension_id,

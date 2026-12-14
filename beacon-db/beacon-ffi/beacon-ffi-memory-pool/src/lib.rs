@@ -7,6 +7,9 @@
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;

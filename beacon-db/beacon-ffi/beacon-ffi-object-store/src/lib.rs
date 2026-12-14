@@ -27,3 +27,6 @@ pub use stream::{FFI_BytesStream, FFI_MetaStream, FFI_PathStream, FFI_Stream};
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;

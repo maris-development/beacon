@@ -154,3 +154,6 @@ pub fn table_option<'a>(cmd: &'a CreateExternalTable, key: &str) -> Option<&'a s
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;

@@ -8,6 +8,9 @@
 
 pub mod ffi;
 mod stores;
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 

@@ -33,3 +33,6 @@ mod reader_tests;
 
 #[cfg(test)]
 pub(crate) mod factory_tests;
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod layout_tests;
