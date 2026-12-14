@@ -1,19 +1,28 @@
-//! Shortens the long lists in plan text, plan JSON and column errors.
+//! Shortens the long column lists in plan text, plan JSON and column errors.
 //!
 //! A table with thousands of columns makes each plan line and each column error
-//! thousands of names long. The functions here keep the first items of a long list
-//! and replace the others with a count.
+//! thousands of names long. The functions here keep the first items of a column
+//! list and replace the others with a count. A list that is not a known column
+//! list, such as the metrics of a node or the values of an `IN`, stays complete.
 
 use datafusion::common::{Column, DataFusionError, SchemaError};
 
-/// The largest number of items that a list in a plan shows.
+/// The largest number of items that a column list in a plan shows.
 pub(crate) const MAX_LIST_ITEMS: usize = 20;
 
 /// The largest number of near column names that a column error shows.
 pub(crate) const MAX_NEAR_NAMES: usize = 5;
 
-/// The text before the metrics list of a node in an `EXPLAIN ANALYZE` plan.
-const METRICS_LIST: &str = "metrics=";
+/// The texts before a `[` that opens a column list in a plan line.
+///
+/// `projection=` is on a scan node, and `expr=` on a physical projection node.
+const COLUMN_LIST_KEYS: [&str; 2] = ["projection=", "expr="];
+
+/// The start of a logical projection line. The line is one column list.
+const COLUMN_LIST_LINE: &str = "Projection: ";
+
+/// The keys of the column lists in a plan in pgjson form.
+const COLUMN_LIST_JSON_KEYS: [&str; 2] = ["Output", "Expressions"];
 
 /// One open list during the scan of a line.
 struct Frame {
@@ -23,25 +32,26 @@ struct Frame {
     items: Vec<String>,
     /// The current item.
     current: String,
-    /// `true` for a list that shows all its items.
-    keep_all: bool,
+    /// `true` for a column list. Each other list shows all its items.
+    is_column_list: bool,
 }
 
 impl Frame {
-    fn new(close: Option<char>, keep_all: bool) -> Self {
+    fn new(close: Option<char>, is_column_list: bool) -> Self {
         Self {
             close,
             items: Vec::new(),
             current: String::new(),
-            keep_all,
+            is_column_list,
         }
     }
 
-    /// The text of the list, with the items after [`MAX_LIST_ITEMS`] replaced by a count.
+    /// The text of the list. A column list has its items after [`MAX_LIST_ITEMS`]
+    /// replaced by a count.
     fn render(mut self) -> String {
         self.items.push(self.current);
         let total = self.items.len();
-        if self.keep_all || total <= MAX_LIST_ITEMS {
+        if !self.is_column_list || total <= MAX_LIST_ITEMS {
             return self.items.join(",");
         }
         self.items.truncate(MAX_LIST_ITEMS);
@@ -49,11 +59,22 @@ impl Frame {
     }
 }
 
-/// The plan text with each list of more than [`MAX_LIST_ITEMS`] items cut.
+/// `true` when a `[` after `text` opens a column list.
+fn opens_column_list(text: &str) -> bool {
+    for key in COLUMN_LIST_KEYS {
+        if text.ends_with(key) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The plan text with each column list of more than [`MAX_LIST_ITEMS`] items cut.
 ///
-/// A list is a sequence of items with commas between them: a full line, or the
-/// content of `[]`, `()` or `{}`. A comma in a quoted text is not a separator. A cut
-/// list ends with `… (N more)`. A line of the tree format is not changed.
+/// A column list is the `[]` list after `projection=` or `expr=`, or a line that
+/// starts with `Projection: `. Its items have commas between them. A comma in a
+/// nested list or in a quoted text is not a separator. A cut list ends with
+/// `… (N more)`. All other lists stay complete.
 pub(crate) fn shorten_plan_text(text: &str) -> String {
     text.split('\n')
         .map(shorten_line)
@@ -62,25 +83,24 @@ pub(crate) fn shorten_plan_text(text: &str) -> String {
 }
 
 fn shorten_line(line: &str) -> String {
-    // A cut cell breaks the box of the tree format.
-    if line.matches(',').count() < MAX_LIST_ITEMS || line.contains(['│', '┌', '└']) {
+    if line.matches(',').count() < MAX_LIST_ITEMS {
         return line.to_string();
     }
-    let mut stack = vec![Frame::new(None, false)];
+    let line_is_column_list = line.trim_start().starts_with(COLUMN_LIST_LINE);
+    let mut stack = vec![Frame::new(None, line_is_column_list)];
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         let top = stack.last_mut().expect("the line frame stays on the stack");
         match c {
             '[' | '(' | '{' => {
-                // `EXPLAIN ANALYZE` gives each metric of a node one time, and each has a use.
-                let keep_all = top.keep_all || top.current.ends_with(METRICS_LIST);
+                let is_column_list = c == '[' && opens_column_list(&top.current);
                 top.current.push(c);
                 let close = match c {
                     '[' => ']',
                     '(' => ')',
                     _ => '}',
                 };
-                stack.push(Frame::new(Some(close), keep_all));
+                stack.push(Frame::new(Some(close), is_column_list));
             }
             '\'' | '"' => {
                 top.current.push(c);
@@ -116,30 +136,38 @@ fn shorten_line(line: &str) -> String {
     stack.pop().expect("the line frame stays on the stack").render()
 }
 
-/// Cuts the long lists in a plan in JSON form, such as pgjson.
+/// Cuts the long column lists in a plan in JSON form, such as pgjson.
 ///
-/// An array of more than [`MAX_LIST_ITEMS`] plain values keeps its first values, and
-/// a last text `… (N more)` gives the count of the others. An array of plan nodes
-/// keeps all its nodes. Each text goes through [`shorten_plan_text`].
+/// An `Output` or `Expressions` array of more than [`MAX_LIST_ITEMS`] values keeps
+/// its first values, and a last text `… (N more)` gives the count of the others.
+/// All other arrays stay complete. Each text goes through [`shorten_plan_text`].
 pub(crate) fn shorten_plan_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => *text = shorten_plan_text(text),
-        serde_json::Value::Array(items) => {
-            if items.len() > MAX_LIST_ITEMS && !items.iter().any(is_json_container) {
-                let removed = items.len() - MAX_LIST_ITEMS;
-                items.truncate(MAX_LIST_ITEMS);
-                items.push(serde_json::Value::String(format!("… ({removed} more)")));
+        serde_json::Value::Array(items) => items.iter_mut().for_each(shorten_plan_json),
+        serde_json::Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                if COLUMN_LIST_JSON_KEYS.contains(&key.as_str()) {
+                    cut_json_column_list(field);
+                }
+                shorten_plan_json(field);
             }
-            items.iter_mut().for_each(shorten_plan_json);
         }
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(shorten_plan_json),
         _ => {}
     }
 }
 
-/// `true` for a JSON object or a JSON array.
-fn is_json_container(value: &serde_json::Value) -> bool {
-    value.is_object() || value.is_array()
+/// Cuts `value` to [`MAX_LIST_ITEMS`] values when it is a longer array.
+fn cut_json_column_list(value: &mut serde_json::Value) {
+    let serde_json::Value::Array(items) = value else {
+        return;
+    };
+    if items.len() <= MAX_LIST_ITEMS {
+        return;
+    }
+    let removed = items.len() - MAX_LIST_ITEMS;
+    items.truncate(MAX_LIST_ITEMS);
+    items.push(serde_json::Value::String(format!("… ({removed} more)")));
 }
 
 /// [`shorten_plan_text`] for a text that can also be a plan in JSON form.
@@ -371,21 +399,32 @@ mod tests {
     }
 
     #[test]
-    fn a_metrics_list_keeps_all_its_items() {
+    fn a_list_that_is_not_a_column_list_keeps_all_its_items() {
         let mut metrics: Vec<String> = Vec::new();
+        let mut values: Vec<String> = Vec::new();
         for i in 0..30 {
             metrics.push(format!("metric_{i}={i}"));
+            values.push(format!("Int64({i})"));
         }
         let line = format!(
-            "DataSourceExec: projection=[{}], metrics=[{}]",
+            "DataSourceExec: projection=[{}], predicate=a IN ([{}]), metrics=[{}]",
             names(30).join(", "),
+            values.join(", "),
             metrics.join(", ")
         );
 
         let short = shorten_plan_text(&line);
 
-        assert!(short.contains("t.c19, … (10 more)], metrics=["), "{short}");
+        assert!(short.contains("t.c19, … (10 more)], predicate="), "{short}");
+        assert!(short.contains("Int64(28), Int64(29)]), metrics=["), "{short}");
         assert!(short.ends_with("metric_28=28, metric_29=29]"), "{short}");
+    }
+
+    #[test]
+    fn a_long_line_that_is_not_a_projection_is_unchanged() {
+        let line = format!("Sort: {}", names(30).join(", "));
+
+        assert_eq!(shorten_plan_text(&line), line);
     }
 
     #[test]
@@ -412,13 +451,15 @@ mod tests {
     }
 
     #[test]
-    fn a_json_array_of_names_is_cut_and_an_array_of_nodes_is_not() {
+    fn a_json_column_list_is_cut_and_each_other_array_is_not() {
         let child = serde_json::json!({ "Node Type": "TableScan", "Output": names(3) });
         let children = vec![child; 30];
         let mut plan = serde_json::json!([{ "Plan": {
             "Node Type": "Union",
             "Output": names(10_000),
-            "Expressions": format!("[{}]", names(30).join(", ")),
+            "Expressions": names(30),
+            "Details": format!("ProjectionExec: expr=[{}]", names(30).join(", ")),
+            "Files": names(30),
             "Plans": children,
         }}]);
 
@@ -428,7 +469,9 @@ mod tests {
         let output = root["Output"].as_array().unwrap();
         assert_eq!(output.len(), MAX_LIST_ITEMS + 1);
         assert_eq!(output[MAX_LIST_ITEMS], "… (9980 more)");
-        assert!(root["Expressions"].as_str().unwrap().ends_with("… (10 more)]"));
+        assert_eq!(root["Expressions"].as_array().unwrap().len(), MAX_LIST_ITEMS + 1);
+        assert!(root["Details"].as_str().unwrap().ends_with("… (10 more)]"));
+        assert_eq!(root["Files"].as_array().unwrap().len(), 30);
         assert_eq!(root["Plans"].as_array().unwrap().len(), 30);
     }
 
