@@ -2199,6 +2199,7 @@ dependencies = [
  "bytes",
  "datafusion",
  "futures",
+ "glob",
  "object_store 0.13.2",
  "pprof",
  "prost",
