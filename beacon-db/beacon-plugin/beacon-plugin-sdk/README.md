@@ -419,6 +419,7 @@ async fn reserve(reservation: &MemoryReservation, bytes: usize) -> Result<()> {
 
 - Set `panic = "unwind"`. This is the default. The SDK refuses `panic = "abort"` at compile time.
 - Keep the DataFusion major version equal to the version in Beacon. Beacon refuses a different version.
+- A built plugin works with each Beacon that has the same SDK ABI and the same DataFusion major version. A new plugin feature does not change the SDK ABI. See `ARCHITECTURE.md`, section "Compatibility".
 - A fault in native code stops the Beacon server. Test the plugin well.
 - A panic in a function becomes a query error.
 - Do not panic in getters, such as `name`, `aliases` and `signature`. Do not panic in `Drop`.

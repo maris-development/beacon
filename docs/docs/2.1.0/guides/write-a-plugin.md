@@ -271,10 +271,24 @@ async fn reserve(reservation: &MemoryReservation, bytes: usize) -> Result<()> {
 
 A file format cannot use `tokio::time`. Return the error of `try_grow` there.
 
+### Compatibility
+
+A built native plugin works with each Beacon version that has the same SDK ABI version and the
+same DataFusion major version. A new plugin feature in Beacon does not change the SDK ABI version.
+
+- A plugin that an older SDK built works in a newer Beacon. It does not get the new features.
+- A plugin that a newer SDK built works in an older Beacon. A feature that the older Beacon does
+  not have is absent for the plugin code.
+- A DataFusion major upgrade in Beacon makes a new build necessary. The release notes of Beacon
+  tell you when this occurs.
+- The promise is for the built plugin. A newer SDK can need a small change of your Rust source.
+
+When the versions do not agree, `INSTALL` fails and the error tells you to build the plugin again.
+
 ### Rules for native code
 
 - Keep the DataFusion major version equal to the version in Beacon. Beacon refuses a different
-  version. Beacon also refuses a different SDK ABI version.
+  version. Beacon also refuses a different SDK ABI version. See [Compatibility](#compatibility).
 - Set `panic = "unwind"`, the default. The SDK refuses `panic = "abort"` at compile time.
 - A panic in a plugin call becomes a query error. A fault in native code stops the server.
 - Do not panic in getters, such as `name` and `signature`. Do not panic in `Drop`.

@@ -202,7 +202,41 @@ Each table follows these rules:
 - **No panic crosses `extern "C"`.** Each exported function uses `catch_unwind` and returns an error text.
 - **Errors cross as text.** The importer makes a DataFusion or object store error from the text.
 
-`BEACON_PLUGIN_SDK_ABI` is one version for all tables. It increases on each change of a table layout.
+`BEACON_PLUGIN_SDK_ABI` is one version for all tables. It increases only for a break, see [Compatibility](#compatibility).
+
+## Compatibility
+
+A built plugin works with each Beacon that has the same SDK ABI and the same DataFusion FFI major. A new plugin feature does not increase the SDK ABI.
+
+- **The layouts are frozen.** No field of an FFI type is added, removed, moved or changed. This includes the plain data structs, the `#[repr]` enums and the symbols of `export_plugin!`.
+- **A new feature is an extension.** The last field of each main table is `extension(id)`. It returns an `FFI_Extension`: a pointer to a `#[repr(C)]` function table, a data pointer and a `release` function. An empty handle has a null `functions` pointer.
+- **The handle owns its data.** It stays valid after its table is gone. The importer asks for the extensions that it knows at import time and keeps the handles.
+- **A function table is frozen from its first release.** A changed function is a new extension with a new id.
+- **New request data is an extension too.** The last field of `FFI_ScanRequest` and `FFI_WriteRequest` is an `FFI_RequestExtensions`. Its `get(id)` returns a pointer to a `#[repr(C)]` struct, or null.
+- **The ids are in `beacon_ffi_abi::extension_id`.** The ids start at 1, and an id is never used for a second extension. The ids from `1 << 63` are for tests.
+
+The main tables with a lookup are `FFI_Host`, `FFI_ObjectStore`, `FFI_MultipartUpload`, `FFI_MemoryPool`, `FFI_FileFormatFactory`, `FFI_FileFormat`, `FFI_PluginTableType` and `FFI_ScalarFunction`. The small tables have no lookup: `FFI_MemoryConsumer`, `FFI_Stream`, `FFI_Bytes` and `FFI_FunctionHooks`. A new function for a small table needs a new table type, and an extension of a main table returns it.
+
+Each side handles a missing extension:
+
+- **Old plugin, new Beacon.** Beacon gets an empty handle and uses the behavior of the base.
+- **New plugin, old Beacon.** The SDK gets an empty handle or a null pointer. The SDK API gives `None` or a default to the plugin code.
+
+Increase `BEACON_PLUGIN_SDK_ABI` only for:
+
+- a changed layout of an FFI type or of a released function table;
+- a new value of a `#[repr]` enum that crosses the boundary by value;
+- a new major version of `stabby` or `async-ffi`;
+- a change of the `beacon.nd` encoding that an old reader cannot ignore.
+
+`FFI_PutMode` and `FFI_GetRange` copy enums of `object_store`. When `object_store` adds a value, do not add it to the FFI enum. Make the conversion give `NotSupported` for it, and carry it in an extension.
+
+A new `u32` kind value, such as a new output kind, does not increase the SDK ABI. An old Beacon refuses a plugin that uses it, with a message that names the kind.
+
+Each `beacon-ffi-*` crate has a test `the_frozen_layout_does_not_change` in `src/layout_tests.rs`. It records the size and the alignment of each FFI type and the offset of each public field, for 64-bit targets. The test has limits:
+
+- For a `#[repr(C, u8)]` enum it records only the size and the alignment.
+- For a type of `stabby`, `async-ffi` or `datafusion-ffi` it sees only a changed size or alignment. A changed field order of the same size passes.
 
 ## Scalar functions
 
@@ -416,14 +450,16 @@ flowchart LR
 | `panic = "unwind"` is necessary. The SDK refuses `abort` at compile time. | A panic must become an error, not stop the server. |
 | No panic crosses `extern "C"`. | An unwind across the boundary is undefined behavior. |
 | The plugin and Beacon must have the same SDK ABI and DataFusion FFI major. | The table layouts must match. |
+| The layout of an FFI type does not change. A new feature is an extension. | A built plugin must work with later Beacon versions. |
 | No state of one server in a `static`. | Several Beacon instances can share one process and one library. |
 | The traits have no FFI types in their signatures. | An author implements a trait and never writes FFI code. |
 
 ## Where to put new code
 
-- **A new service from Beacon to table code:** add a method to `HostApi` and a function to `FFI_Host` in `beacon-ffi-host`, and the implementation to `BeaconHost`. Increase `BEACON_PLUGIN_SDK_ABI`.
+- **A new service from Beacon to table code:** add a method with a default to `HostApi`, and the implementation to `BeaconHost`. Add an id to `extension_id` and a function table in `beacon-ffi-host`, and return it from the `extension` function of `FFI_Host`. Do not change `FFI_Host`.
+- **A new function of another table, or new request data:** add an extension in the same way, in the crate of the table.
 - **A new kind of plugin part:** add a `beacon-ffi-*` crate with its trait, its FFI table and its foreign wrapper. Re-export it in `beacon-ffi` and in the SDK. Add a key to `export_plugin!` and a symbol to `beacon-plugin-registry`.
-- **A change of a table layout:** increase `BEACON_PLUGIN_SDK_ABI` in `beacon-ffi-abi`. Each native plugin then needs a rebuild.
+- **A change of a table layout:** prevent it. If it is necessary, increase `BEACON_PLUGIN_SDK_ABI` in `beacon-ffi-abi` and update the layout tests. Each native plugin then needs a rebuild.
 - **A change of which store a URL means:** change `beacon-object-store`. No plugin needs a rebuild.
 
 `beacon-ffi-host` separates the interface from the transport in two files. The older crates `beacon-ffi-file-format` and `beacon-ffi-object-store` keep both together.

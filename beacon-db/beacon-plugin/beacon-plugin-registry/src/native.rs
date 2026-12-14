@@ -10,7 +10,7 @@ use beacon_plugin_sdk::scalar_functions::{
 };
 use beacon_plugin_sdk::host::ffi::FFI_Host;
 use beacon_plugin_sdk::table_type::{FFI_PluginTableType, TableTypesFn, TABLE_TYPES_SYMBOL};
-use beacon_plugin_sdk::{AbiFn, ABI_SYMBOL, BEACON_PLUGIN_SDK_ABI};
+use beacon_plugin_sdk::{AbiFn, BeaconPluginAbi, ABI_SYMBOL, BEACON_PLUGIN_SDK_ABI};
 use datafusion::logical_expr::ScalarUDF;
 use parking_lot::Mutex;
 
@@ -102,6 +102,23 @@ fn require_exports(has_functions: bool, has_formats: bool, has_tables: bool) -> 
     Ok(())
 }
 
+/// Fails when the plugin has another SDK ABI or another DataFusion FFI major than Beacon.
+fn check_abi(abi: BeaconPluginAbi, ffi_major: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        abi.sdk_abi == BEACON_PLUGIN_SDK_ABI,
+        "plugin SDK ABI {}, Beacon needs {BEACON_PLUGIN_SDK_ABI}: \
+         build the plugin again with the SDK of this Beacon",
+        abi.sdk_abi
+    );
+    anyhow::ensure!(
+        abi.ffi_major == ffi_major,
+        "plugin built for DataFusion FFI {}, Beacon has {ffi_major}: \
+         build the plugin again with the SDK of this Beacon",
+        abi.ffi_major
+    );
+    Ok(())
+}
+
 fn exports(
     library: &libloading::Library,
     host: impl FnOnce() -> FFI_Host,
@@ -125,18 +142,7 @@ fn exports(
             .map(|symbol| *symbol);
         (abi, functions, formats, tables)
     };
-    let abi = abi();
-    anyhow::ensure!(
-        abi.sdk_abi == BEACON_PLUGIN_SDK_ABI,
-        "plugin SDK ABI {}, Beacon needs {BEACON_PLUGIN_SDK_ABI}",
-        abi.sdk_abi
-    );
-    let ffi_major = datafusion_ffi::version();
-    anyhow::ensure!(
-        abi.ffi_major == ffi_major,
-        "plugin built for DataFusion FFI {}, Beacon has {ffi_major}",
-        abi.ffi_major
-    );
+    check_abi(abi(), datafusion_ffi::version())?;
     require_exports(functions.is_some(), formats.is_some(), tables.is_some())?;
     let functions = match functions.map(|make| make()) {
         None => Vec::new(),
@@ -166,6 +172,44 @@ mod tests {
 
     fn no_host() -> FFI_Host {
         unreachable!("no library opens in these tests")
+    }
+
+    #[test]
+    fn an_abi_mismatch_tells_how_to_fix_it() {
+        let abi = BeaconPluginAbi {
+            sdk_abi: BEACON_PLUGIN_SDK_ABI + 1,
+            ffi_major: 55,
+        };
+        let err = check_abi(abi, 55).unwrap_err().to_string();
+        let want = format!(
+            "plugin SDK ABI {}, Beacon needs {BEACON_PLUGIN_SDK_ABI}: \
+             build the plugin again with the SDK of this Beacon",
+            BEACON_PLUGIN_SDK_ABI + 1
+        );
+        assert_eq!(err, want);
+    }
+
+    #[test]
+    fn a_datafusion_mismatch_tells_how_to_fix_it() {
+        let abi = BeaconPluginAbi {
+            sdk_abi: BEACON_PLUGIN_SDK_ABI,
+            ffi_major: 54,
+        };
+        let err = check_abi(abi, 55).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "plugin built for DataFusion FFI 54, Beacon has 55: \
+             build the plugin again with the SDK of this Beacon"
+        );
+    }
+
+    #[test]
+    fn the_same_abi_is_accepted() {
+        let abi = BeaconPluginAbi {
+            sdk_abi: BEACON_PLUGIN_SDK_ABI,
+            ffi_major: 55,
+        };
+        assert!(check_abi(abi, 55).is_ok());
     }
 
     #[test]

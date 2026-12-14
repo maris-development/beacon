@@ -52,6 +52,12 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   with an older SDK ABI. Plugin test code that implements `HostApi` must add `memory_pool`, and
   code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
   ([#710](https://github.com/maris-development/beacon/issues/710))
+- **The plugin SDK ABI is stable.** SDK ABI 8 is the base. A built native plugin works with each
+  later Beacon that has SDK ABI 8 and the same DataFusion major version. A new plugin feature is
+  an extension of an FFI table and does not change the SDK ABI. A DataFusion major upgrade still
+  makes a new build necessary. The load error for a different version now tells you to build the
+  plugin again. See
+  [Compatibility](docs/docs/2.1.0/guides/write-a-plugin.md#compatibility).
 
 ### Fixed
 
