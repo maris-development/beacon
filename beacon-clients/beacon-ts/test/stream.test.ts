@@ -53,16 +53,52 @@ describe("responseByteStream", () => {
 });
 
 describe("abort listeners", () => {
-  // Without AbortSignal.any (Node 18), the fallback listener stays by design.
-  const hasAny = typeof AbortSignal.any === "function";
-  it.skipIf(!hasAny)("leaves no listener on a shared signal after successful requests", async () => {
+  /** Runs `body` with `AbortSignal.any` hidden, as on Node 18. */
+  async function withoutAny(body: () => Promise<void>) {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
+    try {
+      await body();
+    } finally {
+      if (any) Object.defineProperty(AbortSignal, "any", any);
+      else delete (AbortSignal as { any?: unknown }).any;
+    }
+  }
+
+  /** Counts the listeners that stay on a shared signal after three full requests. */
+  async function leftoverListeners() {
     const fetchImpl = (async () => new Response("a\n1\n")) as unknown as typeof fetch;
     const client = new BeaconClient({ url: "http://beacon.test", fetch: fetchImpl });
     const ac = new AbortController();
     const add = vi.spyOn(ac.signal, "addEventListener");
     const remove = vi.spyOn(ac.signal, "removeEventListener");
     for (let i = 0; i < 3; i++) await client.query("SELECT 1", { format: "csv", signal: ac.signal });
-    expect(add.mock.calls.length).toBe(remove.mock.calls.length);
+    return { added: add.mock.calls.length, left: add.mock.calls.length - remove.mock.calls.length };
+  }
+
+  it("leaves no listener on a shared signal after successful requests", async () => {
+    expect((await leftoverListeners()).left).toBe(0);
+  });
+
+  it("removes the fallback listener when the body ends (Node 18)", async () => {
+    await withoutAny(async () => {
+      expect(await leftoverListeners()).toEqual({ added: 3, left: 0 });
+    });
+  });
+
+  it("removes the fallback listener when the consumer stops early (Node 18)", async () => {
+    await withoutAny(async () => {
+      const { fetchImpl, cancel } = openEndedFetch(firstBatch());
+      const client = new BeaconClient({ url: "http://beacon.test", fetch: fetchImpl });
+      const ac = new AbortController();
+      const add = vi.spyOn(ac.signal, "addEventListener");
+      const remove = vi.spyOn(ac.signal, "removeEventListener");
+      const { batches } = await client.queryBatches("SELECT n", ac.signal);
+      for await (const _batch of batches) break;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(add.mock.calls.length).toBe(1);
+      expect(remove.mock.calls.length).toBe(1);
+    });
   });
 
   it("forwards an abort after the headers without AbortSignal.any (Node 18)", async () => {

@@ -155,7 +155,7 @@ export class Http {
       body = init.body;
     }
 
-    const { signal, clearTimer, detach, timedOut } = this.withTimeout(init.signal, init.timeoutMs);
+    const { signal, clearTimer, detach, listens, timedOut } = this.withTimeout(init.signal, init.timeoutMs);
     let res: Response;
     try {
       res = await this.fetchImpl(url, { method, headers, body, signal });
@@ -177,7 +177,7 @@ export class Http {
       throw new ApiError(res.status, decodeErrorBody(text), url);
     }
     // Keep the caller's abort attached: it must still cancel the body after the headers.
-    return res;
+    return listens ? detachAtBodyEnd(res, detach) : res;
   }
 
   /** Issues a request and decodes the JSON response body. */
@@ -209,6 +209,7 @@ export class Http {
    * `clearTimer()` stops the timeout. `detach()` stops the forwarding of the
    * caller's abort; skip it while the caller still reads the body. Where
    * `AbortSignal.any` exists, no listener is added and `detach()` does nothing.
+   * `listens` tells if a listener is on the caller's signal.
    */
   private withTimeout(
     external?: AbortSignal,
@@ -217,6 +218,7 @@ export class Http {
     signal: AbortSignal;
     clearTimer: () => void;
     detach: () => void;
+    listens: boolean;
     timedOut: () => boolean;
   } {
     const controller = new AbortController();
@@ -227,9 +229,13 @@ export class Http {
 
     // Fallback for runtimes without AbortSignal.any (Node 18): forward the abort, preserving its reason.
     const onExternalAbort = () => controller.abort(external?.reason);
+    let listens = false;
     if (external && !combine) {
       if (external.aborted) controller.abort(external.reason);
-      else external.addEventListener("abort", onExternalAbort, { once: true });
+      else {
+        external.addEventListener("abort", onExternalAbort, { once: true });
+        listens = true;
+      }
     }
 
     const timeoutMs = timeoutOverrideMs ?? this.timeoutMs;
@@ -246,8 +252,55 @@ export class Http {
     };
     const detach = () => external?.removeEventListener("abort", onExternalAbort);
     const signal = combine ? AbortSignal.any([external, controller.signal]) : controller.signal;
-    return { signal, clearTimer, detach, timedOut: () => timedOut };
+    return { signal, clearTimer, detach, listens, timedOut: () => timedOut };
   }
+}
+
+/**
+ * Returns `res` with a body that calls `detach()` when it ends, fails or is
+ * cancelled. Used only without `AbortSignal.any`, so the listener on the
+ * caller's signal does not outlive the request.
+ */
+function detachAtBodyEnd(res: Response, detachListener: () => void): Response {
+  if (!res.body) {
+    detachListener();
+    return res;
+  }
+  let detached = false;
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    detachListener();
+  };
+  const reader = res.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          detach();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      } catch (err) {
+        detach();
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      detach();
+      return reader.cancel(reason);
+    },
+  });
+  const wrapped = new Response(body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+  // The constructor drops the URL; keep it for callers that read it.
+  Object.defineProperty(wrapped, "url", { value: res.url });
+  return wrapped;
 }
 
 /**
