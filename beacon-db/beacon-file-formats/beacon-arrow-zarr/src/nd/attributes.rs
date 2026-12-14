@@ -59,10 +59,72 @@ pub(crate) fn decode_attributes(json: &Map<String, Value>, stored: &DataType) ->
             DataType::UInt16 => insert_exact::<u16>(&mut attrs, name, value),
             DataType::UInt32 => insert_exact::<u32>(&mut attrs, name, value),
             DataType::UInt64 => insert_exact::<u64>(&mut attrs, name, value),
+            DataType::Float32 | DataType::Float64 => {
+                insert_float_text(&mut attrs, name, value, stored)
+            }
             _ => return attrs,
         }
     }
     attrs
+}
+
+/// Replace a string attribute `name` with the float it encodes, in type `stored`.
+///
+/// The string is `NaN`, `Infinity`, `-Infinity`, a hex bit pattern `0x...`, or
+/// the base64 of the little-endian float bytes, as xarray writes `_FillValue` in Zarr v3.
+fn insert_float_text(attrs: &mut Attributes, name: &str, value: &Value, stored: &DataType) {
+    let Value::String(text) = value else {
+        return;
+    };
+    match stored {
+        DataType::Float32 => {
+            if let Some(number) = float32_from_text(text) {
+                attrs.insert(name, number);
+            }
+        }
+        DataType::Float64 => {
+            if let Some(number) = float64_from_text(text) {
+                attrs.insert(name, number);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The `f32` that `text` encodes, or `None`.
+fn float32_from_text(text: &str) -> Option<f32> {
+    match text {
+        "NaN" => return Some(f32::NAN),
+        "Infinity" => return Some(f32::INFINITY),
+        "-Infinity" => return Some(f32::NEG_INFINITY),
+        _ => {}
+    }
+    if let Some(hex) = text.strip_prefix("0x") {
+        return u32::from_str_radix(hex, 16).ok().map(f32::from_bits);
+    }
+    let bytes: [u8; 4] = base64_bytes(text)?.try_into().ok()?;
+    Some(f32::from_le_bytes(bytes))
+}
+
+/// The `f64` that `text` encodes, or `None`.
+fn float64_from_text(text: &str) -> Option<f64> {
+    match text {
+        "NaN" => return Some(f64::NAN),
+        "Infinity" => return Some(f64::INFINITY),
+        "-Infinity" => return Some(f64::NEG_INFINITY),
+        _ => {}
+    }
+    if let Some(hex) = text.strip_prefix("0x") {
+        return u64::from_str_radix(hex, 16).ok().map(f64::from_bits);
+    }
+    let bytes: [u8; 8] = base64_bytes(text)?.try_into().ok()?;
+    Some(f64::from_le_bytes(bytes))
+}
+
+/// The bytes of the standard base64 `text`, or `None`.
+fn base64_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
 /// Replace attribute `name` with `value` in type `T` when each number fits `T`.
@@ -144,6 +206,43 @@ mod tests {
         let attrs = attributes_of(&json(r#"{"a":null,"b":{"x":1},"c":[1,"x"]}"#));
 
         assert!(attrs.is_empty());
+    }
+
+    #[test]
+    fn a_base64_float64_fill_is_a_float_for_the_decode() {
+        // xarray writes a Zarr v3 float fill as the base64 of its little-endian bytes.
+        let fill = json(r#"{"_FillValue": "AAAAAAAA+H8="}"#);
+
+        let decode = decode_attributes(&fill, &DataType::Float64);
+
+        let value = decode.get_primitive::<Float64Type>("_FillValue").unwrap();
+        assert!(value.is_nan());
+    }
+
+    #[test]
+    fn a_base64_float32_fill_is_a_float_for_the_decode() {
+        let encoded = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode((-999.0f32).to_le_bytes())
+        };
+        let fill = json(&format!(r#"{{"_FillValue": "{encoded}"}}"#));
+
+        let decode = decode_attributes(&fill, &DataType::Float32);
+
+        let value = decode
+            .get_primitive::<arrow::datatypes::Float32Type>("_FillValue")
+            .unwrap();
+        assert_eq!(value, -999.0);
+    }
+
+    #[test]
+    fn named_and_hex_float_fills_are_floats() {
+        assert!(float64_from_text("NaN").unwrap().is_nan());
+        assert_eq!(float64_from_text("-Infinity"), Some(f64::NEG_INFINITY));
+        assert_eq!(float32_from_text("0x3f800000"), Some(1.0));
+        // A plain string stays a string.
+        let decode = decode_attributes(&json(r#"{"_FillValue": "none"}"#), &DataType::Float64);
+        assert_eq!(decode.get_str("_FillValue"), Some("none"));
     }
 
     #[test]

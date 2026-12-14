@@ -12,6 +12,12 @@
 //! type, as the NetCDF writer does. Beacon's zarr reader and xarray both mask
 //! that value back to missing. Temporal columns carry CF `units` so both read
 //! them back as times.
+//!
+//! Two types have no spare value, so the round trip is lossy:
+//!
+//! - A boolean null is written as `false` and reads back as `false`.
+//! - A string null is written as `""` with `_FillValue` `""`. An empty string
+//!   and a null therefore both read back as null.
 
 use std::io::{Seek, Write};
 use std::path::Path;

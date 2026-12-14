@@ -579,12 +579,16 @@ impl ZarrFormat {
             ))
         })?;
 
-        let files = leaf_group_keys(&group)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|key| PartitionedFile::new(key, NOMINAL_GROUP_SIZE))
-            .collect();
+        let Some(keys) = leaf_group_keys(&group).await else {
+            return Err(datafusion::error::DataFusionError::Execution(format!(
+                "Failed to list the child groups of the Zarr store at {}",
+                object.location
+            )));
+        };
+        let mut files = Vec::with_capacity(keys.len());
+        for key in keys {
+            files.push(PartitionedFile::new(key, NOMINAL_GROUP_SIZE));
+        }
         Ok(FileGroup::new(files))
     }
 }

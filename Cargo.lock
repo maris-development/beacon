@@ -1376,6 +1376,7 @@ dependencies = [
  "anyhow",
  "arrow 59.3.3",
  "async-trait",
+ "base64 0.22.1",
  "beacon-common",
  "beacon-datafusion-ext",
  "beacon-nd-dataset",

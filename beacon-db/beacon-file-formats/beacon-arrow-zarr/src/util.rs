@@ -237,10 +237,13 @@ pub async fn find_partitioned_files(
         Ok(children) => {
             let mut result = Vec::new();
             for child in children {
-                if let Some(mut sub_children) = Box::pin(find_partitioned_files(&child)).await {
-                    result.append(&mut sub_children);
-                } else {
-                    result.push(child);
+                match Box::pin(find_partitioned_files(&child)).await {
+                    // A child with sub-groups contributes its leaves.
+                    Some(mut sub_children) if !sub_children.is_empty() => {
+                        result.append(&mut sub_children);
+                    }
+                    // A child with no sub-groups is itself a leaf.
+                    _ => result.push(child),
                 }
             }
             Some(result)
@@ -318,10 +321,7 @@ mod tests {
 
     #[test]
     fn path_parent_walks_up_one_level() {
-        assert_eq!(
-            path_parent(&Path::from("a/b/c")),
-            Some(Path::from("a/b"))
-        );
+        assert_eq!(path_parent(&Path::from("a/b/c")), Some(Path::from("a/b")));
         // A single-segment path has no parent.
         assert_eq!(path_parent(&Path::from("a")), None);
     }
@@ -358,6 +358,45 @@ mod tests {
         let zp = ZarrPath::DirPath(Path::from("group/sub"));
         assert_eq!(zp.as_zarr_path(), "/group/sub");
         assert_eq!(zp.as_zarr_json_path(), "group/sub/zarr.json");
+    }
+
+    const GROUP_JSON: &[u8] = br#"{"zarr_format":3,"node_type":"group","attributes":{}}"#;
+
+    async fn leaf_keys_of(group_keys: &[&str]) -> Vec<String> {
+        let store = Arc::new(object_store::memory::InMemory::new());
+        for key in group_keys {
+            store
+                .put(
+                    &Path::from(*key),
+                    object_store::PutPayload::from_static(GROUP_JSON),
+                )
+                .await
+                .unwrap();
+        }
+        let storage = ZarrStorage::from_object_store(store);
+        let group = Group::async_open(storage.inner(), "/").await.unwrap();
+        let mut keys = leaf_group_keys(&group).await.expect("listable");
+        keys.sort();
+        keys
+    }
+
+    #[tokio::test]
+    async fn leaf_group_keys_lists_leaf_child_groups() {
+        let keys = leaf_keys_of(&["zarr.json", "a/zarr.json", "b/zarr.json"]).await;
+        assert_eq!(keys, vec!["a/zarr.json", "b/zarr.json"]);
+    }
+
+    #[tokio::test]
+    async fn leaf_group_keys_lists_mixed_depth_leaves() {
+        let keys =
+            leaf_keys_of(&["zarr.json", "a/zarr.json", "a/x/zarr.json", "b/zarr.json"]).await;
+        assert_eq!(keys, vec!["a/x/zarr.json", "b/zarr.json"]);
+    }
+
+    #[tokio::test]
+    async fn leaf_group_keys_of_a_flat_store_is_the_root() {
+        let keys = leaf_keys_of(&["zarr.json"]).await;
+        assert_eq!(keys, vec!["zarr.json"]);
     }
 
     #[tokio::test]

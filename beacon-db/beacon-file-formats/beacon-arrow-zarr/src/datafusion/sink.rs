@@ -174,18 +174,54 @@ impl DataSink for ZarrSink {
 
         match zip_file {
             Some(zip_file) => upload_file(&store, &zip_file, location).await?,
-            None => {
-                for (file, parts) in store_files(&store_dir)? {
-                    let object = parts
-                        .iter()
-                        .fold(location.clone(), |path, part| path.join(part.as_str()));
-                    upload_file(&store, &file, object).await?;
-                }
-            }
+            None => upload_store(&store, store_files(&store_dir)?, &location).await?,
         }
         drop(scratch);
         Ok(rows)
     }
+}
+
+/// Uploads the store `files` below `location`.
+///
+/// The root `zarr.json` goes last, so a reader never sees a root over a partial
+/// store. On failure the objects already uploaded are removed.
+async fn upload_store(
+    store: &Arc<dyn ObjectStore>,
+    files: Vec<(PathBuf, Vec<String>)>,
+    location: &ObjectPath,
+) -> datafusion::error::Result<()> {
+    let mut uploaded = Vec::new();
+    for (file, parts) in upload_order(files) {
+        let mut object = location.clone();
+        for part in &parts {
+            object = object.join(part.as_str());
+        }
+        if let Err(error) = upload_file(store, &file, object.clone()).await {
+            for done in &uploaded {
+                if let Err(cleanup) = store.delete(done).await {
+                    tracing::warn!(object = %done, %cleanup, "remove a partial zarr upload");
+                }
+            }
+            return Err(error);
+        }
+        uploaded.push(object);
+    }
+    Ok(())
+}
+
+/// `files` with the root `zarr.json` moved to the end.
+fn upload_order(files: Vec<(PathBuf, Vec<String>)>) -> Vec<(PathBuf, Vec<String>)> {
+    let mut ordered = Vec::with_capacity(files.len());
+    let mut root = Vec::new();
+    for entry in files {
+        if entry.1.len() == 1 && entry.1[0] == "zarr.json" {
+            root.push(entry);
+        } else {
+            ordered.push(entry);
+        }
+    }
+    ordered.extend(root);
+    ordered
 }
 
 /// Every file under `dir`, with the path parts below `dir`.
@@ -218,4 +254,52 @@ async fn upload_file(
     tokio::io::copy(&mut source, &mut writer).await?;
     writer.shutdown().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(parts: &[&str]) -> (PathBuf, Vec<String>) {
+        let mut owned = Vec::new();
+        for part in parts {
+            owned.push(part.to_string());
+        }
+        (PathBuf::from(parts.join("/")), owned)
+    }
+
+    #[test]
+    fn root_metadata_uploads_last() {
+        let files = vec![
+            entry(&["zarr.json"]),
+            entry(&["temp", "zarr.json"]),
+            entry(&["temp", "c", "0"]),
+        ];
+        let ordered = upload_order(files);
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[2].1, vec!["zarr.json".to_string()]);
+    }
+
+    /// A failed upload removes the objects already written.
+    #[tokio::test]
+    async fn failed_upload_removes_written_objects() {
+        let scratch = tempfile::tempdir().unwrap();
+        let present = scratch.path().join("present");
+        std::fs::write(&present, b"x").unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let files = vec![
+            (present, vec!["temp".to_string(), "zarr.json".to_string()]),
+            (
+                scratch.path().join("missing"),
+                vec!["temp".to_string(), "c".to_string(), "0".to_string()],
+            ),
+        ];
+        let location = ObjectPath::from("out.zarr");
+
+        assert!(upload_store(&store, files, &location).await.is_err());
+        let written = store
+            .head(&ObjectPath::from("out.zarr/temp/zarr.json"))
+            .await;
+        assert!(written.is_err(), "the partial upload must be removed");
+    }
 }

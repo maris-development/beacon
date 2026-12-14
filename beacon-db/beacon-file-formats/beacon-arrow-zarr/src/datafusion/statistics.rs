@@ -75,11 +75,12 @@ pub async fn generate_statistics(
     let mut leaves = Vec::new();
     recursive_groups(Arc::new(group), &mut leaves).await?;
 
-    let names: Vec<String> = table_schema
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect();
+    let mut names = Vec::with_capacity(table_schema.fields().len());
+    let mut table_types = HashMap::new();
+    for field in table_schema.fields() {
+        names.push(field.name().clone());
+        table_types.insert(field.name().clone(), field.data_type().clone());
+    }
 
     let mut store_ranges = StoreRanges::default();
     for leaf in &leaves {
@@ -103,7 +104,11 @@ pub async fn generate_statistics(
                 // not an unknown that would wipe out the other leaves' range.
                 continue;
             };
-            let range = column_range(name, variable.as_ref(), dataset.as_ref()).await;
+            let mut range = column_range(name, variable.as_ref(), dataset.as_ref()).await;
+            // The range has the leaf's type; the statistics need the table's.
+            if let (Some(file_range), Some(table_type)) = (range.take(), table_types.get(name)) {
+                range = range_in_type(file_range, table_type);
+            }
             store_ranges.add(name, range);
         }
     }
@@ -168,6 +173,27 @@ fn widen(current: Range, next: Range) -> Option<Range> {
         _ => current.1,
     };
     Some((min, max))
+}
+
+/// `range` cast to `target`, or `None` when a cast fails or is not exact.
+///
+/// An inexact cast (a large `Int64` to `Float64`, say) can move a bound
+/// inward and drop rows, so the column goes unknown instead.
+fn range_in_type(range: Range, target: &DataType) -> Option<Range> {
+    if range.0.data_type() == *target {
+        return Some(range);
+    }
+    Some((exact_cast(&range.0, target)?, exact_cast(&range.1, target)?))
+}
+
+/// `value` cast to `target` when the cast back gives `value` again.
+fn exact_cast(value: &ScalarValue, target: &DataType) -> Option<ScalarValue> {
+    let cast = value.cast_to(target).ok()?;
+    if cast.is_null() {
+        return None;
+    }
+    let back = cast.cast_to(&value.data_type()).ok()?;
+    if back == *value { Some(cast) } else { None }
 }
 
 fn to_column_statistics(range: Option<Range>) -> ColumnStatistics {
@@ -358,8 +384,29 @@ mod tests {
     use nd_arrow_array::{Dimensions, NdArrowArray};
     use serde_json::json;
 
-    use crate::nd::decode::Decode;
     use crate::nd::attributes_of;
+    use crate::nd::decode::Decode;
+
+    #[test]
+    fn a_range_takes_the_table_type() {
+        let range = (
+            ScalarValue::Float32(Some(1.5)),
+            ScalarValue::Float32(Some(2.5)),
+        );
+        let cast = range_in_type(range, &DataType::Float64).unwrap();
+        assert_eq!(cast.0, ScalarValue::Float64(Some(1.5)));
+        assert_eq!(cast.1, ScalarValue::Float64(Some(2.5)));
+    }
+
+    #[test]
+    fn an_inexact_range_cast_is_unknown() {
+        // i64::MAX - 1 has no exact Float64.
+        let range = (
+            ScalarValue::Int64(Some(0)),
+            ScalarValue::Int64(Some(i64::MAX - 1)),
+        );
+        assert!(range_in_type(range, &DataType::Float64).is_none());
+    }
 
     /// The attributes that a Zarr array with these JSON attributes gets.
     fn attrs(pairs: &[(&str, serde_json::Value)]) -> Attributes {
