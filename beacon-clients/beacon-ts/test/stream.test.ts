@@ -53,7 +53,9 @@ describe("responseByteStream", () => {
 });
 
 describe("abort listeners", () => {
-  it("leaves no listener on a shared signal after successful requests", async () => {
+  // Without AbortSignal.any (Node 18), the fallback listener stays by design.
+  const hasAny = typeof AbortSignal.any === "function";
+  it.skipIf(!hasAny)("leaves no listener on a shared signal after successful requests", async () => {
     const fetchImpl = (async () => new Response("a\n1\n")) as unknown as typeof fetch;
     const client = new BeaconClient({ url: "http://beacon.test", fetch: fetchImpl });
     const ac = new AbortController();
@@ -109,6 +111,44 @@ describe("queryBatches cancellation", () => {
       expect(batch.numRows).toBe(2);
       break;
     }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("stops without an error on an abort followed by a break", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { fetchImpl } = openEndedFetch(firstBatch());
+      const client = new BeaconClient({ url: "http://beacon.test", fetch: fetchImpl });
+      const ac = new AbortController();
+      const { batches } = await client.queryBatches("SELECT n", ac.signal);
+
+      let seen = 0;
+      for await (const batch of batches) {
+        seen += batch.numRows;
+        ac.abort();
+        break;
+      }
+      // Let a late rejection of the Arrow reader surface.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(seen).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("ends a pending next() when return() is called", async () => {
+    const { fetchImpl, cancel } = openEndedFetch(firstBatch());
+    const client = new BeaconClient({ url: "http://beacon.test", fetch: fetchImpl });
+    const { batches } = await client.queryBatches("SELECT n");
+
+    const it = batches[Symbol.asyncIterator]();
+    await it.next();
+    const pending = it.next();
+    await it.return?.();
+    await expect(pending).resolves.toMatchObject({ done: true });
     expect(cancel).toHaveBeenCalledOnce();
   });
 
