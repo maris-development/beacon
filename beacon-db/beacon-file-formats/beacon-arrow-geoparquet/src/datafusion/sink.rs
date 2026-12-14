@@ -7,8 +7,12 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use datafusion::{
-    datasource::{physical_plan::FileSinkConfig, sink::DataSink},
+    datasource::{
+        physical_plan::{FileOutputMode, FileSinkConfig},
+        sink::DataSink,
+    },
     execution::{SendableRecordBatchStream, TaskContext},
+    logical_expr::dml::InsertOp,
     physical_plan::{DisplayAs, DisplayFormatType, ExecutionPlan},
 };
 use futures::StreamExt;
@@ -236,6 +240,36 @@ pub struct GeoParquetSink {
     geometry_encoding: GeometryEncoding,
 }
 
+/// Refuses a write that the sink cannot do: it writes one file at the output path.
+///
+/// # Errors
+///
+/// Returns an error for partition columns, an insert mode other than append, or
+/// an output into a directory.
+fn check_single_file_output(config: &FileSinkConfig) -> datafusion::error::Result<()> {
+    if !config.table_partition_cols.is_empty() {
+        return Err(datafusion::error::DataFusionError::NotImplemented(
+            "GeoParquet output writes one file and does not support PARTITIONED BY".to_string(),
+        ));
+    }
+    if config.insert_op != InsertOp::Append {
+        return Err(datafusion::error::DataFusionError::NotImplemented(format!(
+            "GeoParquet output does not support the insert mode {}",
+            config.insert_op
+        )));
+    }
+    let into_directory = match config.table_paths.first() {
+        Some(path) => path.is_collection(),
+        None => true,
+    };
+    if config.file_output_mode == FileOutputMode::Directory || into_directory {
+        return Err(datafusion::error::DataFusionError::NotImplemented(
+            "GeoParquet output writes one file; give a file path, not a directory".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl GeoParquetSink {
     /// Creates a new `GeoParquetSink`.
     ///
@@ -250,6 +284,7 @@ impl GeoParquetSink {
         object_store: Arc<dyn ObjectStore>,
         geometry: WriteGeometry,
     ) -> datafusion::error::Result<Self> {
+        check_single_file_output(&file_sink_config)?;
         let input_schema = input.schema();
         let primary_column = geometry.primary_column().to_string();
         let mapper = match &geometry {
@@ -461,7 +496,10 @@ mod tests {
         assert_eq!(geometry.name(), "geometry");
         // Native GeoArrow point storage: a struct of separated x/y children.
         let DataType::Struct(children) = geometry.data_type() else {
-            panic!("geometry should be a struct, got {:?}", geometry.data_type());
+            panic!(
+                "geometry should be a struct, got {:?}",
+                geometry.data_type()
+            );
         };
         let names: Vec<&str> = children.iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["x", "y"]);
@@ -670,7 +708,10 @@ mod tests {
             .and_then(|kv| kv.iter().find(|entry| entry.key == "geo"))
             .and_then(|entry| entry.value.clone())
             .expect("the file metadata should hold the `geo` key");
-        assert!(geo.contains("\"primary_column\":\"geometry\""), "geo metadata: {geo}");
+        assert!(
+            geo.contains("\"primary_column\":\"geometry\""),
+            "geo metadata: {geo}"
+        );
     }
 
     #[tokio::test]
@@ -683,5 +724,41 @@ mod tests {
             panic!("a missing longitude column must be rejected");
         };
         assert!(err.to_string().contains("Longitude column 'missing_lon'"));
+    }
+
+    /// The sink writes one file at the output path, so it refuses a write that
+    /// asks for more.
+    #[test]
+    fn sink_new_refuses_partitions_overwrite_and_a_directory() {
+        let schema = lonlat_schema();
+        let partitioned = FileSinkConfig {
+            table_partition_cols: vec![("year".to_string(), DataType::Int32)],
+            ..test_sink_config(schema.clone(), "memory:///out.geoparquet")
+        };
+        let overwrite = FileSinkConfig {
+            insert_op: InsertOp::Overwrite,
+            ..test_sink_config(schema.clone(), "memory:///out.geoparquet")
+        };
+        let directory = FileSinkConfig {
+            file_output_mode: FileOutputMode::Directory,
+            ..test_sink_config(schema.clone(), "memory:///out.geoparquet")
+        };
+        let collection = FileSinkConfig {
+            file_output_mode: FileOutputMode::Automatic,
+            ..test_sink_config(schema.clone(), "memory:///out/")
+        };
+
+        for (case, config) in [
+            ("PARTITIONED BY", partitioned),
+            ("insert mode", overwrite),
+            ("directory", directory),
+            ("directory", collection),
+        ] {
+            let error = check_single_file_output(&config).expect_err(case);
+            assert!(error.to_string().contains(case), "{case}: {error}");
+        }
+
+        let plain = test_sink_config(schema, "memory:///out.geoparquet");
+        assert!(check_single_file_output(&plain).is_ok());
     }
 }

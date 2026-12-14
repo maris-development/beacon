@@ -8,8 +8,8 @@ use anyhow::Context;
 use arrow::datatypes::DataType;
 use beacon_datafusion_ext::format_ext::try_file_format_factory_ext;
 use beacon_datafusion_ext::listing_factory::try_listing_factory_from_session;
-use beacon_type_widening::ArrowTypeWideningStrategy;
 use beacon_external_table::statistics_cache::StatisticsRegistration;
+use beacon_type_widening::ArrowTypeWideningStrategy;
 use datafusion::common::ColumnStatistics;
 use datafusion::datasource::file_format::FileFormat;
 use datafusion::execution::SessionState;
@@ -18,7 +18,7 @@ use datafusion::scalar::ScalarValue;
 use object_store::{ObjectMeta, ObjectStore};
 
 use crate::format::{FileFormatStatistics, FileStatisticsOutput};
-use crate::layout::Layout;
+use crate::layout::{Layout, StatisticsColumn};
 
 /// The range of one statistics column in one file.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -145,56 +145,111 @@ pub(crate) fn column_values(
         .enumerate()
         .map(|(index, field)| (field.name().as_str(), index))
         .collect();
-    let columns = layout
-        .columns
-        .iter()
-        .map(|column| {
-            let Some(index) = by_name.get(column.name.as_str()) else {
-                return ColumnValues::default();
-            };
-            let (Some(field), Some(file_column)) = (
-                output.schema.fields().get(*index),
-                statistics.column_statistics.get(*index),
-            ) else {
-                return ColumnValues::default();
-            };
-            let cast = |value: Option<&ScalarValue>| {
-                cast_value(
-                    value?,
-                    field.data_type(),
-                    &column.table_type,
-                    &column.data_type,
-                    type_widening,
-                )
-            };
-            ColumnValues {
-                min: cast(file_column.min_value.get_value()),
-                max: cast(file_column.max_value.get_value()),
-                null_count: null_count(file_column),
-            }
-        })
-        .collect();
+    let mut columns = Vec::with_capacity(layout.columns.len());
+    for column in &layout.columns {
+        let Some(index) = by_name.get(column.name.as_str()) else {
+            columns.push(ColumnValues::default());
+            continue;
+        };
+        let (Some(field), Some(file_column)) = (
+            output.schema.fields().get(*index),
+            statistics.column_statistics.get(*index),
+        ) else {
+            columns.push(ColumnValues::default());
+            continue;
+        };
+        columns.push(file_column_values(
+            field.data_type(),
+            file_column,
+            column,
+            type_widening,
+        ));
+    }
     (row_count, columns)
+}
+
+/// The values of one file column of type `source` for the layout `column`.
+///
+/// A lenient cast of the table strategy gives no values at all: the scan may
+/// read a value of this file as null, so neither the range nor the null count holds.
+fn file_column_values(
+    source: &DataType,
+    file_column: &ColumnStatistics,
+    column: &StatisticsColumn,
+    type_widening: &dyn ArrowTypeWideningStrategy,
+) -> ColumnValues {
+    if type_widening.casts_leniently(source, &column.table_type) {
+        return ColumnValues::default();
+    }
+    ColumnValues {
+        min: cast_value(file_column.min_value.get_value(), source, &column.data_type),
+        max: cast_value(file_column.max_value.get_value(), source, &column.data_type),
+        null_count: null_count(file_column),
+    }
 }
 
 /// `value` of a file column of type `source`, in the statistics type `stored`.
 ///
-/// `None` when the scan reads the values of this file as null: a lenient cast
-/// of the table strategy, or a failed cast. A null value is no range either.
+/// `None` for a failed cast, a null value, or a cast that does not keep the
+/// order of the values. "9" sorts after "100" as text, so a number range cast to
+/// text, or a text range cast to a number, bounds nothing.
 ///
 /// `get_value` gives `Exact` and `Inexact` bounds, as DataFusion's own pruning
 /// takes them. That is correct while an inexact bound is wider than the true bound.
 fn cast_value(
-    value: &ScalarValue,
+    value: Option<&ScalarValue>,
     source: &DataType,
-    table_type: &DataType,
     stored: &DataType,
-    type_widening: &dyn ArrowTypeWideningStrategy,
 ) -> Option<ScalarValue> {
-    if type_widening.casts_leniently(source, table_type) {
+    let value = value?;
+    let source_order = order_family(source)?;
+    if order_family(stored) != Some(source_order) {
         return None;
     }
-    value.cast_to(stored).ok().filter(|value| !value.is_null())
+    let value = value.cast_to(stored).ok()?;
+    if value.is_null() { None } else { Some(value) }
+}
+
+/// The values a cast keeps the order of. A cast inside one family keeps the
+/// order of its values; a cast across two families does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrderFamily {
+    Boolean,
+    Number,
+    Datetime,
+    Time,
+    Duration,
+    Text,
+    Binary,
+}
+
+/// The order family of `data_type`, or `None` for a type with no range.
+fn order_family(data_type: &DataType) -> Option<OrderFamily> {
+    use DataType::*;
+    match data_type {
+        Boolean => Some(OrderFamily::Boolean),
+        Int8
+        | Int16
+        | Int32
+        | Int64
+        | UInt8
+        | UInt16
+        | UInt32
+        | UInt64
+        | Float16
+        | Float32
+        | Float64
+        | Decimal32(_, _)
+        | Decimal64(_, _)
+        | Decimal128(_, _)
+        | Decimal256(_, _) => Some(OrderFamily::Number),
+        Date32 | Date64 | Timestamp(_, _) => Some(OrderFamily::Datetime),
+        Time32(_) | Time64(_) => Some(OrderFamily::Time),
+        Duration(_) => Some(OrderFamily::Duration),
+        Utf8 | LargeUtf8 | Utf8View => Some(OrderFamily::Text),
+        Binary | LargeBinary | BinaryView => Some(OrderFamily::Binary),
+        _ => None,
+    }
 }
 
 /// The null count of a column. An absent count stays absent.
@@ -208,7 +263,7 @@ fn null_count(column: &ColumnStatistics) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::{Field, Schema, TimeUnit};
-    use beacon_type_widening::DefaultArrowTypeWidening;
+    use beacon_type_widening::{DefaultArrowTypeWidening, NumpyArrowTypeWidening};
     use datafusion::common::Statistics;
     use datafusion::common::stats::Precision;
 
@@ -269,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lenient_cast_or_a_failed_cast_gives_no_range() {
+    fn a_lenient_cast_or_a_text_range_gives_no_range() {
         let file = output(
             vec![
                 Field::new("TEMP", DataType::Utf8, true),
@@ -299,12 +354,43 @@ mod tests {
         .1;
 
         assert_eq!(strict[0].min, None, "'a' does not cast to a float");
-        assert_eq!(strict[1].min, Some(ScalarValue::Int64(Some(7))));
         assert_eq!(
-            lenient[1].min, None,
-            "the scan reads a lenient cast as null"
+            strict[1].min, None,
+            "a text range does not bound the numbers: '10' sorts before '7'"
         );
-        assert_eq!(lenient[1].null_count, Some(0), "the null count stays");
+        assert_eq!(
+            strict[1].null_count,
+            Some(0),
+            "a strict cast keeps the null count"
+        );
+        assert_eq!(
+            lenient[1],
+            ColumnValues::default(),
+            "the scan may read a lenient cast as null, so no count holds"
+        );
+    }
+
+    /// The numpy method types a number beside text as text. "9" sorts after
+    /// "100", so the range of the numbers cast to text bounds nothing.
+    #[test]
+    fn a_number_range_cast_to_text_gives_no_range() {
+        let table = Schema::new(vec![Field::new("v", DataType::Utf8, true)]);
+        let layout = Layout::new(&table, None).expect("a layout");
+        let file = output(
+            vec![Field::new("v", DataType::Int64, true)],
+            vec![known(
+                ScalarValue::Int64(Some(9)),
+                ScalarValue::Int64(Some(100)),
+                0,
+            )],
+            Precision::Exact(2),
+        );
+
+        let (_, columns) = column_values(&file, &layout, &NumpyArrowTypeWidening::new());
+
+        assert_eq!(columns[0].min, None);
+        assert_eq!(columns[0].max, None);
+        assert_eq!(columns[0].null_count, Some(0));
     }
 
     #[test]

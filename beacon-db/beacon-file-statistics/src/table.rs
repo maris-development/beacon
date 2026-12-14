@@ -63,8 +63,26 @@ pub(crate) struct TableStatistics {
     warehouse: Arc<LanceWarehouse>,
     /// The version that reads see. Only the refresh of this table writes, and it swaps this after each write.
     dataset: RwLock<Arc<Dataset>>,
-    /// One refresh at a time.
-    refreshing: tokio::sync::Mutex<()>,
+    /// One refresh at a time. Each registration of one table shares this lock.
+    refreshing: RefreshLock,
+}
+
+/// The lock that keeps one write at a time on the statistics table of one table.
+pub(crate) type RefreshLock = Arc<tokio::sync::Mutex<()>>;
+
+/// A text that changes when the format, its options or the type widening
+/// strategy of `registration` changes. Each of them changes the values of a file.
+fn source_fingerprint(registration: &StatisticsRegistration) -> String {
+    let mut options: Vec<(&String, &String)> = registration.format_options.iter().collect();
+    options.sort_unstable();
+    let mut text = format!(
+        "{}\u{1f}{:?}",
+        registration.file_type, registration.type_widening
+    );
+    for (key, value) in options {
+        text.push_str(&format!("\u{1f}{key}={value}"));
+    }
+    text
 }
 
 impl TableStatistics {
@@ -79,8 +97,12 @@ impl TableStatistics {
     pub(crate) async fn open(
         warehouse: Arc<LanceWarehouse>,
         registration: StatisticsRegistration,
+        refreshing: RefreshLock,
     ) -> anyhow::Result<Self> {
-        let layout = Layout::new(&registration.schema, registration.columns.as_deref())?;
+        let layout = Layout::new(&registration.schema, registration.columns.as_deref())?
+            .with_source(&source_fingerprint(&registration));
+        // A refresh of an older registration of the table may still write.
+        let guard = refreshing.lock().await;
         let name = dataset_name(&registration.table);
         let uri = warehouse.table_uri(&[NAMESPACE.to_string()], &name);
         let dataset = match load(&warehouse, &uri).await {
@@ -98,6 +120,7 @@ impl TableStatistics {
             }
             Err(error) => return Err(error.into()),
         };
+        drop(guard);
         Ok(Self {
             registration,
             layout,
@@ -105,7 +128,7 @@ impl TableStatistics {
             uri,
             warehouse,
             dataset: RwLock::new(Arc::new(dataset)),
-            refreshing: tokio::sync::Mutex::new(()),
+            refreshing,
         })
     }
 

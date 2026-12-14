@@ -593,7 +593,7 @@ mod tests {
 
         assert_eq!(
             super_type(&stamp(None), &stamp(Some("Europe/Berlin"))),
-            Some(stamp(Some("Europe/Berlin")))
+            Some(stamp(Some("UTC")))
         );
         assert_eq!(
             super_type(&stamp(Some("Europe/Berlin")), &stamp(Some("America/Lima"))),

@@ -14,8 +14,7 @@ use datafusion::{
     physical_expr::LexRequirement,
     physical_plan::ExecutionPlan,
 };
-use object_store::path::Path;
-use object_store::{GetOptions, GetRange, ObjectMeta, ObjectStore};
+use object_store::{ObjectMeta, ObjectStore};
 
 use futures::{StreamExt, TryStreamExt, stream};
 
@@ -40,7 +39,6 @@ impl FileFormatFactory for ArrowFormatFactory {
     fn default(&self) -> Arc<dyn FileFormat> {
         Arc::new(ArrowFormat::new())
     }
-
 }
 
 impl GetExt for ArrowFormatFactory {
@@ -175,9 +173,10 @@ impl FileFormat for ArrowFormat {
     /// The inner format builds a source that reads a file with the file's own
     /// schema. That source cannot produce the merged schema of a collection
     /// whose files disagree, so this method builds [`BeaconArrowSource`]
-    /// instead. Every other decision stays with the inner format, including
-    /// which container the collection holds: that is read from the first file,
-    /// because a reader for one container cannot read the other.
+    /// instead. Every other decision stays with the inner format.
+    ///
+    /// The container of the first file decides whether the scan may split a
+    /// file. Each file still reads with the reader of its own container.
     async fn create_physical_plan(
         &self,
         state: &dyn Session,
@@ -243,31 +242,8 @@ impl FileFormat for ArrowFormat {
     }
 }
 
-/// The first six bytes of an IPC *file* container.
-const ARROW_FILE_MAGIC: &[u8; 6] = b"ARROW1";
-
-/// Which container `location` holds.
-///
-/// The file container opens with a magic string. Everything else is read as the
-/// stream container, which opens with a schema message.
-async fn read_container(
-    store: &Arc<dyn ObjectStore>,
-    location: &Path,
-) -> datafusion::error::Result<IpcContainer> {
-    let options = GetOptions {
-        range: Some(GetRange::Bounded(0..ARROW_FILE_MAGIC.len() as u64)),
-        ..Default::default()
-    };
-    let bytes = store.get_opts(location, options).await?.bytes().await?;
-    if bytes.len() >= ARROW_FILE_MAGIC.len() && &bytes[..ARROW_FILE_MAGIC.len()] == ARROW_FILE_MAGIC
-    {
-        Ok(IpcContainer::File)
-    } else {
-        Ok(IpcContainer::Stream)
-    }
-}
-
 pub mod source;
+use source::read_container;
 pub use source::{BeaconArrowSource, IpcContainer};
 
 pub mod table_function;

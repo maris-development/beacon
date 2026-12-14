@@ -8,9 +8,7 @@ use std::sync::Arc;
 use arrow::array::Array;
 use arrow::datatypes::DataType;
 use beacon_arrow_csv::datafusion::CsvFormat;
-use beacon_type_widening::{
-    ArrowTypeWidening, DefaultArrowTypeWidening, NumpyArrowTypeWidening,
-};
+use beacon_type_widening::{ArrowTypeWidening, DefaultArrowTypeWidening, NumpyArrowTypeWidening};
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
@@ -239,8 +237,7 @@ async fn a_split_file_reads_its_header_for_every_part() {
     let ctx = SessionContext::new_with_config(config);
     let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
     let format = Arc::new(CsvFormat::new(b',', 1000));
-    let options = ListingOptions::new(format)
-        .with_file_extension(".csv");
+    let options = ListingOptions::new(format).with_file_extension(".csv");
     let schema = options
         .infer_schema(&ctx.state(), &url)
         .await
@@ -292,7 +289,10 @@ async fn a_column_of_two_families_is_refused_by_default() {
         .await
         .expect_err("a number and a string share no type")
         .to_string();
-    assert!(error.contains("Incompatible types for field 'v'"), "{error}");
+    assert!(
+        error.contains("Incompatible types for field 'v'"),
+        "{error}"
+    );
 }
 
 /// `TypeConflict::KeepFirst` reports the type of the first file instead, and a
@@ -344,10 +344,6 @@ async fn a_column_of_two_families_reads_null_under_the_setting() {
 /// `numpy.result_type` does. A CSV file holds text, so the reader parses the
 /// column as text and keeps the text of the file: `2`, not `2.0`. No value reads
 /// as null.
-///
-/// A boolean literal beside a number is the pair this reader cannot honour. It
-/// parses each column as the merged type, and `true` parses as no `Int64`. A
-/// typed format casts the value instead. See the `numpy` module docs.
 #[tokio::test]
 async fn the_numpy_method_reads_a_number_beside_a_string_as_text() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -398,4 +394,53 @@ async fn the_numpy_method_reads_a_number_beside_a_string_as_text() {
         ["1.5", "2", "abc", "def"],
         "the numbers read as text"
     );
+}
+
+/// The numpy method merges a boolean beside a number into the number, as
+/// `numpy.result_type` does. `true` reads as 1 and `false` as 0, and an empty
+/// field still reads as null.
+#[tokio::test]
+async fn the_numpy_method_reads_a_boolean_beside_a_number_as_the_number() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.csv"), "v,w\ntrue,x\nFALSE,y\n").expect("write a");
+    std::fs::write(dir.path().join("b.csv"), "v,w\n2,z\n,q\n").expect("write b");
+
+    let config = datafusion::prelude::SessionConfig::new().with_extension(Arc::new(
+        ArrowTypeWidening::new(Arc::new(NumpyArrowTypeWidening::new())),
+    ));
+    let ctx = SessionContext::new_with_config(config);
+    let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
+    let format = Arc::new(CsvFormat::new(b',', 1000));
+    let options = ListingOptions::new(format).with_file_extension(".csv");
+    let schema = options
+        .infer_schema(&ctx.state(), &url)
+        .await
+        .expect("numpy promotes a boolean and a number");
+    assert_eq!(
+        schema.field_with_name("v").unwrap().data_type(),
+        &DataType::Int64,
+        "the boolean reads as the number"
+    );
+
+    let config = ListingTableConfig::new(url)
+        .with_listing_options(options)
+        .with_schema(schema);
+    ctx.register_table("t", Arc::new(ListingTable::try_new(config).expect("table")))
+        .expect("register");
+
+    let batches = ctx
+        .sql("SELECT v FROM t ORDER BY w")
+        .await
+        .expect("plan")
+        .collect()
+        .await
+        .expect("a boolean word reads as a number");
+    let values = arrow::compute::concat_batches(&batches[0].schema(), &batches).expect("concat");
+    let v = values
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow::array::Int64Array>()
+        .expect("Int64 column");
+    let read: Vec<Option<i64>> = v.iter().collect();
+    assert_eq!(read, [None, Some(1), Some(0), Some(2)], "q, x, y, z");
 }

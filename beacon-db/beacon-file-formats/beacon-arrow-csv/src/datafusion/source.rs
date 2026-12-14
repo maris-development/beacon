@@ -27,16 +27,23 @@
 //! of the scan config, which casts the text and reads a value the type cannot
 //! hold as null. The cost is one string per cell, for a collection under that
 //! setting alone. See [`expr_adapter`](beacon_type_widening::expr_adapter).
+//!
+//! # A boolean beside a number
+//!
+//! The numpy method merges a boolean column beside a number column into the
+//! number. The parser reads `true` as no number, so under such a rule each
+//! number column reads as text. The source rewrites `true` and `false` as `1`
+//! and `0`, and the adapter casts the text to the number.
 
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
+use arrow::array::{Array, ArrayRef, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
-use beacon_type_widening::{
-    ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
-};
+use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict};
 use datafusion::common::config::CsvOptions;
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::datasource::file_format::file_compression_type::FileCompressionType;
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::physical_plan::{
@@ -45,12 +52,12 @@ use datafusion::datasource::physical_plan::{
 use datafusion::datasource::table_schema::TableSchema;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::physical_expr::projection::ProjectionExprs;
-use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
-use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
-use object_store::{GetOptions, GetRange, ObjectStore};
-use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::PhysicalExpr;
 use datafusion::physical_plan::apply_expression_roots;
+use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
+use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
+use futures::StreamExt;
+use object_store::{GetOptions, GetRange, ObjectStore};
 
 /// How many bytes the header probe reads first.
 ///
@@ -151,6 +158,7 @@ impl FileSource for BeaconCsvSource {
             compression: base_config.file_compression_type,
             file_schema: Arc::clone(file_schema),
             type_widening: Arc::clone(&self.type_widening),
+            booleans_as_numbers: booleans_join_numbers(self.type_widening.as_ref()),
         }) as Arc<dyn FileOpener>;
 
         let factory = scan_adapter_factory(base_config, self.type_widening.as_ref());
@@ -227,6 +235,77 @@ struct BeaconCsvOpener {
     file_schema: SchemaRef,
     /// The rule that merged it. See [`BeaconCsvSource`].
     type_widening: Arc<dyn ArrowTypeWideningStrategy>,
+    /// Whether the rule merges a boolean beside a number into the number. A
+    /// number column then reads as text, and a boolean word reads as 1 or 0.
+    booleans_as_numbers: bool,
+}
+
+/// Whether `strategy` merges a boolean column beside an integer column into a number.
+fn booleans_join_numbers(strategy: &dyn ArrowTypeWideningStrategy) -> bool {
+    let booleans = Arc::new(Schema::new(vec![Field::new("v", DataType::Boolean, true)]));
+    let integers = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
+    match strategy.merge_schemas(&[booleans.into(), integers.into()]) {
+        Ok(merged) => is_number(merged.field(0).data_type()),
+        Err(_) => false,
+    }
+}
+
+/// Whether `data_type` is an integer, a float or a decimal.
+fn is_number(data_type: &DataType) -> bool {
+    use DataType::*;
+    matches!(
+        data_type,
+        Int8 | Int16
+            | Int32
+            | Int64
+            | UInt8
+            | UInt16
+            | UInt32
+            | UInt64
+            | Float16
+            | Float32
+            | Float64
+            | Decimal32(_, _)
+            | Decimal64(_, _)
+            | Decimal128(_, _)
+            | Decimal256(_, _)
+    )
+}
+
+/// `batch`, with `true` and `false` as `1` and `0` in each text column whose
+/// merged type in `file_schema` is a number. The case of a word does not
+/// matter, as in the CSV type inference.
+fn boolean_words_as_numbers(
+    (batch, file_schema): (Result<RecordBatch>, SchemaRef),
+) -> Result<RecordBatch> {
+    let batch = batch?;
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(batch.num_columns());
+    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+        let merged_number = match file_schema.field_with_name(field.name()) {
+            Ok(merged) => is_number(merged.data_type()),
+            Err(_) => false,
+        };
+        let text = column.as_any().downcast_ref::<StringArray>();
+        match text {
+            Some(text) if merged_number => columns.push(Arc::new(words_as_numbers(text))),
+            _ => columns.push(Arc::clone(column)),
+        }
+    }
+    Ok(RecordBatch::try_new(batch.schema(), columns)?)
+}
+
+/// `text`, with each boolean word as its number.
+fn words_as_numbers(text: &StringArray) -> StringArray {
+    let mut rewritten = Vec::with_capacity(text.len());
+    for value in text.iter() {
+        let value = match value {
+            Some(word) if word.eq_ignore_ascii_case("true") => Some("1"),
+            Some(word) if word.eq_ignore_ascii_case("false") => Some("0"),
+            other => other,
+        };
+        rewritten.push(value);
+    }
+    StringArray::from(rewritten)
 }
 
 impl FileOpener for BeaconCsvOpener {
@@ -240,6 +319,7 @@ impl FileOpener for BeaconCsvOpener {
         // other family parses into. The file states no types, so every column
         // reads as text and the adapter casts it. See the module docs.
         let as_text = self.type_widening.on_conflict() == TypeConflict::KeepFirst;
+        let booleans_as_numbers = self.booleans_as_numbers;
 
         Ok(Box::pin(async move {
             let schema = file_read_schema(
@@ -248,7 +328,10 @@ impl FileOpener for BeaconCsvOpener {
                 &options,
                 compression,
                 &file_schema,
-                as_text,
+                ReadAs {
+                    as_text,
+                    booleans_as_numbers,
+                },
             )
             .await?;
 
@@ -272,8 +355,39 @@ impl FileOpener for BeaconCsvOpener {
                 .clone();
 
             let opener = CsvOpener::new(Arc::new(inner), compression, object_store);
-            opener.open(partitioned_file)?.await
+            let stream = opener.open(partitioned_file)?.await?;
+            if !booleans_as_numbers {
+                return Ok(stream);
+            }
+            Ok(stream
+                .zip(futures::stream::repeat(file_schema))
+                .map(boolean_words_as_numbers)
+                .boxed())
         }))
+    }
+}
+
+/// How the parser reads the columns of a file.
+#[derive(Debug, Clone, Copy)]
+struct ReadAs {
+    /// Every column reads as text. See the [module docs](self).
+    as_text: bool,
+    /// A number column reads as text. See [`BeaconCsvOpener`].
+    booleans_as_numbers: bool,
+}
+
+impl ReadAs {
+    /// The type the parser reads a column of the merged type `merged` as.
+    ///
+    /// The parser reads `true` as no number, so under `booleans_as_numbers` a
+    /// number reads as text. [`boolean_words_as_numbers`] then rewrites the
+    /// boolean words, and the adapter casts the text.
+    fn read_type(self, merged: &DataType) -> DataType {
+        if self.as_text || (self.booleans_as_numbers && is_number(merged)) {
+            DataType::Utf8
+        } else {
+            merged.clone()
+        }
     }
 }
 
@@ -282,7 +396,7 @@ impl FileOpener for BeaconCsvOpener {
 /// The header names the columns of the file, in the order the records hold
 /// them. Each name takes its type from the merged schema, so a column parses
 /// straight into the type the table reports. A name the table does not hold
-/// parses as text and is dropped afterwards. `as_text` reads every column as
+/// parses as text and is dropped afterwards. `read_as` may read a column as
 /// text instead, and the adapter above casts it. See the [module docs](self).
 ///
 /// The merged schema itself is the answer where the header cannot serve: a file
@@ -294,48 +408,49 @@ async fn file_read_schema(
     options: &CsvOptions,
     compression: FileCompressionType,
     file_schema: &SchemaRef,
-    as_text: bool,
+    read_as: ReadAs,
 ) -> Result<SchemaRef> {
     if !options.has_header.unwrap_or(true) {
-        return Ok(positional_schema(file_schema, as_text));
+        return Ok(positional_schema(file_schema, read_as));
     }
 
     let Some(names) = header_names(store, file, options, compression).await? else {
-        return Ok(positional_schema(file_schema, as_text));
+        return Ok(positional_schema(file_schema, read_as));
     };
     if !names
         .iter()
         .any(|name| file_schema.field_with_name(name).is_ok())
     {
-        return Ok(positional_schema(file_schema, as_text));
+        return Ok(positional_schema(file_schema, read_as));
     }
 
-    let fields: Vec<Field> = names
-        .iter()
-        .map(|name| match file_schema.field_with_name(name) {
-            // Every column is read as nullable. A file states no null count
-            // before it is read, and the merge already widened the type.
-            Ok(field) if !as_text => Field::new(name, field.data_type().clone(), true),
-            Ok(_) | Err(_) => Field::new(name, DataType::Utf8, true),
-        })
-        .collect();
+    let mut fields = Vec::with_capacity(names.len());
+    for name in &names {
+        // Every column is read as nullable. A file states no null count
+        // before it is read, and the merge already widened the type.
+        let data_type = match file_schema.field_with_name(name) {
+            Ok(field) => read_as.read_type(field.data_type()),
+            Err(_) => DataType::Utf8,
+        };
+        fields.push(Field::new(name, data_type, true));
+    }
     Ok(Arc::new(Schema::new(fields)))
 }
 
-/// The merged schema, or text for every column when `as_text` holds.
+/// The merged schema, with each column in the type `read_as` reads it as.
 ///
 /// The positional reading takes this where no header can be matched. The parser
 /// would otherwise read a column into a type that no file of it holds. See the
 /// [module docs](self).
-fn positional_schema(file_schema: &SchemaRef, as_text: bool) -> SchemaRef {
-    if !as_text {
+fn positional_schema(file_schema: &SchemaRef, read_as: ReadAs) -> SchemaRef {
+    if !read_as.as_text && !read_as.booleans_as_numbers {
         return Arc::clone(file_schema);
     }
-    let fields: Vec<Field> = file_schema
-        .fields()
-        .iter()
-        .map(|field| Field::new(field.name(), DataType::Utf8, true))
-        .collect();
+    let mut fields = Vec::with_capacity(file_schema.fields().len());
+    for field in file_schema.fields() {
+        let data_type = read_as.read_type(field.data_type());
+        fields.push(Field::new(field.name(), data_type, true));
+    }
     Arc::new(Schema::new(fields))
 }
 

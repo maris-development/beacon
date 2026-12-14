@@ -25,6 +25,8 @@ struct Column {
     first: FieldRef,
     types: Vec<(DataType, Option<Arc<str>>)>,
     held_by: usize,
+    /// The position of the last schema that holds the column.
+    last_schema: usize,
     nullable: bool,
 }
 
@@ -61,7 +63,7 @@ pub(super) fn merge_schemas_with(
 fn gather(schemas: &[LabeledSchema]) -> Vec<Column> {
     let mut columns: Vec<Column> = Vec::new();
     let mut positions: HashMap<&str, usize> = HashMap::new();
-    for labeled in schemas {
+    for (schema_index, labeled) in schemas.iter().enumerate() {
         for field in labeled.schema.fields() {
             let Some(&at) = positions.get(field.name().as_str()) else {
                 positions.insert(field.name(), columns.len());
@@ -69,12 +71,17 @@ fn gather(schemas: &[LabeledSchema]) -> Vec<Column> {
                     first: Arc::clone(field),
                     types: vec![(field.data_type().clone(), labeled.label.clone())],
                     held_by: 1,
+                    last_schema: schema_index,
                     nullable: field.is_nullable(),
                 });
                 continue;
             };
             let column = &mut columns[at];
-            column.held_by += 1;
+            // A schema that names the column twice holds it once.
+            if column.last_schema != schema_index {
+                column.held_by += 1;
+                column.last_schema = schema_index;
+            }
             column.nullable |= field.is_nullable();
             let stated = |(data_type, _): &(DataType, _)| data_type == field.data_type();
             if !column.types.iter().any(stated) {
@@ -171,14 +178,17 @@ fn time_unit_rank(unit: TimeUnit) -> u8 {
     }
 }
 
-/// The zone two timestamp columns read as: no zone, the one zone stated, or
-/// [`UTC`] for two zones.
+/// The zone two timestamp columns read as: the zone both state, or [`UTC`] for
+/// two different zones.
+///
+/// A timestamp with no zone counts as UTC beside a zoned one. Arrow casts a
+/// naive value to a zone as wall-clock time in that zone, so any other zone
+/// would shift the naive values by the zone of another file.
 pub(super) fn zone_join(left: &Option<Arc<str>>, right: &Option<Arc<str>>) -> Option<Arc<str>> {
     match (left, right) {
         (None, None) => None,
-        (Some(zone), None) | (None, Some(zone)) => Some(Arc::clone(zone)),
         (Some(left), Some(right)) if left == right => Some(Arc::clone(left)),
-        (Some(_), Some(_)) => Some(UTC.into()),
+        (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => Some(UTC.into()),
     }
 }
 
@@ -379,6 +389,19 @@ mod tests {
         assert!(alone.fields().iter().all(|field| !field.is_nullable()));
     }
 
+    /// A schema that names a column twice holds it once. The schema that
+    /// lacks it still makes it nullable.
+    #[test]
+    fn a_repeated_name_counts_once() {
+        let twice = LabeledSchema::unlabeled(Arc::new(Schema::new(vec![
+            Field::new("v", DataType::Int64, false),
+            Field::new("v", DataType::Int64, false),
+        ])));
+        let merged =
+            merge_schemas_with(&[twice, required("w", DataType::Int64)], first_type).unwrap();
+        assert!(field_of(&merged, "v").is_nullable(), "one schema lacks 'v'");
+    }
+
     #[test]
     fn two_integers_meet_in_the_type_that_holds_both() {
         for (left, right, expected) in [
@@ -453,14 +476,10 @@ mod tests {
     fn a_time_zone_coerces_to_utc() {
         let zone = |name: &str| Some(Arc::<str>::from(name));
         assert_eq!(zone_join(&None, &None), None);
-        assert_eq!(
-            zone_join(&None, &zone("Europe/Berlin")),
-            zone("Europe/Berlin")
-        );
-        assert_eq!(
-            zone_join(&zone("Europe/Berlin"), &None),
-            zone("Europe/Berlin")
-        );
+        // A naive timestamp counts as UTC beside a zoned one.
+        assert_eq!(zone_join(&None, &zone("Europe/Berlin")), zone("UTC"));
+        assert_eq!(zone_join(&zone("Europe/Berlin"), &None), zone("UTC"));
+        assert_eq!(zone_join(&None, &zone("UTC")), zone("UTC"));
         assert_eq!(zone_join(&zone("+00:00"), &zone("+00:00")), zone("+00:00"));
         assert_eq!(
             zone_join(&zone("Europe/Berlin"), &zone("America/Lima")),

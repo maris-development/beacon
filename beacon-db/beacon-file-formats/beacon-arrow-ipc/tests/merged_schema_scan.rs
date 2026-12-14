@@ -297,8 +297,7 @@ async fn the_file_container_reads_the_merged_type() {
     let ctx = SessionContext::new_with_config(config);
     let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
     let format = Arc::new(ArrowFormat::default());
-    let options = ListingOptions::new(format)
-        .with_file_extension(".arrow");
+    let options = ListingOptions::new(format).with_file_extension(".arrow");
     let schema = options
         .infer_schema(&ctx.state(), &url)
         .await
@@ -359,4 +358,67 @@ async fn a_count_reads_every_row() {
         .downcast_ref::<Int64Array>()
         .expect("count");
     assert_eq!(n.value(0), 5);
+}
+
+/// A collection may mix the file and the stream container. Each file reads
+/// with the reader of its own container, also when the scan splits the files.
+#[tokio::test]
+async fn a_collection_may_mix_the_two_containers() {
+    for stream_first in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_pair(
+            dir.path(),
+            "a.arrow",
+            vec![Field::new("v", DataType::Int64, true)],
+            vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+            !stream_first,
+        );
+        write_pair(
+            dir.path(),
+            "b.arrow",
+            vec![Field::new("v", DataType::Int64, true)],
+            vec![Arc::new(Int64Array::from(vec![4, 5]))],
+            stream_first,
+        );
+
+        let config = datafusion::prelude::SessionConfig::new()
+            .with_target_partitions(4)
+            .with_repartition_file_min_size(1);
+        let ctx = SessionContext::new_with_config(config);
+        let url = ListingTableUrl::parse(format!("file://{}/", dir.path().display())).expect("url");
+        let options =
+            ListingOptions::new(Arc::new(ArrowFormat::default())).with_file_extension(".arrow");
+        let schema = options
+            .infer_schema(&ctx.state(), &url)
+            .await
+            .expect("merged schema");
+        let table_config = ListingTableConfig::new(url)
+            .with_listing_options(options)
+            .with_schema(schema);
+        ctx.register_table(
+            "t",
+            Arc::new(ListingTable::try_new(table_config).expect("table")),
+        )
+        .expect("register");
+
+        let batches = ctx
+            .sql("SELECT v FROM t ORDER BY v")
+            .await
+            .expect("plan")
+            .collect()
+            .await
+            .expect("each file reads with its own container");
+        let values =
+            arrow::compute::concat_batches(&batches[0].schema(), &batches).expect("concat");
+        let column = values
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("Int64 column");
+        assert_eq!(
+            column.values(),
+            &[1, 2, 3, 4, 5],
+            "stream first: {stream_first}"
+        );
+    }
 }

@@ -9,7 +9,6 @@ use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
 use beacon_arrow_parquet::datafusion::{ParquetFormat, ParquetFormatFactory};
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, FileFormatRegistry};
 use beacon_datafusion_ext::listing_factory::ListingFactory;
-use beacon_type_widening::DefaultArrowTypeWidening;
 use beacon_external_table::statistics_cache::{
     ExternalTableStatisticsProvider, StatisticsRegistration,
 };
@@ -17,6 +16,7 @@ use beacon_external_table::{
     ExternalTableBuilder, ExternalTableDefinition, RefreshPolicy, SchemaSource,
 };
 use beacon_lance::LanceWarehouse;
+use beacon_type_widening::DefaultArrowTypeWidening;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::pruning::PruningStatistics;
 use datafusion::common::{Column, Statistics};
@@ -108,9 +108,13 @@ impl Fixture {
     }
 
     async fn open(&self, registration: StatisticsRegistration) -> TableStatistics {
-        TableStatistics::open(Arc::clone(&self.warehouse), registration)
-            .await
-            .expect("the statistics table opens")
+        TableStatistics::open(
+            Arc::clone(&self.warehouse),
+            registration,
+            Default::default(),
+        )
+        .await
+        .expect("the statistics table opens")
     }
 
     async fn refresh(&self, statistics: &TableStatistics) -> crate::RefreshSummary {
@@ -670,4 +674,63 @@ async fn a_refresh_waits_for_a_free_refresh_slot() {
     // Assert
     assert!(waited, "the refresh waits while no slot is free");
     assert_eq!(summary.listed, 1);
+}
+
+/// A new registration of a table waits for the refresh of the old one, and
+/// keeps the same lock, so two refreshes never write the statistics table at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_registration_shares_the_refresh_lock_of_its_table() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    engine
+        .register_table(registration(file_schema("TEMP", "DEPTH"), None))
+        .await
+        .expect("the table registers");
+    let first = engine.statistics("obs").expect("registered");
+    // Wait for the refresh at registration to end.
+    engine.refresh("obs").await.expect("a refresh");
+
+    // Act: a refresh of the old registration holds the lock.
+    let held = engine.refresh_lock("obs").lock_owned().await;
+    let again = engine.register_table(registration(file_schema("TEMP", "DEPTH"), None));
+    let again = tokio::spawn(again);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Assert
+    assert!(
+        !again.is_finished(),
+        "the registration waits for the refresh"
+    );
+    assert!(
+        first.is_refreshing(),
+        "the old registration holds the same lock"
+    );
+    drop(held);
+    again
+        .await
+        .expect("the task ends")
+        .expect("the table registers again");
+    let second = engine.statistics("obs").expect("registered");
+    assert!(!Arc::ptr_eq(&first, &second));
+}
+
+/// A table read with other format options gets a new statistics table, so the
+/// next refresh analyzes each file again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_format_options_rebuild_the_table() {
+    let fixture = Fixture::new();
+    fixture.put("low.parquet", 0.0).await;
+    let statistics = fixture
+        .open(registration(file_schema("TEMP", "DEPTH"), None))
+        .await;
+    fixture.refresh(&statistics).await;
+    assert_eq!(rows(&statistics).await, 1);
+
+    let mut changed = registration(file_schema("TEMP", "DEPTH"), None);
+    changed
+        .format_options
+        .insert("pushdown_filters".to_string(), "true".to_string());
+    let reopened = fixture.open(changed).await;
+
+    assert_eq!(rows(&reopened).await, 0, "the old rows are gone");
 }

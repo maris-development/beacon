@@ -783,7 +783,7 @@ mod tests {
             (
                 DataType::Timestamp(TimeUnit::Second, None),
                 DataType::Timestamp(TimeUnit::Millisecond, Some("Europe/Berlin".into())),
-                DataType::Timestamp(TimeUnit::Millisecond, Some("Europe/Berlin".into())),
+                DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
             ),
         ] {
             assert_eq!(

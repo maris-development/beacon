@@ -452,6 +452,31 @@ mod tests {
         assert_eq!(adapted.column(0).null_count(), 2);
     }
 
+    /// A naive timestamp beside a zoned one keeps its value. The merge reads it
+    /// as UTC, so the cast to the merged zone does not shift it.
+    #[test]
+    fn a_naive_timestamp_keeps_its_value_beside_a_zoned_one() {
+        let naive = DataType::Timestamp(TimeUnit::Second, None);
+        let berlin = DataType::Timestamp(TimeUnit::Second, Some("Europe/Berlin".into()));
+        let strategy = DefaultArrowTypeWidening::new();
+        let merged = strategy
+            .merge_schemas(&[
+                Arc::new(Schema::new(vec![Field::new("v", naive, true)])).into(),
+                Arc::new(Schema::new(vec![Field::new("v", berlin, true)])).into(),
+            ])
+            .expect("two timestamps join");
+        let target = merged.field(0).data_type().clone();
+
+        let file: ArrayRef = Arc::new(TimestampSecondArray::from(vec![0]));
+        let read = adapt_column(&strategy, file, target).expect("the cast succeeds");
+
+        let read = read
+            .as_any()
+            .downcast_ref::<TimestampSecondArray>()
+            .expect("seconds");
+        assert_eq!(read.value(0), 0, "the epoch stays the epoch");
+    }
+
     /// The setting reaches only a pair the rule did not widen. A pair it
     /// widened keeps a strict cast, so an overflow is still an error.
     #[test]

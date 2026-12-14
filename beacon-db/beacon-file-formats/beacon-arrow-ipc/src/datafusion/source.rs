@@ -12,20 +12,28 @@
 
 use std::sync::Arc;
 
+use arrow::array::RecordBatch;
 use beacon_type_widening::expr_adapter::{ExprAdapterOpener, scan_adapter_factory};
 use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::datasource::listing::PartitionedFile;
+use datafusion::datasource::physical_plan::FileOpenFuture;
 use datafusion::datasource::physical_plan::{
     ArrowOpener, FileGroupPartitioner, FileOpener, FileScanConfig, FileSource,
 };
 use datafusion::datasource::table_schema::TableSchema;
+use datafusion::error::Result;
 use datafusion::physical_expr::LexOrdering;
 use datafusion::physical_expr::projection::ProjectionExprs;
-use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
-use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
-use object_store::ObjectStore;
-use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::PhysicalExpr;
 use datafusion::physical_plan::apply_expression_roots;
+use datafusion::physical_plan::metrics::ExecutionPlanMetricsSet;
+use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use object_store::ObjectStore;
+use object_store::path::Path;
+use object_store::{GetOptions, GetRange};
 
 /// Which Arrow IPC container a collection holds.
 ///
@@ -38,6 +46,70 @@ pub enum IpcContainer {
     File,
     /// The IPC *stream* container: a schema message, then messages.
     Stream,
+}
+
+/// The first six bytes of an IPC *file* container.
+const ARROW_FILE_MAGIC: &[u8; 6] = b"ARROW1";
+
+/// Which container `location` holds.
+///
+/// The file container opens with a magic string. Everything else is read as the
+/// stream container, which opens with a schema message.
+pub(crate) async fn read_container(
+    store: &Arc<dyn ObjectStore>,
+    location: &Path,
+) -> Result<IpcContainer> {
+    let options = GetOptions {
+        range: Some(GetRange::Bounded(0..ARROW_FILE_MAGIC.len() as u64)),
+        ..Default::default()
+    };
+    let bytes = store.get_opts(location, options).await?.bytes().await?;
+    if bytes.len() >= ARROW_FILE_MAGIC.len() && &bytes[..ARROW_FILE_MAGIC.len()] == ARROW_FILE_MAGIC
+    {
+        Ok(IpcContainer::File)
+    } else {
+        Ok(IpcContainer::Stream)
+    }
+}
+
+/// Opens each file with the reader of the container that file holds.
+///
+/// The cost is one read of six bytes for each file part.
+struct ContainerOpener {
+    object_store: Arc<dyn ObjectStore>,
+}
+
+impl FileOpener for ContainerOpener {
+    fn open(&self, file: PartitionedFile) -> Result<FileOpenFuture> {
+        Ok(Box::pin(open_by_container(
+            Arc::clone(&self.object_store),
+            file,
+        )))
+    }
+}
+
+/// The batches of `file`, read with the reader of its container.
+async fn open_by_container(
+    store: Arc<dyn ObjectStore>,
+    mut file: PartitionedFile,
+) -> Result<BoxStream<'static, Result<RecordBatch>>> {
+    match read_container(&store, &file.object_meta.location).await? {
+        IpcContainer::File => ArrowOpener::new_file_opener(store, None).open(file)?.await,
+        IpcContainer::Stream => {
+            // A scan splits a stream file only when it planned for the file
+            // container. The part at offset 0 reads the whole file, and each
+            // other part reads nothing.
+            if let Some(range) = &file.range {
+                if range.start != 0 {
+                    return Ok(futures::stream::empty().boxed());
+                }
+                file.range = None;
+            }
+            ArrowOpener::new_stream_file_opener(store, None)
+                .open(file)?
+                .await
+        }
+    }
 }
 
 /// A [`FileSource`] that reads Arrow IPC and produces the merged schema.
@@ -126,12 +198,8 @@ impl FileSource for BeaconArrowSource {
         // whole, whichever columns it then builds, so a column it skips saves no
         // read. It saves one array, and an IPC array is a view on bytes the
         // reader already holds.
-        let inner: Arc<dyn FileOpener> = match self.container {
-            IpcContainer::File => Arc::new(ArrowOpener::new_file_opener(object_store, None)),
-            IpcContainer::Stream => {
-                Arc::new(ArrowOpener::new_stream_file_opener(object_store, None))
-            }
-        };
+        // A collection may mix the two containers, so each file names its own.
+        let inner: Arc<dyn FileOpener> = Arc::new(ContainerOpener { object_store });
 
         let factory = scan_adapter_factory(base_config, self.type_widening.as_ref());
         let adapting = ExprAdapterOpener::wrap(inner, read_schema, factory);

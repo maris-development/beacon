@@ -7,8 +7,9 @@ use xxhash_rust::xxh3::Xxh3;
 /// A stable hash of one version of `object` in the store at `store_url`.
 ///
 /// The hash covers the store url, the location, the modification time in
-/// milliseconds and the size. It does not cover the e-tag: on NFS the local
-/// store builds the e-tag from the inode, which changes when the file does not.
+/// milliseconds, the size, and the object version when the store gives one. It
+/// does not cover the e-tag: on NFS the local store builds the e-tag from the
+/// inode, which changes when the file does not.
 /// xxh3 gives the same value in each process, so a stored stamp stays valid.
 pub(crate) fn stamp(store_url: &ObjectStoreUrl, object: &ObjectMeta) -> u64 {
     let mut hasher = Xxh3::new();
@@ -19,6 +20,11 @@ pub(crate) fn stamp(store_url: &ObjectStoreUrl, object: &ObjectMeta) -> u64 {
     }
     hasher.update(&object.last_modified.timestamp_millis().to_le_bytes());
     hasher.update(&object.size.to_le_bytes());
+    // A local store gives no version, so its stamp holds no version part.
+    if let Some(version) = &object.version {
+        hasher.update(&(version.len() as u64).to_le_bytes());
+        hasher.update(version.as_bytes());
+    }
     hasher.digest()
 }
 
@@ -62,6 +68,27 @@ mod tests {
             ..base
         };
         assert_eq!(value, stamp(&url("memory"), &tagged));
+    }
+
+    /// A versioned store gives each write a new version, also in the same
+    /// second and at the same size.
+    #[test]
+    fn a_stamp_covers_the_version() {
+        let base = object("a/b.nc", 1_000, 42);
+        let first = ObjectMeta {
+            version: Some("v1".to_string()),
+            ..base.clone()
+        };
+        let second = ObjectMeta {
+            version: Some("v2".to_string()),
+            ..base.clone()
+        };
+
+        assert_ne!(
+            stamp(&url("memory"), &first),
+            stamp(&url("memory"), &second)
+        );
+        assert_ne!(stamp(&url("memory"), &first), stamp(&url("memory"), &base));
     }
 
     #[test]

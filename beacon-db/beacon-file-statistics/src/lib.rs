@@ -54,7 +54,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use table::TableStatistics;
+use table::{RefreshLock, TableStatistics};
 
 /// A late-filled, weak reference to the session.
 ///
@@ -92,6 +92,9 @@ struct Inner {
     /// The tables that refresh now. A table waits here for a free slot.
     refreshes: Arc<Semaphore>,
     tables: Mutex<HashMap<String, Registered>>,
+    /// The refresh lock of each table name. A new registration of a table
+    /// takes the lock of the old one, so two refreshes never write at once.
+    refresh_locks: Mutex<HashMap<String, RefreshLock>>,
 }
 
 /// A registered table and its refresh task.
@@ -162,8 +165,15 @@ impl FileStatistics {
                 analysis,
                 refreshes,
                 tables: Mutex::new(HashMap::new()),
+                refresh_locks: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// The refresh lock of the table `table`. Each registration of the table gets the same lock.
+    fn refresh_lock(&self, table: &str) -> RefreshLock {
+        let mut locks = self.inner.refresh_locks.lock();
+        Arc::clone(locks.entry(table.to_string()).or_default())
     }
 
     /// Refreshes the statistics of `table` when a refresh slot is free, and waits for the end.
@@ -318,8 +328,14 @@ impl ExternalTableStatisticsProvider for FileStatistics {
         let engine = self.clone();
         Box::pin(async move {
             let table = registration.table.clone();
+            let refreshing = engine.refresh_lock(&table);
             let statistics = Arc::new(
-                TableStatistics::open(Arc::clone(&engine.inner.warehouse), registration).await?,
+                TableStatistics::open(
+                    Arc::clone(&engine.inner.warehouse),
+                    registration,
+                    refreshing,
+                )
+                .await?,
             );
             let requests = Arc::new(Notify::new());
             let task = engine.spawn_refresh(&statistics, Arc::clone(&requests));
@@ -338,8 +354,13 @@ impl ExternalTableStatisticsProvider for FileStatistics {
         let removed = self.inner.tables.lock().remove(table);
         drop(removed);
         let warehouse = Arc::clone(&self.inner.warehouse);
+        let refreshing = self.refresh_lock(table);
         let table = table.to_string();
-        Box::pin(async move { table::drop_statistics(&warehouse, &table).await })
+        Box::pin(async move {
+            // A refresh that runs now, such as ANALYZE FILES, ends first.
+            let _refreshing = refreshing.lock().await;
+            table::drop_statistics(&warehouse, &table).await
+        })
     }
 
     fn fetch_statistics(

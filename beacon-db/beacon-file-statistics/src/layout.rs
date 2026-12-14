@@ -71,6 +71,9 @@ pub(crate) struct Layout {
     by_name: HashMap<String, usize>,
     /// The column names, only when the table names its statistics columns.
     named: Option<Arc<HashSet<String>>>,
+    /// What reads the files: the format, its options and the type widening
+    /// strategy. A change gives other values for the same file.
+    source: String,
 }
 
 impl Layout {
@@ -133,7 +136,7 @@ impl Layout {
                 data_type,
             })
             .collect();
-        let schema = statistics_schema(&columns);
+        let schema = statistics_schema(&columns, &fingerprint_of(&columns, ""));
         let by_name = columns
             .iter()
             .enumerate()
@@ -148,6 +151,7 @@ impl Layout {
             schema,
             by_name,
             named,
+            source: String::new(),
         })
     }
 
@@ -169,7 +173,15 @@ impl Layout {
             .field_with_name(STAMP)
             .ok()
             .and_then(|field| field.metadata().get(LAYOUT_KEY));
-        fingerprint == Some(&fingerprint_of(&self.columns))
+        fingerprint == Some(&fingerprint_of(&self.columns, &self.source))
+    }
+
+    /// The same layout, for files that `source` reads. A stored table of another
+    /// source does not match, so the next refresh analyzes each file again.
+    pub(crate) fn with_source(mut self, source: &str) -> Self {
+        self.source = source.to_string();
+        self.schema = statistics_schema(&self.columns, &fingerprint_of(&self.columns, source));
+        self
     }
 }
 
@@ -222,8 +234,8 @@ fn stored_name(index: usize, name: &str) -> String {
 }
 
 /// The schema of a statistics table with `columns`.
-fn statistics_schema(columns: &[StatisticsColumn]) -> SchemaRef {
-    let layout = HashMap::from([(LAYOUT_KEY.to_string(), fingerprint_of(columns))]);
+fn statistics_schema(columns: &[StatisticsColumn], fingerprint: &str) -> SchemaRef {
+    let layout = HashMap::from([(LAYOUT_KEY.to_string(), fingerprint.to_string())]);
     let mut fields = vec![
         Field::new(STAMP, DataType::UInt64, false).with_metadata(layout),
         Field::new(PATH, DataType::Utf8, false),
@@ -258,13 +270,18 @@ pub(crate) fn range_fields(data_type: &DataType) -> Fields {
     ])
 }
 
-/// A text that changes when a column, its name or its type changes.
-fn fingerprint_of(columns: &[StatisticsColumn]) -> String {
+/// A text that changes when a column, its name, its type or the source changes.
+fn fingerprint_of(columns: &[StatisticsColumn], source: &str) -> String {
     let columns: Vec<String> = columns
         .iter()
         .map(|column| format!("{}\u{1f}{}", column.name, column.data_type))
         .collect();
-    format!("v1\u{1d}{}", columns.join("\u{1e}"))
+    let columns = format!("v1\u{1d}{}", columns.join("\u{1e}"));
+    if source.is_empty() {
+        columns
+    } else {
+        format!("{columns}\u{1d}{source}")
+    }
 }
 
 #[cfg(test)]
@@ -393,5 +410,19 @@ mod tests {
         assert!(before.matches(&before.schema));
         assert!(!after.matches(&before.schema));
         assert!(!before.matches(&Schema::empty()));
+    }
+
+    #[test]
+    fn a_changed_source_changes_the_fingerprint() {
+        let table = schema(vec![float("TEMP")]);
+        let comma = Layout::new(&table, None)
+            .expect("a layout")
+            .with_source("csv,");
+        let semicolon = Layout::new(&table, None)
+            .expect("a layout")
+            .with_source("csv;");
+
+        assert!(comma.matches(&comma.schema));
+        assert!(!semicolon.matches(&comma.schema));
     }
 }
