@@ -22,7 +22,7 @@ use super::{
     beacon_version,
     manifest::valid_name,
     native::{library_file_name, load_native},
-    registry::{ClaimGuard, PluginRegistry, PluginStatus},
+    registry::{ClaimGuard, InstallGuard, PluginRegistry, PluginStatus},
     source::{fetch_archive, PluginSource},
     store::{self, InstallRecord, Listing, TEMP_PREFIX},
     PluginManifest, MANIFEST_FILE,
@@ -485,13 +485,8 @@ pub(crate) async fn install_with_kind(
     name: &str,
     source_text: &str,
 ) -> Result<(), InstallError> {
-    let reserved = (|| {
-        anyhow::ensure!(valid_name(name), "invalid plugin name '{name}'");
-        let source = PluginSource::parse(source_text)?;
-        let guard = registry.begin_install(name)?;
-        Ok((guard, source))
-    })();
-    let (_guard, source) = reserved.map_err(InstallError::Fetch)?;
+    let (_guard, source) =
+        reserve_install(registry, name, source_text).map_err(InstallError::Fetch)?;
     // A different runtime on the same plugins directory installed the plugin.
     if let Ok(record) = store::read_record(&plugins_dir.join(name)) {
         return load_from_disk(session, registry, plugins_dir, name, record, source_text)
@@ -512,6 +507,18 @@ pub(crate) async fn install_with_kind(
     )
     .await
     .map_err(InstallError::Check)
+}
+
+/// Checks the name and the source, then reserves the name for an install.
+fn reserve_install<'a>(
+    registry: &'a PluginRegistry,
+    name: &str,
+    source_text: &str,
+) -> anyhow::Result<(InstallGuard<'a>, PluginSource)> {
+    anyhow::ensure!(valid_name(name), "invalid plugin name '{name}'");
+    let source = PluginSource::parse(source_text)?;
+    let guard = registry.begin_install(name)?;
+    Ok((guard, source))
 }
 
 /// Registers the stored plugin of `record`. The caller holds the install guard of its name.
