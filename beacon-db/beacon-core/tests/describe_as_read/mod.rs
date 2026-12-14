@@ -2,8 +2,9 @@
 //!
 //! The node of `DESCRIBE <table>` and `DESCRIBE <query>` keeps the described read as its input.
 //! A validator therefore finds the same table scans as for a `SELECT`.
-
-mod common;
+//!
+//! This is a module of the `read_scheme_gate` target, not a target of its own. Each test binary
+//! of this crate is about 0.9 GB, and one more binary fills the disk of the coverage run.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use beacon_core::plan_validator::{PlanFacts, PlanRead, PlanValidator, QueryLimits, TableFacts};
-use common::{column_strings, runtime, unprivileged, TestRuntime};
+use crate::common::{column_strings, runtime, unprivileged, TestRuntime};
 use datafusion::parquet::arrow::ArrowWriter;
 
 /// A validator that refuses a read whose table name or file path contains `needle`.
