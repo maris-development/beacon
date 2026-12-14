@@ -103,8 +103,7 @@ impl DataSink for OdvSink {
             output_path,
             self.object_store.clone(),
         )
-        .build()
-        .unwrap()
+        .build()?
         .compat_write();
 
         // Create the ODV writer.
@@ -137,9 +136,17 @@ impl DataSink for OdvSink {
         }
 
         // Finalize and flush the writer.
-        let mut object_writer = odv_writer.finish().await.unwrap().into_inner();
-        object_writer.flush().await.unwrap();
-        object_writer.shutdown().await.unwrap();
+        let mut object_writer = match odv_writer.finish().await {
+            Ok(writer) => writer.into_inner(),
+            Err(error) => {
+                return Err(datafusion::error::DataFusionError::Execution(format!(
+                    "Failed to finish ODV output: {}",
+                    error
+                )))
+            }
+        };
+        object_writer.flush().await?;
+        object_writer.shutdown().await?;
 
         Ok(rows_written)
     }

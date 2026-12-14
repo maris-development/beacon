@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Read, sync::Arc, task::Poll};
 
 use arrow::{
-    array::{RecordBatch, StringArray},
+    array::{RecordBatch, RecordBatchOptions, StringArray},
     datatypes::{DataType, Field, SchemaRef},
     error::ArrowError,
 };
@@ -11,7 +11,7 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use indexmap::IndexMap;
 use object_store::ObjectStoreExt;
 use regex::Regex;
-use tokio_util::codec::FramedRead;
+use tokio::io::AsyncBufReadExt;
 
 use crate::{error::OdvError, OdvResult};
 
@@ -125,8 +125,24 @@ impl OdvSchemaMapper {
             schema = Arc::new(schema.project(projection)?);
         }
 
-        RecordBatch::try_new(schema, arrays)
+        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+        RecordBatch::try_new_with_options(schema, arrays, &options)
     }
+}
+
+/// The UTF-8 byte order mark.
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+fn header_read_error(error: std::io::Error) -> ArrowError {
+    ArrowError::IoError(format!("Failed to read ODV header: {error}"), error)
+}
+
+fn odv_to_arrow_error(error: OdvError) -> ArrowError {
+    ArrowError::ExternalError(Box::new(error))
+}
+
+fn missing_header_row_error() -> ArrowError {
+    odv_to_arrow_error(OdvError::MissingHeaderRow)
 }
 
 pub struct AsyncOdvDecoder;
@@ -138,12 +154,28 @@ impl AsyncOdvDecoder {
         let mut header_lines = Vec::new();
         let mut header_row = None;
 
-        let stream_reader = tokio_util::io::StreamReader::new(input);
-        let mut lines = FramedRead::new(stream_reader, tokio_util::codec::LinesCodec::new());
+        let mut stream_reader = tokio_util::io::StreamReader::new(input);
+        let mut raw_line = Vec::new();
+        let mut first_line = true;
 
-        while let Some(line) = lines.next().await.transpose().unwrap() {
+        loop {
+            raw_line.clear();
+            let read = stream_reader
+                .read_until(b'\n', &mut raw_line)
+                .await
+                .map_err(header_read_error)?;
+            if read == 0 {
+                break;
+            }
+            let mut line = Self::header_line_text(&raw_line);
+            if first_line {
+                // A UTF-8 byte order mark hides the comment prefix of the first line.
+                if let Some(stripped) = line.strip_prefix('\u{feff}') {
+                    line = stripped.to_string();
+                }
+                first_line = false;
+            }
             if !line.starts_with("//") {
-                // Parse as header row
                 header_row = Some(line);
                 break;
             }
@@ -173,18 +205,30 @@ impl AsyncOdvDecoder {
 
         // Parse each header line
         for line in header_lines {
-            AsyncOdvDecoder::odv_field_from_header(&line)
-                .map(|f| fields.insert(f.name().to_string(), f));
+            if let Some(field) =
+                AsyncOdvDecoder::odv_field_from_header(&line).map_err(odv_to_arrow_error)?
+            {
+                fields.insert(field.name().to_string(), field);
+            }
         }
 
         // Parse header row
-        let header_row = header_row.unwrap();
+        let header_row = header_row.ok_or_else(missing_header_row_error)?;
         let header_row =
-            AsyncOdvDecoder::header_row(&mut std::io::Cursor::new(header_row.as_bytes())).unwrap();
+            AsyncOdvDecoder::header_row(&mut std::io::Cursor::new(header_row.as_bytes()))
+                .map_err(odv_to_arrow_error)?;
         let odv_schema =
-            AsyncOdvDecoder::parse_header_row_with_metadata_to_schema(&header_row, fields).unwrap();
+            AsyncOdvDecoder::parse_header_row_with_metadata_to_schema(&header_row, fields)
+                .map_err(odv_to_arrow_error)?;
 
         Ok(OdvSchemaMapper::new(odv_schema))
+    }
+
+    /// The text of one raw header line without its line end. Bytes that are
+    /// not UTF-8 (for example an ISO-8859-1 export) become U+FFFD.
+    fn header_line_text(raw_line: &[u8]) -> String {
+        let text = String::from_utf8_lossy(raw_line);
+        text.trim_end_matches(['\n', '\r']).to_string()
     }
 
     pub async fn decode<S: Stream<Item = Result<Bytes, std::io::Error>> + Unpin>(
@@ -195,16 +239,29 @@ impl AsyncOdvDecoder {
         Self::decode_odv_body(input, projection.map(Into::into), schema_mapper)
     }
 
-    fn odv_field_from_header(line: &str) -> Option<Field> {
-        let re = Regex::new(
-            r#"(?m)^//<(?:MetaVariable|DataVariable)>.*?label="([^"]+)".*?value_type="([^"]+)".*?qf_schema="([^"]+)".*?comment="([^"]*)".*?</(?:MetaVariable|DataVariable)>"#
-        ).unwrap();
+    /// The field a `MetaVariable` or `DataVariable` header line declares, or
+    /// `None` for any other comment line. The attributes can come in any order;
+    /// only `label` and `value_type` are required.
+    fn odv_field_from_header(line: &str) -> OdvResult<Option<Field>> {
+        let element_re =
+            Regex::new(r#"^//<(MetaVariable|DataVariable)>(.*?)</(?:MetaVariable|DataVariable)>"#)
+                .expect("valid regex");
+        let attribute_re = Regex::new(r#"([A-Za-z_]+)="([^"]*)""#).expect("valid regex");
 
-        if let Some(cap) = re.captures(line) {
-            let label = &cap[1];
-            let value_type = &cap[2];
-            let qf_schema = &cap[3];
-            let comment = &cap[4];
+        if let Some(element) = element_re.captures(line) {
+            let mut attributes = HashMap::new();
+            for attribute in attribute_re.captures_iter(&element[2]) {
+                attributes.insert(attribute[1].to_string(), attribute[2].to_string());
+            }
+            let (Some(label), Some(value_type)) =
+                (attributes.get("label"), attributes.get("value_type"))
+            else {
+                return Ok(None);
+            };
+            let label = label.as_str();
+            let empty = String::new();
+            let qf_schema = attributes.get("qf_schema").unwrap_or(&empty).as_str();
+            let comment = attributes.get("comment").unwrap_or(&empty).as_str();
 
             let mut metadata = HashMap::new();
 
@@ -223,11 +280,16 @@ impl AsyncOdvDecoder {
                 label.to_string()
             };
 
-            let field = Field::new(
-                field_name,
-                Self::value_type_to_arrow_type(value_type).unwrap(),
-                true,
-            );
+            let data_type = match Self::value_type_to_arrow_type(value_type) {
+                Ok(data_type) => data_type,
+                Err(inner) => {
+                    return Err(OdvError::ArrowFieldError {
+                        inner: Box::new(inner),
+                        field: field_name,
+                    })
+                }
+            };
+            let field = Field::new(field_name, data_type, true);
 
             if !qf_schema.is_empty() {
                 metadata.insert("qf_schema".to_string(), qf_schema.to_string());
@@ -237,15 +299,18 @@ impl AsyncOdvDecoder {
                 metadata.insert("comment".to_string(), comment.to_string());
             }
 
-            return Some(field.with_metadata(metadata));
+            return Ok(Some(field.with_metadata(metadata)));
         }
 
-        None
+        Ok(None)
     }
 
     fn value_type_to_arrow_type(value_type: &str) -> OdvResult<DataType> {
         match value_type {
             "INDEXED_TEXT" => Ok(DataType::Utf8),
+            "BYTE" => Ok(DataType::Int8),
+            "SHORT" => Ok(DataType::Int16),
+            "UNSIGNED_SHORT" => Ok(DataType::UInt16),
             "INTEGER" => Ok(DataType::Int64),
             "FLOAT" => Ok(DataType::Float32),
             "DOUBLE" => Ok(DataType::Float64),
@@ -285,7 +350,8 @@ impl AsyncOdvDecoder {
                 if name.starts_with("QV:") {
                     //Its a QF field
                     //It should be in the form of QV:QF_SCHEMA_NAME:FIELD_NAME where the FIELD_NAME might be optional
-                    let parts: Vec<&str> = name.split(':').collect();
+                    // The field name can itself hold a colon.
+                    let parts: Vec<&str> = name.splitn(3, ':').collect();
 
                     //If it only contains 2 parts, then the QF field is relative to the previous field
                     if parts.len() == 2 {
@@ -324,7 +390,10 @@ impl AsyncOdvDecoder {
             .delimiter(b'\t')
             .comment(Some(b'/'));
         let mut csv_reader = csv_builder.from_reader(reader);
-        let header_row = csv_reader.headers().unwrap().clone();
+        let header_row = csv_reader
+            .headers()
+            .map_err(OdvError::HeaderRowError)?
+            .clone();
         Ok(header_row)
     }
 
@@ -380,7 +449,9 @@ impl AsyncOdvDecoder {
             schema = Arc::new(schema.project(projection)?);
         }
 
-        RecordBatch::try_new(schema, arrays)
+        // An empty projection (for example `count(*)`) still carries the row count.
+        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+        RecordBatch::try_new_with_options(schema, arrays, &options)
     }
 
     fn decode_byte_stream<S: Stream<Item = Result<Bytes, std::io::Error>> + Unpin>(
@@ -389,11 +460,21 @@ impl AsyncOdvDecoder {
     ) -> impl Stream<Item = Result<RecordBatch, ArrowError>> {
         use futures::StreamExt;
         let mut buffered = Bytes::new();
+        let mut at_start = true;
         futures::stream::poll_fn(move |cx| {
             loop {
                 if buffered.is_empty() {
                     if let Some(b) = futures::ready!(input.poll_next_unpin(cx)) {
                         buffered = b?;
+                        if at_start && !buffered.is_empty() {
+                            if buffered.starts_with(UTF8_BOM) {
+                                buffered.advance(UTF8_BOM.len());
+                            }
+                            at_start = false;
+                        }
+                        if buffered.is_empty() {
+                            continue;
+                        }
                     }
                     // Note: don't break on `None` as the decoder needs
                     // to be called with an empty array to delimit the
@@ -486,20 +567,33 @@ mod unit_tests {
     #[test]
     fn odv_field_from_header_extracts_name_units_and_metadata() {
         let line = r#"//<MetaVariable> label="Longitude [degrees east]" value_type="FLOAT" qf_schema="SEADATANET" comment="pos"</MetaVariable>"#;
-        let field = AsyncOdvDecoder::odv_field_from_header(line).unwrap();
+        let field = AsyncOdvDecoder::odv_field_from_header(line)
+            .unwrap()
+            .unwrap();
 
         // Units in brackets are stripped from the name and stored as metadata.
         assert_eq!(field.name(), "Longitude");
         assert_eq!(field.data_type(), &DataType::Float32);
-        assert_eq!(field.metadata().get("units").map(|s| s.as_str()), Some("degrees east"));
-        assert_eq!(field.metadata().get("qf_schema").map(|s| s.as_str()), Some("SEADATANET"));
-        assert_eq!(field.metadata().get("comment").map(|s| s.as_str()), Some("pos"));
+        assert_eq!(
+            field.metadata().get("units").map(|s| s.as_str()),
+            Some("degrees east")
+        );
+        assert_eq!(
+            field.metadata().get("qf_schema").map(|s| s.as_str()),
+            Some("SEADATANET")
+        );
+        assert_eq!(
+            field.metadata().get("comment").map(|s| s.as_str()),
+            Some("pos")
+        );
     }
 
     #[test]
     fn odv_field_from_header_handles_no_units_and_non_matching_lines() {
         let line = r#"//<MetaVariable> label="Cruise" value_type="INDEXED_TEXT" qf_schema="SEADATANET" comment=""</MetaVariable>"#;
-        let field = AsyncOdvDecoder::odv_field_from_header(line).unwrap();
+        let field = AsyncOdvDecoder::odv_field_from_header(line)
+            .unwrap()
+            .unwrap();
         assert_eq!(field.name(), "Cruise");
         assert_eq!(field.data_type(), &DataType::Utf8);
         assert!(field.metadata().get("units").is_none());
@@ -507,7 +601,11 @@ mod unit_tests {
         assert!(field.metadata().get("comment").is_none());
 
         // Non-variable comment lines yield no field.
-        assert!(AsyncOdvDecoder::odv_field_from_header("//<Encoding>UTF-8</Encoding>").is_none());
+        assert!(
+            AsyncOdvDecoder::odv_field_from_header("//<Encoding>UTF-8</Encoding>")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -529,8 +627,10 @@ mod unit_tests {
 
         let batch = RecordBatch::try_new(
             input.clone(),
-            vec![Arc::new(arrow::array::Float32Array::from(vec![1.0_f32, 2.0]))
-                as Arc<dyn arrow::array::Array>],
+            vec![
+                Arc::new(arrow::array::Float32Array::from(vec![1.0_f32, 2.0]))
+                    as Arc<dyn arrow::array::Array>,
+            ],
         )
         .unwrap();
         let mapped = mapper.map_batch(batch, None).unwrap();
@@ -587,5 +687,112 @@ mod unit_tests {
             rows += batch.unwrap().num_rows();
         }
         assert_eq!(rows, 1);
+    }
+
+    fn raw_byte_stream(doc: Vec<u8>) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Unpin {
+        Box::pin(futures::stream::once(async move {
+            Ok::<_, std::io::Error>(Bytes::from(doc))
+        }))
+    }
+
+    async fn count_rows(doc: Vec<u8>, projection: Option<Vec<usize>>) -> usize {
+        let mapper = AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(doc.clone()))
+            .await
+            .expect("schema");
+        let mut stream =
+            AsyncOdvDecoder::decode(raw_byte_stream(doc), projection, Arc::new(mapper)).await;
+        let mut rows = 0;
+        while let Some(batch) = stream.next().await {
+            rows += batch.expect("batch").num_rows();
+        }
+        rows
+    }
+
+    #[tokio::test]
+    async fn non_utf8_header_line_decodes_lossy() {
+        let mut doc = b"//<Creator>caf\xE9</Creator>\n".to_vec();
+        doc.extend_from_slice(odv_document().as_bytes());
+        let mapper = AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(doc))
+            .await
+            .expect("an ISO-8859-1 header line must not fail the schema");
+        assert!(mapper.output_schema().field_with_name("Depth").is_ok());
+    }
+
+    #[tokio::test]
+    async fn file_without_header_row_is_an_error() {
+        let comments_only = b"//<Encoding>UTF-8</Encoding>\n//\n".to_vec();
+        assert!(
+            AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(comments_only))
+                .await
+                .is_err()
+        );
+        assert!(
+            AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(Vec::new()))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_value_type_is_an_error() {
+        let doc = [
+            r#"//<DataVariable> label="X" value_type="COMPLEX" qf_schema="SEADATANET" comment=""</DataVariable>"#,
+            "X",
+            "1",
+        ]
+        .join("\n");
+        assert!(
+            AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(doc.into_bytes()))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn small_integer_value_types_map_to_arrow() {
+        let f = AsyncOdvDecoder::value_type_to_arrow_type;
+        assert_eq!(f("BYTE").unwrap(), DataType::Int8);
+        assert_eq!(f("SHORT").unwrap(), DataType::Int16);
+        assert_eq!(f("UNSIGNED_SHORT").unwrap(), DataType::UInt16);
+    }
+
+    #[tokio::test]
+    async fn quality_field_name_can_hold_a_colon() {
+        let doc = [
+            r#"//<DataVariable> label="Depth [m]" value_type="FLOAT" qf_schema="SEADATANET" comment=""</DataVariable>"#,
+            "Depth [m]\tQV:SEADATANET:A:B",
+            "10.5\t1",
+        ]
+        .join("\n");
+        let mapper = AsyncOdvDecoder::decode_schema_mapper(raw_byte_stream(doc.into_bytes()))
+            .await
+            .expect("schema");
+        assert!(mapper.output_schema().field_with_name("A:B_qc").is_ok());
+    }
+
+    #[test]
+    fn header_attributes_in_any_order_without_qf_schema() {
+        let line = r#"//<DataVariable> value_type="SHORT" comment="c" label="Flag" significant_digits="0"</DataVariable>"#;
+        let field = AsyncOdvDecoder::odv_field_from_header(line)
+            .unwrap()
+            .expect("a field");
+        assert_eq!(field.name(), "Flag");
+        assert_eq!(field.data_type(), &DataType::Int16);
+        assert!(field.metadata().get("qf_schema").is_none());
+    }
+
+    #[tokio::test]
+    async fn utf8_byte_order_mark_is_skipped() {
+        let mut doc = UTF8_BOM.to_vec();
+        doc.extend_from_slice(odv_document().as_bytes());
+        assert_eq!(count_rows(doc, None).await, 1);
+    }
+
+    #[tokio::test]
+    async fn empty_projection_keeps_the_row_count() {
+        assert_eq!(
+            count_rows(odv_document().into_bytes(), Some(vec![])).await,
+            1
+        );
     }
 }

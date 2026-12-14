@@ -304,6 +304,9 @@ pub struct AsyncOdvWriter<W: AsyncWrite + Unpin + Send> {
     /// Key entry cache
     trajectory_profile_key_entry_state: Option<FileWriterState>,
     trajectory_time_series_key_entry_state: Option<FileWriterState>,
+
+    /// The last key run of the previous input batch, not yet classified.
+    pending_key_batch: Option<RecordBatch>,
 }
 
 struct FileWriterState {
@@ -367,7 +370,7 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
         options: OdvOptions,
     ) -> anyhow::Result<Self> {
         let zip_file_writer = ZipFileWriter::new(writer);
-        let input_schema = Self::utf8_schema(&input_schema);
+        let input_schema = Self::utf8_schema(&input_schema, &options.key_column);
 
         let error_file =
             OdvFile::<Error, File>::new(tempfile::tempfile()?, &options, input_schema.clone())?;
@@ -404,24 +407,27 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
             compression,
             trajectory_profile_key_entry_state: None,
             trajectory_time_series_key_entry_state: None,
+            pending_key_batch: None,
         })
     }
 
     /// `schema` with each `LargeUtf8`, `Utf8View` and string dictionary column as `Utf8`,
-    /// the one string type the ODV files write.
-    fn utf8_schema(schema: &SchemaRef) -> SchemaRef {
+    /// the one string type the ODV files write. The key column is always `Utf8`:
+    /// the profile split appends a suffix to its values.
+    fn utf8_schema(schema: &SchemaRef, key_column: &str) -> SchemaRef {
         let fields = schema
             .fields()
             .iter()
             .map(|field| {
-                let is_string = match field.data_type() {
-                    DataType::LargeUtf8 | DataType::Utf8View => true,
-                    DataType::Dictionary(_, values) => matches!(
-                        values.as_ref(),
-                        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-                    ),
-                    _ => false,
-                };
+                let is_string = field.name() == key_column
+                    || match field.data_type() {
+                        DataType::LargeUtf8 | DataType::Utf8View => true,
+                        DataType::Dictionary(_, values) => matches!(
+                            values.as_ref(),
+                            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                        ),
+                        _ => false,
+                    };
                 if is_string {
                     field.as_ref().clone().with_data_type(DataType::Utf8)
                 } else {
@@ -455,6 +461,10 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
     /// # Returns
     /// Result containing path to created archive or error if archival fails
     pub async fn finish(mut self) -> anyhow::Result<W> {
+        if let Some(pending) = self.pending_key_batch.take() {
+            self.write_key_batch(pending)?;
+        }
+
         // Process each odv into the zip file by copying over the bytes
         let mut profiles = tokio::fs::File::from_std(self.profile_file.finish()?).compat();
         let mut timeseries = tokio::fs::File::from_std(self.timeseries_file.finish()?).compat();
@@ -522,41 +532,78 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
     pub async fn write(&mut self, record_batch: RecordBatch) -> anyhow::Result<()> {
         let record_batch = Self::cast_to_schema(record_batch, &self.input_schema)?;
         //Key batches
-        let key_batches = Self::key_batches(record_batch, &self.options)?;
-        let mut classified_batches = vec![];
-        for batch in key_batches {
-            let batch_type = Self::classify_batch(
-                batch,
-                &self.options,
-                &mut self.trajectory_profile_key_entry_state,
-                &mut self.trajectory_time_series_key_entry_state,
-            )?;
-            classified_batches.push(batch_type);
+        let mut key_batches = Self::key_batches(record_batch, &self.options)?;
+        if key_batches.is_empty() {
+            return Ok(());
         }
 
-        for batch in classified_batches {
-            match batch {
-                OdvBatchType::Ambiguous(batch) => {
-                    self.error_file.write_batch(batch)?;
-                }
-                OdvBatchType::TimeSeries(batch) => {
-                    self.timeseries_file.write_batch(batch)?;
-                }
-                OdvBatchType::Profile(batch) => {
+        // A key run can continue in the next input batch: join it before classification.
+        if let Some(pending) = self.pending_key_batch.take() {
+            if Self::same_key(&pending, &key_batches[0], &self.options.key_column)? {
+                let joined =
+                    arrow::compute::concat_batches(&pending.schema(), [&pending, &key_batches[0]])?;
+                key_batches[0] = joined;
+            } else {
+                key_batches.insert(0, pending);
+            }
+        }
+        self.pending_key_batch = key_batches.pop();
+
+        for batch in key_batches {
+            self.write_key_batch(batch)?;
+        }
+
+        Ok(())
+    }
+
+    /// True when the first rows of `left` and `right` have the same key.
+    fn same_key(left: &RecordBatch, right: &RecordBatch, key_column: &str) -> anyhow::Result<bool> {
+        let (Some(left_key), Some(right_key)) = (
+            left.column_by_name(key_column),
+            right.column_by_name(key_column),
+        ) else {
+            anyhow::bail!("Key column '{}' not found in batch.", key_column);
+        };
+        let left_key = arrow::compute::cast(&left_key.slice(0, 1), &DataType::Utf8)?;
+        let right_key = arrow::compute::cast(&right_key.slice(0, 1), &DataType::Utf8)?;
+        let left_key = left_key.as_string::<i32>();
+        let right_key = right_key.as_string::<i32>();
+        if left_key.is_null(0) || right_key.is_null(0) {
+            return Ok(left_key.is_null(0) && right_key.is_null(0));
+        }
+        Ok(left_key.value(0) == right_key.value(0))
+    }
+
+    /// Classifies one key run and writes it to the ODV file of its type.
+    fn write_key_batch(&mut self, batch: RecordBatch) -> anyhow::Result<()> {
+        let batch_type = Self::classify_batch(
+            batch,
+            &self.options,
+            &mut self.trajectory_profile_key_entry_state,
+            &mut self.trajectory_time_series_key_entry_state,
+        )?;
+
+        match batch_type {
+            OdvBatchType::Ambiguous(batch) => {
+                self.error_file.write_batch(batch)?;
+            }
+            OdvBatchType::TimeSeries(batch) => {
+                self.timeseries_file.write_batch(batch)?;
+            }
+            OdvBatchType::Profile(batch) => {
+                self.profile_file.write_batch(batch)?;
+            }
+            OdvBatchType::Trajectory(batch) => {
+                self.trajectory_file.write_batch(batch)?;
+            }
+            OdvBatchType::TrajectoryProfile(batches) => {
+                for batch in batches {
                     self.profile_file.write_batch(batch)?;
                 }
-                OdvBatchType::Trajectory(batch) => {
-                    self.trajectory_file.write_batch(batch)?;
-                }
-                OdvBatchType::TrajectoryProfile(batches) => {
-                    for batch in batches {
-                        self.profile_file.write_batch(batch)?;
-                    }
-                }
-                OdvBatchType::TimeSeriesProfile(batches) => {
-                    for batch in batches {
-                        self.profile_file.write_batch(batch)?;
-                    }
+            }
+            OdvBatchType::TimeSeriesProfile(batches) => {
+                for batch in batches {
+                    self.profile_file.write_batch(batch)?;
                 }
             }
         }
@@ -769,10 +816,7 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
                     let profile = batch.slice(range.start, range.end - range.start);
 
                     // Map the key column of the profile record batch to the key_name[+i] format
-                    let key_column_array = profile
-                        .column_by_name(key_column)
-                        .expect("Key column not found")
-                        .as_string::<i32>();
+                    let key_column_array = Self::key_strings(&profile, key_column)?;
 
                     let timestamp_scalar = Scalar::new(
                         profile
@@ -842,10 +886,7 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
                     let profile = batch.slice(range.start, range.end - range.start);
 
                     // Map the key column of the profile record batch to the key_name[+i] format
-                    let key_column_array = profile
-                        .column_by_name(key_column)
-                        .expect("Key column not found")
-                        .as_string::<i32>();
+                    let key_column_array = Self::key_strings(&profile, key_column)?;
 
                     let updated_key_column =
                         Arc::new(Self::append_suffix(key_column_array, &format!("[+{}]", i)));
@@ -859,6 +900,24 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
                 Ok(Some(OdvBatchType::TimeSeriesProfile(time_series_profiles)))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// The key column of `batch` as a `Utf8` array.
+    fn key_strings<'a>(
+        batch: &'a RecordBatch,
+        key_column: &str,
+    ) -> anyhow::Result<&'a StringArray> {
+        let Some(column) = batch.column_by_name(key_column) else {
+            anyhow::bail!("Key column '{}' not found in batch.", key_column);
+        };
+        match column.as_string_opt::<i32>() {
+            Some(strings) => Ok(strings),
+            None => anyhow::bail!(
+                "Key column '{}' is {}, not Utf8.",
+                key_column,
+                column.data_type()
+            ),
         }
     }
 
@@ -886,16 +945,17 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
     ) -> anyhow::Result<RecordBatch> {
         let col_index = batch.schema().index_of(col_name)?;
 
-        let mut new_fields = batch.schema().fields().to_vec();
-        let old_field = batch.schema().field(col_index).clone();
-        let new_field = Field::new(
-            old_field.name(),
-            new_col.data_type().clone(),
-            old_field.is_nullable(),
-        );
+        let schema = batch.schema();
+        let mut new_fields = schema.fields().to_vec();
+        let old_field = schema.field(col_index).clone();
+        let new_field = old_field.with_data_type(new_col.data_type().clone());
         new_fields[col_index] = new_field.into();
 
-        let new_schema: SchemaRef = Arc::new(Schema::new(new_fields));
+        // Keep the metadata: the ODV file mapper checks the full input schema.
+        let new_schema: SchemaRef = Arc::new(Schema::new_with_metadata(
+            new_fields,
+            schema.metadata().clone(),
+        ));
 
         // 2) Build new columns Vec<ArrayRef>, swapping in new_col at position col_index.
         let mut new_columns = batch.columns().to_vec();
@@ -917,37 +977,12 @@ impl<W: AsyncWrite + Unpin + Send> AsyncOdvWriter<W> {
             return false; // If there's only one row, no changes are possible
         }
 
-        macro_rules! check_array_type {
-            ($array_type:ty) => {
-                if let Some(array) = array.as_any().downcast_ref::<$array_type>() {
-                    for i in 1..array.len() {
-                        if array.value(i) != array.value(i - 1) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }
-            };
+        // The partition kernel compares every type and treats a null as a value.
+        let column: ArrayRef = arrow::array::make_array(array.to_data());
+        match arrow::compute::kernels::partition::partition(&[column]) {
+            Ok(partitions) => partitions.len() > 1,
+            Err(_) => false,
         }
-
-        check_array_type!(arrow::array::StringArray);
-        check_array_type!(arrow::array::TimestampSecondArray);
-        check_array_type!(arrow::array::TimestampMillisecondArray);
-        check_array_type!(arrow::array::TimestampMicrosecondArray);
-        check_array_type!(arrow::array::TimestampNanosecondArray);
-        check_array_type!(arrow::array::Float64Array);
-        check_array_type!(arrow::array::Float32Array);
-        check_array_type!(arrow::array::Int64Array);
-        check_array_type!(arrow::array::Int32Array);
-        check_array_type!(arrow::array::Int16Array);
-        check_array_type!(arrow::array::Int8Array);
-        check_array_type!(arrow::array::UInt64Array);
-        check_array_type!(arrow::array::UInt32Array);
-        check_array_type!(arrow::array::UInt16Array);
-        check_array_type!(arrow::array::UInt8Array);
-        check_array_type!(arrow::array::BooleanArray);
-
-        false
     }
 }
 
@@ -1004,7 +1039,7 @@ impl<T: OdvType, W: Write> OdvFile<T, W> {
             writer: arrow_csv::WriterBuilder::new()
                 .with_header(true)
                 .with_timestamp_format("%Y-%m-%dT%H:%M:%S%.3f".to_string())
-                .with_timestamp_tz_format("%Y-%m-%dT%H:%M:%S%.3f%".to_string())
+                .with_timestamp_tz_format("%Y-%m-%dT%H:%M:%S%.3f".to_string())
                 .with_datetime_format("%Y-%m-%dT%H:%M:%S%.3f".to_string())
                 .with_delimiter(b'\t')
                 .build(writer),
@@ -1274,7 +1309,7 @@ impl<T: OdvType, W: Write> OdvFile<T, W> {
             DataType::UInt32 => Ok("INTEGER".to_string()),
             DataType::UInt64 => Ok("INTEGER".to_string()),
             DataType::Float32 => Ok("FLOAT".to_string()),
-            DataType::Float64 => Ok("FLOAT".to_string()),
+            DataType::Float64 => Ok("DOUBLE".to_string()),
             DataType::Timestamp(_, _) => Ok("DOUBLE".to_string()),
             DataType::Utf8 => Ok("INDEXED_TEXT".to_string()),
             dtype => anyhow::bail!("Unsupported data type for ODV export: {:?}", dtype),
@@ -1809,20 +1844,160 @@ mod tests {
     #[tokio::test]
     async fn a_written_profile_reads_back_with_its_declared_types() {
         let schema = user_input_schema();
-        let profile = write_and_extract(schema.clone(), user_input_batch(&schema), "profile.txt").await;
+        let profile =
+            write_and_extract(schema.clone(), user_input_batch(&schema), "profile.txt").await;
 
-        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(profile))]);
+        let stream =
+            futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(profile))]);
         let mapper = crate::reader::AsyncOdvDecoder::decode_schema_mapper(stream)
             .await
             .expect("the written file should parse");
         let read_schema = mapper.output_schema();
 
-        let depth = read_schema.field_with_name("Depth").expect("the depth column");
-        assert_eq!(depth.data_type(), &DataType::Float32, "declared FLOAT");
+        let depth = read_schema
+            .field_with_name("Depth")
+            .expect("the depth column");
+        assert_eq!(depth.data_type(), &DataType::Float64, "declared DOUBLE");
         let time = read_schema
             .field_with_name("yyyy-mm-ddThh:mm:ss.sss")
             .expect("the ODV time column");
-        assert!(matches!(time.data_type(), DataType::Timestamp(_, _)), "{time:?}");
+        assert!(
+            matches!(time.data_type(), DataType::Timestamp(_, _)),
+            "{time:?}"
+        );
+    }
+
+    /// Writes `batches` with `options` and returns the named files of the archive.
+    async fn write_batches(
+        schema: SchemaRef,
+        batches: Vec<RecordBatch>,
+        options: OdvOptions,
+        entries: &[&str],
+    ) -> Vec<String> {
+        use std::io::Read;
+
+        let mut writer =
+            AsyncOdvWriter::new_from_dyn(futures::io::Cursor::new(Vec::new()), schema, options)
+                .await
+                .expect("writer");
+        for batch in batches {
+            writer.write(batch).await.expect("write");
+        }
+        let archive = writer.finish().await.expect("finish").into_inner();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).expect("a zip");
+        let mut texts = vec![];
+        for entry in entries {
+            let mut text = String::new();
+            zip.by_name(entry)
+                .expect("archive entry")
+                .read_to_string(&mut text)
+                .unwrap();
+            texts.push(text);
+        }
+        texts
+    }
+
+    fn station_schema(key_type: DataType, time_type: DataType) -> SchemaRef {
+        Arc::new(Schema::new(vec![
+            Field::new("Cruise", key_type, true),
+            Field::new("yyyy-MM-ddTHH:mm:ss.SSS", time_type, true),
+            Field::new("Longitude [degrees east]", DataType::Float64, true),
+            Field::new("Latitude [degrees north]", DataType::Float64, true),
+            Field::new("Depth [m]", DataType::Float64, true),
+            Field::new("featureType", DataType::Utf8, true),
+        ]))
+    }
+
+    fn data_lines(text: &str) -> usize {
+        let mut count = 0;
+        for line in text.lines() {
+            if !line.starts_with("//") && !line.starts_with("Cruise") && !line.is_empty() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// A UTC timestamp column writes without a format error.
+    #[tokio::test]
+    async fn utc_timestamp_column_writes() {
+        let schema = station_schema(
+            DataType::Utf8,
+            DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
+        );
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["c1"])) as ArrayRef,
+                Arc::new(TimestampMillisecondArray::from(vec![0]).with_timezone("UTC")),
+                Arc::new(Float64Array::from(vec![1.5])),
+                Arc::new(Float64Array::from(vec![2.5])),
+                Arc::new(Float64Array::from(vec![10.0])),
+                Arc::new(StringArray::from(vec![None::<&str>])),
+            ],
+        )
+        .unwrap();
+        let texts =
+            write_batches(schema, vec![batch], OdvOptions::default(), &["profile.txt"]).await;
+        assert!(texts[0].contains("1970-01-01T00:00:00.000"), "{}", texts[0]);
+    }
+
+    /// A numeric key column splits into profiles without a panic.
+    #[tokio::test]
+    async fn integer_key_column_splits_profiles() {
+        let schema = station_schema(DataType::Int64, DataType::Utf8);
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![7, 7])) as ArrayRef,
+                Arc::new(StringArray::from(vec![
+                    "2020-01-01T00:00:00.000",
+                    "2020-01-02T00:00:00.000",
+                ])),
+                Arc::new(Float64Array::from(vec![1.5, 1.6])),
+                Arc::new(Float64Array::from(vec![2.5, 2.6])),
+                Arc::new(Float64Array::from(vec![10.0, 10.0])),
+                Arc::new(StringArray::from(vec!["trajectoryProfile"; 2])),
+            ],
+        )
+        .unwrap();
+        let mut options = OdvOptions::default();
+        options.feature_type_column = Some("featureType".to_string());
+        let texts = write_batches(schema, vec![batch], options, &["profile.txt"]).await;
+        assert!(texts[0].contains("7[+0]"), "{}", texts[0]);
+        assert!(texts[0].contains("7[+1]"), "{}", texts[0]);
+    }
+
+    /// A station that spans two input batches is classified once, as a whole.
+    #[tokio::test]
+    async fn station_across_batches_is_classified_once() {
+        let schema = station_schema(DataType::Utf8, DataType::Utf8);
+        let mut batches = vec![];
+        for time in ["2020-01-01T00:00:00.000", "2020-01-02T00:00:00.000"] {
+            batches.push(
+                RecordBatch::try_new(
+                    schema.clone(),
+                    vec![
+                        Arc::new(StringArray::from(vec!["c1"])) as ArrayRef,
+                        Arc::new(StringArray::from(vec![time])),
+                        Arc::new(Float64Array::from(vec![1.5])),
+                        Arc::new(Float64Array::from(vec![2.5])),
+                        Arc::new(Float64Array::from(vec![10.0])),
+                        Arc::new(StringArray::from(vec![None::<&str>])),
+                    ],
+                )
+                .unwrap(),
+            );
+        }
+        let texts = write_batches(
+            schema,
+            batches,
+            OdvOptions::default(),
+            &["profile.txt", "timeseries.txt"],
+        )
+        .await;
+        assert_eq!(data_lines(&texts[0]), 0, "{}", texts[0]);
+        assert_eq!(data_lines(&texts[1]), 2, "{}", texts[1]);
     }
 
     /// Parquet written by pandas or pyarrow holds `LargeUtf8` strings. The writer takes them.
@@ -1865,7 +2040,10 @@ mod tests {
             .expect("profile.txt")
             .read_to_string(&mut profile)
             .unwrap();
-        assert!(profile.lines().any(|line| line.starts_with("c1\t")), "{profile}");
+        assert!(
+            profile.lines().any(|line| line.starts_with("c1\t")),
+            "{profile}"
+        );
     }
 
     #[test]
@@ -1887,8 +2065,8 @@ mod tests {
         // Depth is the primary variable for profiles.
         assert!(text.contains("is_primary_variable=\"T\""));
         assert!(text.contains("time_ISO8601"));
-        // Float columns map to ODV value_type FLOAT.
-        assert!(text.contains("value_type=\"FLOAT\""));
+        // Float64 columns map to ODV value_type DOUBLE.
+        assert!(text.contains("value_type=\"DOUBLE\""));
         // The data row is written via the CSV writer.
         assert!(text.contains("c1"));
     }
@@ -2050,6 +2228,15 @@ mod tests {
         assert!(!W::has_changes(&StringArray::from(vec!["a", "a"])));
         assert!(W::has_changes(&StringArray::from(vec!["a", "b"])));
         assert!(W::has_changes(&TimestampSecondArray::from(vec![10, 20])));
+
+        // A null next to a value is a change; two nulls are not.
+        assert!(W::has_changes(&Float64Array::from(vec![Some(1.0), None])));
+        assert!(!W::has_changes(&Float64Array::from(vec![
+            None::<f64>,
+            None
+        ])));
+        // Types outside the old fixed list count too.
+        assert!(W::has_changes(&Date32Array::from(vec![1, 2])));
     }
 
     // ── key_batches ────────────────────────────────────────────────────
@@ -2177,8 +2364,7 @@ mod tests {
         ));
 
         // A single, unvarying row defaults to Profile.
-        let single =
-            classify_batch_fixture(vec![1.0], vec![2.0], vec!["t0"], vec![10.0]);
+        let single = classify_batch_fixture(vec![1.0], vec![2.0], vec!["t0"], vec![10.0]);
         assert!(matches!(
             W::classify_batch(single, &opts, &mut None, &mut None).unwrap(),
             OdvBatchType::Profile(_)
@@ -2203,8 +2389,8 @@ mod tests {
             ],
         )
         .unwrap();
-        let err = W::classify_batch(batch, &OdvOptions::default(), &mut None, &mut None)
-            .unwrap_err();
+        let err =
+            W::classify_batch(batch, &OdvOptions::default(), &mut None, &mut None).unwrap_err();
         assert!(err.to_string().contains("Longitude column"));
     }
 
@@ -2262,10 +2448,7 @@ mod tests {
 
         assert_eq!(opts.data_columns.len(), 1);
         assert_eq!(opts.data_columns[0].column_name, "oxygen");
-        assert_eq!(
-            opts.data_columns[0].qf_column.as_deref(),
-            Some("oxygen_qc")
-        );
+        assert_eq!(opts.data_columns[0].qf_column.as_deref(), Some("oxygen_qc"));
         // No stray metadata columns: the core ODV columns are all excluded.
         assert!(
             opts.meta_columns.is_empty(),

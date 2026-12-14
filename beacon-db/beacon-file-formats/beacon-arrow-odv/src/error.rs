@@ -26,4 +26,8 @@ pub enum OdvError {
     QualityControlFieldNotFound(String),
     #[error("Invalid QF field {0}")]
     InvalidQualityControlField(String),
+    #[error("Failed to read the ODV column header row: {0}")]
+    HeaderRowError(csv::Error),
+    #[error("The ODV file has no column header row")]
+    MissingHeaderRow,
 }
