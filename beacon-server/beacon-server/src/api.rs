@@ -193,6 +193,49 @@ impl QueryRequest {
     }
 }
 
+/// One query that runs now, from `GET /api/admin/queries`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
+pub struct RunningQueryView {
+    /// The query's unique identifier (UUID).
+    pub query_id: String,
+    /// The principal that runs the query (`anonymous` when none authenticated).
+    #[schema(example = "beacon-admin")]
+    pub username: String,
+    /// `planning`, `running` or `cancelling`.
+    #[schema(example = "running")]
+    pub state: String,
+    /// When the query started, RFC 3339 in UTC.
+    #[schema(example = "2026-12-11T09:21:03.114Z")]
+    pub started_at: String,
+    /// Wall-clock time since the start, in milliseconds.
+    pub elapsed_ms: u64,
+    /// CPU time the query has used, in milliseconds.
+    pub cpu_time_ms: u64,
+    /// Rows that the client has received.
+    pub result_num_rows: u64,
+    /// The original query payload.
+    #[schema(value_type = Object)]
+    pub query: Value,
+}
+
+impl From<beacon_core::query_registry::RunningQuery> for RunningQueryView {
+    fn from(query: beacon_core::query_registry::RunningQuery) -> Self {
+        Self {
+            query_id: query.query_id.to_string(),
+            username: query.username,
+            state: query.state.as_str().to_string(),
+            started_at: query
+                .started_at
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string(),
+            elapsed_ms: query.elapsed_ms,
+            cpu_time_ms: query.cpu_time_ms,
+            result_num_rows: query.result_num_rows,
+            query: query.query,
+        }
+    }
+}
+
 /// Planner and execution metrics recorded for a previously executed query,
 /// retrievable by query id via `GET /api/query/metrics/{query_id}`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]

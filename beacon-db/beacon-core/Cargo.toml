@@ -30,6 +30,7 @@ datafusion = { workspace=true }
 datafusion-federation = { workspace=true }
 arrow = { workspace=true}
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 object_store = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }

@@ -203,3 +203,61 @@ describe("AdminClient.tableDefinition", () => {
     expect(result.definition).toBe("CREATE VIEW argo AS SELECT 1");
   });
 });
+
+describe("AdminClient live queries", () => {
+  const QUERY = {
+    query_id: "0b8a4f0e-6d0c-4b53-9a1c-0c1e7a6f2a11",
+    username: "admin",
+    state: "running",
+    started_at: "2026-12-11T10:00:00.000Z",
+    elapsed_ms: 1200,
+    cpu_time_ms: 800,
+    result_num_rows: 0,
+    query: { sql: "SELECT 1" },
+  };
+
+  /** A fetch stub that answers the three live-query routes. */
+  function queriesFetch() {
+    const calls: { method: string; url: string }[] = [];
+    const fn = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, url: String(url) });
+      if (method === "DELETE") return new Response(null, { status: 204 });
+      const body = String(url).endsWith("/queries") ? [QUERY] : QUERY;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    return { fn: fn as unknown as typeof fetch, calls };
+  }
+
+  it("lists the live queries", async () => {
+    const { fn, calls } = queriesFetch();
+
+    const queries = await adminClient(fn).admin.listRunningQueries();
+
+    expect(queries).toEqual([QUERY]);
+    expect(calls[0]).toEqual({ method: "GET", url: "http://beacon.test/api/admin/queries" });
+  });
+
+  it("gets one live query", async () => {
+    const { fn, calls } = queriesFetch();
+
+    const query = await adminClient(fn).admin.getRunningQuery(QUERY.query_id);
+
+    expect(query.state).toBe("running");
+    expect(calls[0]!.url).toBe(`http://beacon.test/api/admin/queries/${QUERY.query_id}`);
+  });
+
+  it("cancels a live query", async () => {
+    const { fn, calls } = queriesFetch();
+
+    await adminClient(fn).admin.cancelQuery(QUERY.query_id);
+
+    expect(calls[0]).toEqual({
+      method: "DELETE",
+      url: `http://beacon.test/api/admin/queries/${QUERY.query_id}`,
+    });
+  });
+});
