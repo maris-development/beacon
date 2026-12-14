@@ -18,6 +18,7 @@ pub mod runtime_builder;
 pub mod schema_persistence;
 pub(crate) mod secret_persistence;
 pub mod settings;
+mod short_lists;
 mod statement_plan;
 mod table_name;
 pub(crate) mod system_schema;

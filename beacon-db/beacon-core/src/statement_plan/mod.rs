@@ -618,6 +618,12 @@ pub(crate) async fn execute_statement_plan_tracked(
             beacon_datafusion_ext::cancel::QueryCancellation::new(token.clone()),
         ));
     }
+    // `VERBOSE` asks for the full plans.
+    let shows_short_plans = match &plan {
+        LogicalPlan::Explain(explain) => !explain.verbose,
+        LogicalPlan::Analyze(analyze) => !analyze.verbose,
+        _ => false,
+    };
     let mut physical_plan = state.create_physical_plan(&plan).await?;
     if let Some(limit) = output_row_limit {
         physical_plan = crate::query_row_limit::limit_output(physical_plan, limit)?;
@@ -637,6 +643,11 @@ pub(crate) async fn execute_statement_plan_tracked(
         Arc::new(datafusion::execution::TaskContext::from(&state)),
     )?;
     let stream = CoalesceSqlStream::from_session(session_ctx).coalesce(stream);
+    let stream = if shows_short_plans {
+        crate::short_lists::shorten_plan_stream(stream)
+    } else {
+        stream
+    };
 
     if stream.schema().fields().is_empty() {
         let schema = stream.schema();
