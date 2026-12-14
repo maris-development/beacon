@@ -22,7 +22,7 @@ use super::{
     beacon_version,
     manifest::valid_name,
     native::{library_file_name, load_native},
-    registry::{ClaimGuard, PluginRegistry},
+    registry::{ClaimGuard, PluginRegistry, PluginStatus},
     source::{fetch_archive, PluginSource},
     store::{self, InstallRecord, Listing, TEMP_PREFIX},
     PluginManifest, MANIFEST_FILE,
@@ -485,14 +485,22 @@ pub(crate) async fn install_with_kind(
     name: &str,
     source_text: &str,
 ) -> Result<(), InstallError> {
-    let fetched = async {
+    let reserved = (|| {
         anyhow::ensure!(valid_name(name), "invalid plugin name '{name}'");
         let source = PluginSource::parse(source_text)?;
         let guard = registry.begin_install(name)?;
-        let (archive, sha256) = fetch_archive(&source, name).await?;
-        Ok((guard, archive, sha256))
-    };
-    let (_guard, archive, sha256) = fetched.await.map_err(InstallError::Fetch)?;
+        Ok((guard, source))
+    })();
+    let (_guard, source) = reserved.map_err(InstallError::Fetch)?;
+    // A different runtime on the same plugins directory installed the plugin.
+    if let Ok(record) = store::read_record(&plugins_dir.join(name)) {
+        return load_from_disk(session, registry, plugins_dir, name, record, source_text)
+            .await
+            .map_err(InstallError::Check);
+    }
+    let (archive, sha256) = fetch_archive(&source, name)
+        .await
+        .map_err(InstallError::Fetch)?;
     install_locked(
         session,
         registry,
@@ -504,6 +512,32 @@ pub(crate) async fn install_with_kind(
     )
     .await
     .map_err(InstallError::Check)
+}
+
+/// Registers the stored plugin of `record`. The caller holds the install guard of its name.
+async fn load_from_disk(
+    session: &SessionContext,
+    registry: &PluginRegistry,
+    plugins_dir: &Path,
+    name: &str,
+    record: InstallRecord,
+    source_text: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        record.name == name,
+        "the record names plugin '{}', the folder is '{name}'",
+        record.name
+    );
+    anyhow::ensure!(
+        record.source == source_text,
+        "plugin '{name}' is installed from '{}': run UNINSTALL {name} first",
+        record.source
+    );
+    let reserved = stored_function_names(session).await;
+    let dir = plugins_dir.join(name);
+    let plugin = load_one(session, registry, &dir, &reserved, &record)?;
+    commit(session, registry, record, plugin);
+    Ok(())
 }
 
 /// Checks, stores and registers a plugin archive. The name must be free.
@@ -579,16 +613,30 @@ pub(crate) async fn uninstall(
     plugins_dir: &Path,
     name: &str,
 ) -> anyhow::Result<()> {
-    let _guard = registry.begin_uninstall(name)?;
     let dir = plugins_dir.join(name);
+    let listed = registry
+        .snapshot()
+        .iter()
+        .any(|entry| entry.name == name && entry.status != PluginStatus::Uninstalled);
+    // A different runtime on the same plugins directory installed the plugin.
+    let only_on_disk = !listed && valid_name(name) && dir.join(store::RECORD_FILE).is_file();
+    let _guard = if only_on_disk {
+        registry.begin_install(name)?
+    } else {
+        registry.begin_uninstall(name)?
+    };
     // A temp name first: startup deletes what a failed delete leaves.
     let trash = temp_path(plugins_dir);
     let moved = match std::fs::rename(&dir, &trash) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to delete the plugin folder {}", dir.display()))
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to delete the plugin folder {}; a different process can hold the plugin",
+                    dir.display()
+                )
+            })
         }
     };
     let names = registry.owned_names(name);

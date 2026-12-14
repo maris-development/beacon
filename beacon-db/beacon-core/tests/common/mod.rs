@@ -273,6 +273,14 @@ pub async fn runtime_with(
     }
 }
 
+/// A runtime with its own storage and `plugins_dir` as its plugins directory.
+pub async fn runtime_on(tag: &str, plugins_dir: PathBuf) -> TestRuntime {
+    let dir = plugins_dir.clone();
+    let mut rt = runtime_with(tag, move |b| b.with_plugins_dir(dir)).await;
+    rt.storage.plugins_dir = plugins_dir;
+    rt
+}
+
 /// The default test runtime: isolated storage and ephemeral tables.
 pub async fn runtime(tag: &str) -> TestRuntime {
     runtime_with(tag, |b| b).await
