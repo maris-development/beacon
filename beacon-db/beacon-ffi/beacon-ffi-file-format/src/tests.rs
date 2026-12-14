@@ -19,6 +19,8 @@ use datafusion::physical_plan::RecordBatchStream;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::{Stream, StreamExt, stream};
 
+use beacon_ffi_abi::extension_id;
+
 use super::*;
 
 /// A memory pool without a limit, for a request that reserves nothing.
@@ -267,4 +269,37 @@ async fn stream_drop_panic_is_caught() {
     let back = import_batch_stream(export_batch_stream(stream));
     drop(back);
     assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_scan_request_carries_the_base_extensions() {
+    let request = ScanRequest {
+        schema: two_columns(),
+        filters: Vec::new(),
+        limit: None,
+        batch_size: 8192,
+        memory_pool: unbounded_pool(),
+    };
+    let ffi = FFI_ScanRequest::from(&request);
+    // SAFETY: `TEST_ECHO` gives a `u64`.
+    let known = unsafe { ffi.extensions.data::<u64>(extension_id::TEST_ECHO) };
+    assert_eq!(known, Some(&710));
+    // SAFETY: an unknown id gives no data.
+    assert!(unsafe { ffi.extensions.data::<u64>(1) }.is_none());
+}
+
+#[test]
+fn a_write_request_carries_the_base_extensions() {
+    let request = WriteRequest {
+        path: object_store::path::Path::from("out/a.exf"),
+        schema: two_columns(),
+        local_path: None,
+        memory_pool: unbounded_pool(),
+    };
+    let ffi = FFI_WriteRequest::from(&request);
+    // SAFETY: `TEST_ECHO` gives a `u64`.
+    let known = unsafe { ffi.extensions.data::<u64>(extension_id::TEST_ECHO) };
+    assert_eq!(known, Some(&710));
+    // SAFETY: an unknown id gives no data.
+    assert!(unsafe { ffi.extensions.data::<u64>(1) }.is_none());
 }

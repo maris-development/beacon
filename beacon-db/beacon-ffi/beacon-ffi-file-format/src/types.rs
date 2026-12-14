@@ -13,6 +13,7 @@ use datafusion_ffi::util::FFI_Option;
 use stabby::string::String as SString;
 use stabby::vec::Vec as SVec;
 
+use beacon_ffi_abi::FFI_RequestExtensions;
 use beacon_ffi_memory_pool::FFI_MemoryPool;
 
 /// What a format returns from `open`.
@@ -190,6 +191,8 @@ pub struct FFI_ScanRequest {
     pub batch_size: u64,
     /// The memory pool of the caller.
     pub memory_pool: FFI_MemoryPool,
+    /// New request data by id. See [`FFI_RequestExtensions`].
+    pub extensions: FFI_RequestExtensions,
 }
 
 impl From<&ScanRequest> for FFI_ScanRequest {
@@ -204,6 +207,7 @@ impl From<&ScanRequest> for FFI_ScanRequest {
             limit: request.limit.map(|limit| limit as u64).into(),
             batch_size: request.batch_size as u64,
             memory_pool: FFI_MemoryPool::new(Arc::clone(&request.memory_pool)),
+            extensions: FFI_RequestExtensions::base(),
         }
     }
 }
@@ -254,6 +258,8 @@ pub struct FFI_WriteRequest {
     pub local_path: FFI_Option<SString>,
     /// The memory pool of the caller.
     pub memory_pool: FFI_MemoryPool,
+    /// New request data by id. See [`FFI_RequestExtensions`].
+    pub extensions: FFI_RequestExtensions,
 }
 
 impl From<&WriteRequest> for FFI_WriteRequest {
@@ -267,6 +273,7 @@ impl From<&WriteRequest> for FFI_WriteRequest {
                 .map(|path| SString::from(path.to_string_lossy().as_ref()))
                 .into(),
             memory_pool: FFI_MemoryPool::new(Arc::clone(&request.memory_pool)),
+            extensions: FFI_RequestExtensions::base(),
         }
     }
 }

@@ -16,6 +16,8 @@ use object_store::memory::InMemory;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use tokio::runtime::Handle;
 
+use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
+
 use super::tests::two_columns;
 use super::*;
 
@@ -300,4 +302,42 @@ fn export_file_formats_catches_a_panic() {
         "{}",
         text.as_str()
     );
+}
+
+#[test]
+fn the_factory_table_has_the_echo_extension() {
+    let table = FFI_FileFormatFactory::new(Arc::new(Defaults));
+    // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+    let answer = unsafe {
+        let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+        let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+        (functions.echo)(&extension, 7)
+    };
+    assert_eq!(answer, 7);
+}
+
+#[test]
+fn the_factory_table_has_no_unknown_extension() {
+    let table = FFI_FileFormatFactory::new(Arc::new(Defaults));
+    // SAFETY: the table is alive.
+    assert!(unsafe { (table.extension)(&table, 1) }.is_none());
+}
+
+#[test]
+fn the_format_table_has_the_echo_extension() {
+    let table = FFI_FileFormat::new(Arc::new(EmptyReader));
+    // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+    let answer = unsafe {
+        let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+        let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+        (functions.echo)(&extension, 7)
+    };
+    assert_eq!(answer, 7);
+}
+
+#[test]
+fn the_format_table_has_no_unknown_extension() {
+    let table = FFI_FileFormat::new(Arc::new(EmptyReader));
+    // SAFETY: the table is alive.
+    assert!(unsafe { (table.extension)(&table, 1) }.is_none());
 }

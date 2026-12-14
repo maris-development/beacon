@@ -25,6 +25,7 @@ use super::types::{FFI_ScanRequest, FFI_SortKey, FFI_WriteRequest, ScanRequest, 
 use beacon_ffi_object_store::{FFI_ObjectMeta, FFI_ObjectStore};
 use beacon_ffi_abi::panic_message;
 use beacon_ffi_abi::sdk_abi_version;
+use beacon_ffi_abi::{FFI_Extension, base_extension_fn};
 
 /// A configured file format ([`FormatReader`]) as FFI data.
 ///
@@ -72,6 +73,8 @@ pub struct FFI_FileFormat {
     pub release: unsafe extern "C" fn(format: &mut Self),
     /// The exporter state. Only the exporter reads it.
     pub private_data: *mut c_void,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // The format is `Send + Sync`, and the functions take `&Self`.
@@ -97,6 +100,7 @@ impl FFI_FileFormat {
             clone: clone_fn,
             release: release_fn,
             private_data: Box::into_raw(private_data) as *mut c_void,
+            extension: base_extension_fn::<Self>,
         }
     }
 

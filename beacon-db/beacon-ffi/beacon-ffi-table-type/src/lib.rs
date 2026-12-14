@@ -23,7 +23,7 @@ use tokio::runtime::Handle;
 use beacon_ffi_host::HostApi;
 use beacon_ffi_host::ffi::FFI_Host;
 use beacon_ffi_abi::panic_message;
-use beacon_ffi_abi::{ABI_VERSION, sdk_abi_version};
+use beacon_ffi_abi::{ABI_VERSION, FFI_Extension, base_extension_fn, sdk_abi_version};
 use runtime::{PluginContext, RuntimeFactory};
 
 /// A table type that a plugin exports: the `STORED AS` name and its factory.
@@ -63,6 +63,8 @@ pub struct FFI_PluginTableType {
     pub name: SString,
     /// The factory. It runs inside the plugin runtime and turns panics into errors.
     pub factory: FFI_TableProviderFactory,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 /// The name of the table types symbol, with a trailing NUL.
@@ -82,6 +84,7 @@ fn export_table_type(table_type: TableType, context: &Arc<PluginContext>) -> FFI
             context.task_ctx_provider(),
             None,
         ),
+        extension: base_extension_fn::<FFI_PluginTableType>,
     }
 }
 

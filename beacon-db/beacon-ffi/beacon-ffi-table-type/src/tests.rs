@@ -16,6 +16,7 @@ use datafusion_ffi::util::FFI_Result;
 use object_store::ObjectStoreExt;
 use object_store::path::Path;
 
+use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
 use beacon_ffi_host::Host;
 use beacon_ffi_host::testing::{TEST_POOL_BYTES, TestHost, foreign_table};
 use datafusion::execution::memory_pool::MemoryConsumer;
@@ -698,4 +699,31 @@ async fn a_plugin_scan_fails_at_the_host_limit() {
     };
     assert!(error.to_string().contains("Resources exhausted"), "{error}");
     assert_eq!(host.pool.reserved(), 0);
+}
+
+/// The one exported table of `make_tables`.
+fn table_type_table() -> FFI_PluginTableType {
+    let FFI_Result::Ok(mut exported) = export_table_types(make_tables, test_host()) else {
+        panic!("expected types");
+    };
+    exported.remove(0).unwrap()
+}
+
+#[test]
+fn the_table_type_table_has_the_echo_extension() {
+    let table = table_type_table();
+    // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+    let answer = unsafe {
+        let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+        let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+        (functions.echo)(&extension, 7)
+    };
+    assert_eq!(answer, 7);
+}
+
+#[test]
+fn the_table_type_table_has_no_unknown_extension() {
+    let table = table_type_table();
+    // SAFETY: the table is alive.
+    assert!(unsafe { (table.extension)(&table, 1) }.is_none());
 }

@@ -22,7 +22,7 @@ pub use panic_safe_udf::PanicSafeUdf;
 pub use scalar_args::ScalarArgsUdf;
 use scalar_args::{InvokeFn, invoke_fn};
 
-use beacon_ffi_abi::panic_message;
+use beacon_ffi_abi::{FFI_Extension, base_extension_fn, panic_message};
 
 /// The name of the scalar functions symbol, with a trailing NUL.
 pub const SCALAR_FUNCTIONS_SYMBOL: &[u8] = b"beacon_plugin_scalar_functions\0";
@@ -39,6 +39,8 @@ pub struct FFI_ScalarFunction {
     pub invoke: InvokeFn,
     /// The planner hooks of the function, see [`FunctionHooks`].
     pub hooks: FFI_Option<FFI_FunctionHooks>,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 /// Calls `make` and converts its UDFs and their hooks to FFI structs.
@@ -64,6 +66,7 @@ pub fn export_scalar_functions(
                 udf: FFI_ScalarUDF::from(Arc::new(safe)),
                 invoke: invoke_fn,
                 hooks: hooks.into(),
+                extension: base_extension_fn::<FFI_ScalarFunction>,
             });
         }
         functions
@@ -88,6 +91,7 @@ pub fn import_scalar_function(function: FFI_ScalarFunction) -> ScalarUDF {
         udf: ffi_udf,
         invoke,
         hooks,
+        extension: _,
     } = function;
     let foreign = ScalarUDF::new_from_shared_impl(Arc::<dyn ScalarUDFImpl>::from(&ffi_udf));
     let udf = ScalarUDF::from(ScalarArgsUdf::new(Arc::new(foreign), ffi_udf, invoke));
@@ -111,6 +115,8 @@ pub(crate) mod tests {
     };
     use datafusion::scalar::ScalarValue;
     use datafusion_ffi::util::FFI_Result;
+
+    use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
 
     use super::*;
 
@@ -263,5 +269,48 @@ pub(crate) mod tests {
         let err = udf.coerce_types(&[DataType::Int64]).unwrap_err();
         assert!(err.to_string().contains("panicked"), "{err}");
         assert!(err.to_string().contains("coerce exploded"), "{err}");
+    }
+
+    /// The one exported function of `make_functions`.
+    fn function_table() -> FFI_ScalarFunction {
+        let FFI_Result::Ok(mut functions) = export_scalar_functions(make_functions) else {
+            panic!("expected functions");
+        };
+        functions.remove(0).unwrap()
+    }
+
+    #[test]
+    fn the_function_table_has_the_echo_extension() {
+        let table = function_table();
+        // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+        let answer = unsafe {
+            let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+            let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+            (functions.echo)(&extension, 7)
+        };
+        assert_eq!(answer, 7);
+    }
+
+    #[test]
+    fn the_function_table_has_no_unknown_extension() {
+        let table = function_table();
+        // SAFETY: the table is alive.
+        assert!(unsafe { (table.extension)(&table, 1) }.is_none());
+    }
+
+    #[test]
+    fn a_function_extension_outlives_its_table() {
+        let table = function_table();
+        // SAFETY: the table is alive.
+        let extension = unsafe { (table.extension)(&table, extension_id::TEST_ECHO) };
+        // The import takes the table apart.
+        let udf = import_scalar_function(table);
+        drop(udf);
+        // SAFETY: the handle owns its data, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+        let answer = unsafe {
+            let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+            (functions.echo)(&extension, 9)
+        };
+        assert_eq!(answer, 9);
     }
 }

@@ -19,6 +19,7 @@ use super::types::{ArgSpec, FFI_ArgSpec, OutputKind};
 use beacon_ffi_abi::ABI_VERSION;
 use beacon_ffi_abi::panic_message;
 use beacon_ffi_abi::sdk_abi_version;
+use beacon_ffi_abi::{FFI_Extension, base_extension_fn};
 
 /// A file format that a plugin exports. Beacon makes one configured format per table.
 pub trait FormatFactory: Send + Sync + 'static {
@@ -114,6 +115,8 @@ pub struct FFI_FileFormatFactory {
     pub release: unsafe extern "C" fn(factory: &mut Self),
     /// The exporter state. Only the exporter reads it.
     pub private_data: *mut c_void,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // The factory is `Send + Sync`, and the functions take `&Self`.
@@ -180,6 +183,7 @@ impl FFI_FileFormatFactory {
             clone: clone_fn,
             release: release_fn,
             private_data: Box::into_raw(private_data) as *mut c_void,
+            extension: base_extension_fn::<Self>,
         }
     }
 
