@@ -1,13 +1,18 @@
-use std::sync::Arc;
 use object_store::ObjectStoreExt;
+use std::sync::Arc;
 
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition, ViewTableDefinition};
 use beacon_external_table::ExternalTable;
 use datafusion::{
-    catalog::TableProvider, datasource::ViewTable, error::DataFusionError,
-    execution::object_store::ObjectStoreUrl, prelude::SessionContext,
+    catalog::TableProvider,
+    datasource::ViewTable,
+    error::DataFusionError,
+    execution::{object_store::ObjectStoreUrl, runtime_env::RuntimeEnv},
+    prelude::SessionContext,
 };
 use futures::StreamExt;
+
+use super::is_reserved_table_folder;
 
 /// The file name of the comments sidecar in a table directory.
 const COMMENTS_FILE: &str = "comments.json";
@@ -16,9 +21,25 @@ fn comments_path(table_name: &str) -> object_store::path::Path {
     object_store::path::Path::from(format!("{table_name}/{COMMENTS_FILE}"))
 }
 
+fn table_json_path(table_name: &str) -> object_store::path::Path {
+    object_store::path::Path::from(format!("{table_name}/table.json"))
+}
+
+/// Refuse a table name whose folder is the store root or holds other data.
+fn ensure_table_folder(table_name: &str) -> datafusion::error::Result<()> {
+    if is_reserved_table_folder(table_name) {
+        return Err(DataFusionError::Plan(format!(
+            "Table name '{table_name}' is reserved for the folders of the tables store"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SchemaPersistenceService {
-    session_context: Arc<SessionContext>,
+    /// The runtime env, not the session: a call from inside a session lock must not
+    /// lock the session state again.
+    runtime_env: Arc<RuntimeEnv>,
     table_directory_store_url: ObjectStoreUrl,
 }
 
@@ -27,8 +48,16 @@ impl SchemaPersistenceService {
         session_context: Arc<SessionContext>,
         table_directory_store_url: ObjectStoreUrl,
     ) -> Self {
+        Self::with_runtime_env(session_context.runtime_env(), table_directory_store_url)
+    }
+
+    /// A service that resolves the tables store in `runtime_env`.
+    pub fn with_runtime_env(
+        runtime_env: Arc<RuntimeEnv>,
+        table_directory_store_url: ObjectStoreUrl,
+    ) -> Self {
         Self {
-            session_context,
+            runtime_env,
             table_directory_store_url,
         }
     }
@@ -54,7 +83,10 @@ impl SchemaPersistenceService {
     ) -> datafusion::error::Result<()> {
         let table_object_store = self.table_object_store(table_name)?;
         table_object_store
-            .put(&comments_path(table_name), comments_json.into_bytes().into())
+            .put(
+                &comments_path(table_name),
+                comments_json.into_bytes().into(),
+            )
             .await
             .map_err(|error| {
                 DataFusionError::Plan(format!(
@@ -134,8 +166,7 @@ impl SchemaPersistenceService {
         &self,
         table_name: &str,
     ) -> datafusion::error::Result<Arc<dyn object_store::ObjectStore>> {
-        self.session_context
-            .runtime_env()
+        self.runtime_env
             .object_store(&self.table_directory_store_url)
             .map_err(|error| {
                 DataFusionError::Plan(format!(
@@ -145,9 +176,26 @@ impl SchemaPersistenceService {
             })
     }
 
+    /// Delete the folder `<table_name>/`. The definition goes first and its error
+    /// returns, so a table is either gone for good or still loads after a restart.
+    /// The other files are deleted next; their errors are only logged.
     pub async fn remove_persisted_table(&self, table_name: &str) -> datafusion::error::Result<()> {
+        ensure_table_folder(table_name)?;
         let path = object_store::path::Path::from(table_name);
         let table_object_store = self.table_object_store(table_name)?;
+
+        match table_object_store
+            .delete(&table_json_path(table_name))
+            .await
+        {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+            Err(error) => {
+                return Err(DataFusionError::Plan(format!(
+                    "Failed to delete the definition of table {}: {}",
+                    table_name, error
+                )))
+            }
+        }
 
         let mut removable_files = table_object_store.list(Some(&path));
         while let Some(file) = removable_files.next().await {
@@ -196,7 +244,8 @@ impl SchemaPersistenceService {
         table_name: &str,
         table_json: String,
     ) -> datafusion::error::Result<()> {
-        let path = object_store::path::Path::from(format!("{}/table.json", table_name));
+        ensure_table_folder(table_name)?;
+        let path = table_json_path(table_name);
         let table_object_store = self.table_object_store(table_name)?;
 
         table_object_store
@@ -265,11 +314,18 @@ pub fn definition_from_provider(
 mod tests {
     use super::SchemaPersistenceService;
     use beacon_datafusion_ext::table_ext::ViewTableDefinition;
+    use bytes::Bytes;
     use datafusion::{
         datasource::ViewTable, execution::object_store::ObjectStoreUrl, prelude::SessionContext,
     };
+    use futures::stream::BoxStream;
     use futures::StreamExt;
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path};
+    use object_store::{
+        memory::InMemory, path::Path, CopyOptions, GetOptions, GetResult, ListResult,
+        MultipartUpload, ObjectMeta, ObjectStore, ObjectStoreExt, PutMultipartOptions, PutOptions,
+        PutPayload, PutResult,
+    };
+    use std::ops::Range;
     use std::sync::Arc;
     use url::Url;
 
@@ -422,5 +478,191 @@ mod tests {
             .await
             .expect("load should succeed")
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn remove_refuses_the_store_root_and_reserved_folders() {
+        let (service, _ctx, table_store, _url) = test_service();
+        for path in [
+            "__crawlers__/argo.json",
+            "__beacon_secrets__/s3.json",
+            "__functions/f.json",
+            "__materialized__/mv/1/part.parquet",
+            "lance/default/t.lance/data.bin",
+        ] {
+            table_store
+                .put(&Path::from(path), b"x".to_vec().into())
+                .await
+                .expect("fixture should be written");
+        }
+
+        for name in [
+            "",
+            " ",
+            "__crawlers__",
+            "__beacon_secrets__",
+            "__functions",
+            "__materialized__",
+            "lance",
+            "LANCE",
+            "lance/default",
+        ] {
+            let error = service
+                .remove_persisted_table(name)
+                .await
+                .expect_err(name)
+                .to_string();
+            assert!(error.contains("reserved"), "{name}: {error}");
+        }
+
+        let mut remaining = 0;
+        let mut listing = table_store.list(None);
+        while let Some(entry) = listing.next().await {
+            entry.expect("listing should succeed");
+            remaining += 1;
+        }
+        assert_eq!(remaining, 5, "no file of a reserved folder is deleted");
+    }
+
+    #[tokio::test]
+    async fn persist_refuses_reserved_folders() {
+        let (service, session_context, _, _) = test_service();
+        let sql = "SELECT 1 AS x";
+        let plan = session_context
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .expect("logical plan should be created");
+        let view = ViewTable::new(plan, Some(sql.to_string()));
+
+        for name in ["lance", "__crawlers__"] {
+            let error = service
+                .persist_provider_definition(name, &view)
+                .await
+                .expect_err(name)
+                .to_string();
+            assert!(error.contains("reserved"), "{name}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_returns_the_error_of_the_definition_delete() {
+        let session_context = Arc::new(SessionContext::new());
+        let store = Arc::new(DefinitionDeleteFails {
+            inner: InMemory::new(),
+        });
+        let tables_url = ObjectStoreUrl::parse("db://").expect("db url should parse");
+        session_context.register_object_store(
+            &Url::parse(tables_url.as_str()).expect("db url should be valid"),
+            store.clone(),
+        );
+        let service = SchemaPersistenceService::new(session_context, tables_url);
+        for path in ["obs/table.json", "obs/data.parquet"] {
+            store
+                .put(&Path::from(path), b"x".to_vec().into())
+                .await
+                .expect("fixture should be written");
+        }
+
+        let error = service
+            .remove_persisted_table("obs")
+            .await
+            .expect_err("a failed definition delete must fail the removal");
+
+        assert!(error.to_string().contains("definition"), "{error}");
+        assert!(
+            store.get(&Path::from("obs/data.parquet")).await.is_ok(),
+            "the data stays while the definition stays"
+        );
+    }
+
+    /// An in-memory store that refuses to delete a `table.json`.
+    #[derive(Debug)]
+    struct DefinitionDeleteFails {
+        inner: InMemory,
+    }
+
+    impl std::fmt::Display for DefinitionDeleteFails {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "DefinitionDeleteFails")
+        }
+    }
+
+    fn refuse_table_json(location: object_store::Result<Path>) -> object_store::Result<Path> {
+        let location = location?;
+        if location.filename() == Some("table.json") {
+            return Err(object_store::Error::Generic {
+                store: "DefinitionDeleteFails",
+                source: "delete refused".into(),
+            });
+        }
+        Ok(location)
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for DefinitionDeleteFails {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> object_store::Result<PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &Path,
+            options: GetOptions,
+        ) -> object_store::Result<GetResult> {
+            self.inner.get_opts(location, options).await
+        }
+
+        async fn get_ranges(
+            &self,
+            location: &Path,
+            ranges: &[Range<u64>],
+        ) -> object_store::Result<Vec<Bytes>> {
+            self.inner.get_ranges(location, ranges).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<Path>>,
+        ) -> BoxStream<'static, object_store::Result<Path>> {
+            self.inner
+                .delete_stream(locations.map(refuse_table_json).boxed())
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            options: CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
     }
 }

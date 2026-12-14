@@ -14,7 +14,10 @@ use datafusion::common::TableReference;
 
 async fn schema(rt: &TestRuntime, table: &str) -> SchemaRef {
     rt.runtime
-        .table_arrow_schema(TableReference::bare(table), &beacon_core::plan_validator::AllowAll)
+        .table_arrow_schema(
+            TableReference::bare(table),
+            &beacon_core::plan_validator::AllowAll,
+        )
         .await
         .expect("table schema")
 }
@@ -34,7 +37,8 @@ fn column_comment<'a>(schema: &'a SchemaRef, column: &str) -> Option<&'a str> {
 
 async fn run(rt: &TestRuntime, statements: &[&str]) {
     for sql in statements {
-        rt.sql_as(sql, beacon_core::plan_validator::allow_all()).await;
+        rt.sql_as(sql, beacon_core::plan_validator::allow_all())
+            .await;
     }
 }
 
@@ -144,7 +148,10 @@ async fn an_unknown_column_is_rejected_but_null_removes_a_stale_key() {
     run(&rt, &["CREATE TABLE obs (depth DOUBLE)"]).await;
 
     let unknown = rt
-        .try_sql_as("COMMENT ON COLUMN obs.ghost IS 'x'", beacon_core::plan_validator::allow_all())
+        .try_sql_as(
+            "COMMENT ON COLUMN obs.ghost IS 'x'",
+            beacon_core::plan_validator::allow_all(),
+        )
         .await;
     let remove = rt
         .try_sql_as(
@@ -163,7 +170,10 @@ async fn an_unknown_table_errors_unless_if_exists() {
     let rt = restartable_runtime("tc-unknown-table", |b| b).await;
 
     let missing = rt
-        .try_sql_as("COMMENT ON TABLE nope IS 'x'", beacon_core::plan_validator::allow_all())
+        .try_sql_as(
+            "COMMENT ON TABLE nope IS 'x'",
+            beacon_core::plan_validator::allow_all(),
+        )
         .await;
     let if_exists = rt
         .try_sql_as(
@@ -223,7 +233,10 @@ async fn other_object_types_are_unsupported() {
     let rt = restartable_runtime("tc-object", |b| b).await;
 
     let database = rt
-        .try_sql_as("COMMENT ON DATABASE beacon IS 'x'", beacon_core::plan_validator::allow_all())
+        .try_sql_as(
+            "COMMENT ON DATABASE beacon IS 'x'",
+            beacon_core::plan_validator::allow_all(),
+        )
         .await;
 
     let message = database.expect_err("COMMENT ON DATABASE").to_string();
@@ -331,7 +344,10 @@ async fn system_comments_lists_every_comment_for_the_super_user_only() {
         )
         .await;
     let denied = rt
-        .try_sql_as("SELECT * FROM beacon.system.comments", common::unprivileged())
+        .try_sql_as(
+            "SELECT * FROM beacon.system.comments",
+            common::unprivileged(),
+        )
         .await;
 
     let mut rows = Vec::new();
@@ -373,8 +389,43 @@ async fn the_extension_statements_are_gone() {
         "SHOW EXTENSIONS FOR obs",
     ] {
         assert!(
-            rt.try_sql_as(sql, beacon_core::plan_validator::allow_all()).await.is_err(),
+            rt.try_sql_as(sql, beacon_core::plan_validator::allow_all())
+                .await
+                .is_err(),
             "{sql} must no longer run"
+        );
+    }
+}
+
+/// Concurrent comments on one table each read and rewrite `comments.json`; none is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_column_comments_all_stay() {
+    let rt = common::runtime("tc-concurrent").await;
+    let mut columns = Vec::new();
+    let mut statements = Vec::new();
+    for index in 0..16 {
+        columns.push(format!("c{index} DOUBLE"));
+        statements.push(format!("COMMENT ON COLUMN obs.c{index} IS 'note {index}'"));
+    }
+    run(
+        &rt,
+        &[&format!("CREATE TABLE obs ({})", columns.join(", "))],
+    )
+    .await;
+
+    let mut writes = Vec::new();
+    for sql in &statements {
+        writes.push(rt.sql_as(sql, beacon_core::plan_validator::allow_all()));
+    }
+    futures::future::join_all(writes).await;
+
+    let schema = schema(&rt, "obs").await;
+    for index in 0..16 {
+        let expected = format!("note {index}");
+        assert_eq!(
+            column_comment(&schema, &format!("c{index}")),
+            Some(expected.as_str()),
+            "the comment of c{index} is lost"
         );
     }
 }

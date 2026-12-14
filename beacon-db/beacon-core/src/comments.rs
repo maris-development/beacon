@@ -18,8 +18,8 @@ use std::sync::Arc;
 use anyhow::Context;
 use arrow::datatypes::{Field, Fields, Schema, SchemaRef};
 use beacon_datafusion_ext::consts::DEFAULT_DB_STORE_URL_OBJECT_URL;
-use datafusion::prelude::SessionContext;
 use datafusion::common::TableReference;
+use datafusion::prelude::SessionContext;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -27,6 +27,10 @@ use crate::schema_persistence::SchemaPersistenceService;
 
 /// The schema and field metadata key that carries a comment.
 pub const COMMENT_METADATA_KEY: &str = "comment";
+
+/// Serializes each read-modify-write of a `comments.json`, so two concurrent
+/// comments on one table both stay. Comment writes are rare, so one lock is enough.
+static COMMENT_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The format version of the stored `comments.json` document.
 const COMMENTS_VERSION: u32 = 1;
@@ -243,6 +247,7 @@ pub async fn set_table_comments(
         normalized.set_column(&column, Some(text));
     }
     normalized.validate(&schema)?;
+    let _write = COMMENT_WRITES.lock().await;
     store_comments(ctx, table, &normalized).await
 }
 
@@ -252,6 +257,7 @@ pub async fn delete_table_comments(
     table: &TableReference,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(ctx.table_exist(table.clone())?, "table '{table}' not found");
+    let _write = COMMENT_WRITES.lock().await;
     store_comments(ctx, table, &TableComments::default()).await
 }
 
@@ -266,6 +272,7 @@ pub(crate) async fn comment_on_table(
         anyhow::ensure!(if_exists, "table '{table}' not found");
         return Ok(());
     }
+    let _write = COMMENT_WRITES.lock().await;
     let mut comments = load_comments(ctx, table).await?;
     comments.set_table(comment);
     store_comments(ctx, table, &comments).await
@@ -290,6 +297,7 @@ pub(crate) async fn comment_on_column(
         let schema = provider_schema(ctx, table).await?;
         ensure_column(&schema, column)?;
     }
+    let _write = COMMENT_WRITES.lock().await;
     let mut comments = load_comments(ctx, table).await?;
     comments.set_column(column, comment);
     store_comments(ctx, table, &comments).await
@@ -310,6 +318,7 @@ pub(crate) async fn alter_columns(
     if changes.is_empty() {
         return Ok(());
     }
+    let _write = COMMENT_WRITES.lock().await;
     let mut comments = load_comments(ctx, table).await?;
     for change in changes {
         match change {

@@ -7,14 +7,16 @@
 //! registered or deregistered — so that the catalog survives restarts (it is
 //! rebuilt at startup by [`super::init_tables`]).
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use datafusion::{
     catalog::{MemorySchemaProvider, SchemaProvider, TableProvider},
+    datasource::MemTable,
     error::DataFusionError,
-    execution::object_store::ObjectStoreUrl,
+    execution::{object_store::ObjectStoreUrl, runtime_env::RuntimeEnv},
     prelude::SessionContext,
 };
+use futures::FutureExt;
 
 use beacon_datafusion_ext::table_ext::INTERNAL_TABLE_PREFIX;
 
@@ -26,12 +28,10 @@ use super::service::SchemaPersistenceService;
 pub struct PersistentSchemaProvider {
     inner: Arc<MemorySchemaProvider>,
     runtime_handle: tokio::runtime::Handle,
-    /// A [`Weak`] back-reference: this provider is registered *in* the session
-    /// context's catalog, so a strong reference would form a cycle that leaks the
-    /// context (and the tables store it registers, holding its exclusive lock)
-    /// for the process lifetime. Every use upgrades; during a live runtime the
-    /// context always outlives this provider.
-    session_context: Weak<SessionContext>,
+    /// Resolved once: DataFusion calls this provider under a read lock of the
+    /// session state, and a second read lock waits behind a queued writer.
+    /// The runtime env holds no reference to the session, so there is no cycle.
+    runtime_env: Arc<RuntimeEnv>,
     db_store_url: ObjectStoreUrl,
 }
 
@@ -44,6 +44,12 @@ impl std::fmt::Debug for PersistentSchemaProvider {
     }
 }
 
+/// Whether `table` lives only in memory: a session-only table or the default-table
+/// stand-in. Neither has a persisted definition.
+fn is_session_only(table: &Arc<dyn TableProvider>) -> bool {
+    table.is::<MemTable>() || table.is::<DefaultTablePlaceholder>()
+}
+
 impl PersistentSchemaProvider {
     pub fn new(
         runtime_handle: tokio::runtime::Handle,
@@ -53,19 +59,24 @@ impl PersistentSchemaProvider {
         Self {
             inner: Arc::new(MemorySchemaProvider::new()),
             runtime_handle,
-            session_context: Arc::downgrade(&session_context),
+            runtime_env: session_context.runtime_env(),
             db_store_url,
         }
     }
 
-    /// The persistence side-effect service, or `None` if the session context has
-    /// been torn down (in which case there is no tables store to persist to). In
-    /// practice the context always outlives register/deregister on a live runtime.
-    fn schema_persistence_service(&self) -> Option<SchemaPersistenceService> {
-        Some(SchemaPersistenceService::new(
-            self.session_context.upgrade()?,
+    fn schema_persistence_service(&self) -> SchemaPersistenceService {
+        SchemaPersistenceService::with_runtime_env(
+            self.runtime_env.clone(),
             self.db_store_url.clone(),
-        ))
+        )
+    }
+
+    /// The table under `name`, without an await: the in-memory catalog answers at once.
+    fn current_table(&self, name: &str) -> Option<Arc<dyn TableProvider>> {
+        match self.inner.table(name).now_or_never() {
+            Some(Ok(table)) => table,
+            _ => None,
+        }
     }
 
     /// Registers a **session-only** table: added to the in-memory catalog but never persisted,
@@ -73,42 +84,50 @@ impl PersistentSchemaProvider {
     ///
     /// This is the path for `Connection.register(...)` in the embedded bindings — an ephemeral
     /// view over in-memory Python data (a pandas/pyarrow/polars frame). Such a table is backed
-    /// by a plain [`MemTable`](datafusion::datasource::MemTable), which has no beacon
+    /// by a plain [`MemTable`], which has no beacon
     /// [`TableDefinition`](beacon_datafusion_ext::table_ext::TableDefinition) to serialize;
     /// routing it through the persisting [`Self::register_table`] would fail on exactly that.
     ///
-    /// Overwrite semantics match [`Self::register_table`]: a prior entry under `name` is
-    /// replaced and returned.
+    /// A prior session-only table under `name` is replaced and returned. A persisted table
+    /// under `name` is refused: a `DROP TABLE` of the session-only table would delete it.
     pub fn register_temporary_table(
         &self,
         name: String,
         table: Arc<dyn TableProvider>,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
+        if let Some(existing) = self.current_table(&name) {
+            if !is_session_only(&existing) {
+                return Err(DataFusionError::Plan(format!(
+                    "Table '{name}' is a persisted table; drop it before you register a session-only table under its name"
+                )));
+            }
+        }
         let previous = self.inner.deregister_table(&name)?;
         self.inner.register_table(name, table)?;
         Ok(previous)
     }
 
-    /// Removes a table from the in-memory catalog **without** touching persisted state — the
-    /// counterpart to [`Self::register_temporary_table`]. Returns the removed provider, if any.
+    /// Removes a session-only table from the in-memory catalog **without** touching persisted
+    /// state — the counterpart to [`Self::register_temporary_table`]. Returns the removed
+    /// provider, if any. A persisted table under `name` stays and gives `None`.
     pub fn deregister_temporary_table(
         &self,
         name: &str,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
-        self.inner.deregister_table(name)
+        match self.current_table(name) {
+            Some(existing) if is_session_only(&existing) => self.inner.deregister_table(name),
+            _ => Ok(None),
+        }
     }
 
     /// Run a persistence side effect to completion from the sync `SchemaProvider`
-    /// trait methods. A no-op when the session context is gone. Requires a
-    /// multi-threaded runtime (`block_in_place`).
+    /// trait methods. Requires a multi-threaded runtime (`block_in_place`).
     fn run_persistence<F, Fut>(&self, side_effect: F) -> datafusion::error::Result<()>
     where
         F: FnOnce(SchemaPersistenceService) -> Fut,
         Fut: std::future::Future<Output = datafusion::error::Result<()>>,
     {
-        let Some(persistence) = self.schema_persistence_service() else {
-            return Ok(());
-        };
+        let persistence = self.schema_persistence_service();
         let handle = self.runtime_handle.clone();
         tokio::task::block_in_place(|| handle.block_on(side_effect(persistence)))
     }
@@ -194,10 +213,16 @@ impl SchemaProvider for PersistentSchemaProvider {
         &self,
         name: &str,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
-        self.run_persistence(|persistence| {
-            let remove_name = name.to_string();
-            async move { persistence.remove_persisted_table(&remove_name).await }
-        })?;
+        // `DROP TABLE IF EXISTS` comes here also for a name that holds no table.
+        let Some(existing) = self.current_table(name) else {
+            return Ok(None);
+        };
+        if !is_session_only(&existing) {
+            self.run_persistence(|persistence| {
+                let remove_name = name.to_string();
+                async move { persistence.remove_persisted_table(&remove_name).await }
+            })?;
+        }
 
         self.inner.deregister_table(name)
     }
@@ -305,6 +330,145 @@ mod tests {
             listing.next().await.is_none(),
             "the persisted definition should be removed"
         );
+    }
+
+    async fn store_paths(store: &InMemory) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut listing = store.list(None);
+        while let Some(entry) = listing.next().await {
+            paths.push(entry.expect("listing should succeed").location.to_string());
+        }
+        paths.sort();
+        paths
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deregister_of_a_missing_name_deletes_nothing() {
+        let (provider, _ctx, store) = fixture();
+        for path in [
+            "__crawlers__/argo.json",
+            "__beacon_secrets__/s3.json",
+            "obs/data.bin",
+        ] {
+            store
+                .put(&Path::from(path), b"x".to_vec().into())
+                .await
+                .expect("fixture should be written");
+        }
+
+        for name in ["__crawlers__", "__beacon_secrets__", "", "obs"] {
+            let removed = provider
+                .deregister_table(name)
+                .expect("a missing name is not an error");
+            assert!(removed.is_none(), "{name}");
+        }
+
+        assert_eq!(
+            store_paths(&store).await,
+            [
+                "__beacon_secrets__/s3.json",
+                "__crawlers__/argo.json",
+                "obs/data.bin"
+            ]
+        );
+    }
+
+    fn mem_table() -> Arc<dyn TableProvider> {
+        let schema = Arc::new(datafusion::arrow::datatypes::Schema::empty());
+        Arc::new(MemTable::try_new(schema, vec![vec![]]).expect("mem table should build"))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_only_table_cannot_shadow_a_persisted_table() {
+        let (provider, ctx, store) = fixture();
+        provider
+            .register_table("v".to_string(), view(&ctx, "SELECT 1 AS x").await)
+            .expect("registration should succeed");
+
+        let error = provider
+            .register_temporary_table("v".to_string(), mem_table())
+            .expect_err("a persisted name must be refused");
+        assert!(error.to_string().contains("persisted"), "{error}");
+
+        let removed = provider
+            .deregister_temporary_table("v")
+            .expect("deregistration should succeed");
+        assert!(removed.is_none(), "a persisted table is not session-only");
+        assert!(provider.table_exist("v"));
+        assert_eq!(store_paths(&store).await, ["v/table.json"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn drop_of_a_session_only_table_leaves_the_store() {
+        let (provider, _ctx, store) = fixture();
+        store
+            .put(&Path::from("t/other.bin"), b"x".to_vec().into())
+            .await
+            .expect("fixture should be written");
+        provider
+            .register_temporary_table("t".to_string(), mem_table())
+            .expect("registration should succeed");
+        provider
+            .register_temporary_table("t".to_string(), mem_table())
+            .expect("a session-only table can be replaced");
+
+        let removed = provider
+            .deregister_table("t")
+            .expect("deregistration should succeed");
+
+        assert!(removed.is_some());
+        assert_eq!(store_paths(&store).await, ["t/other.bin"]);
+    }
+
+    type SharedState = Arc<parking_lot::RwLock<datafusion::execution::session_state::SessionState>>;
+    type LockCase = (
+        SharedState,
+        Arc<PersistentSchemaProvider>,
+        Arc<dyn TableProvider>,
+    );
+
+    /// What the helper threads of the lock test use: a `fn` item captures nothing.
+    static LOCK_CASE: parking_lot::Mutex<Option<LockCase>> = parking_lot::Mutex::new(None);
+
+    fn lock_case() -> LockCase {
+        match LOCK_CASE.lock().as_ref() {
+            Some(case) => case.clone(),
+            None => panic!("the lock test sets the case first"),
+        }
+    }
+
+    fn take_write_lock() {
+        let (state, _, _) = lock_case();
+        drop(state.write());
+    }
+
+    fn register_probe() -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
+        let (_, provider, table) = lock_case();
+        provider.register_table("probe".to_string(), table)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn register_does_not_lock_the_session_state_again() {
+        let (provider, ctx, _store) = fixture();
+        let table = view(&ctx, "SELECT 1 AS x").await;
+        let state = ctx.state_ref();
+        *LOCK_CASE.lock() = Some((state.clone(), Arc::new(provider), table));
+
+        // `SessionContext::register_table` holds this read lock while it calls the provider.
+        let guard = state.read();
+        let writer = std::thread::spawn(take_write_lock);
+        // Give the writer time to queue. A queued writer blocks every new reader.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let register = tokio::task::spawn_blocking(register_probe);
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), register).await;
+        drop(guard);
+        writer.join().expect("the writer should finish");
+        *LOCK_CASE.lock() = None;
+
+        outcome
+            .expect("registration must not wait for the queued writer")
+            .expect("the registration task should not panic")
+            .expect("registration should succeed");
     }
 
     #[tokio::test(flavor = "multi_thread")]

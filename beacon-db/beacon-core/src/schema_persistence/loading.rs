@@ -24,10 +24,12 @@ pub async fn load_tables_from_object_store(
         .collect::<Vec<_>>()
         .await;
 
-    let table_json_paths: Vec<_> = paths
-        .into_iter()
-        .filter(|location| location.filename() == Some("table.json"))
-        .collect();
+    let mut table_json_paths = Vec::new();
+    for location in paths {
+        if is_table_definition(&location) {
+            table_json_paths.push(location);
+        }
+    }
 
     for table_json in table_json_paths {
         match open_table_definition(&tables_object_store, &table_json).await {
@@ -37,6 +39,12 @@ pub async fn load_tables_from_object_store(
     }
 
     discovered_tables
+}
+
+/// Whether `location` is the `table.json` of a table. A crawler, secret or function
+/// named `table` is stored as `table.json` too, in its own folder.
+fn is_table_definition(location: &object_store::path::Path) -> bool {
+    location.filename() == Some("table.json") && !super::in_definition_folder(location.as_ref())
 }
 
 /// Read a `table.json` and parse it as a serializable [`TableDefinition`] (the
@@ -53,20 +61,15 @@ async fn open_table_definition(
         .await
         .map_err(|e| anyhow::anyhow!("Failed to read table config bytes: {:?}", e))?;
 
-    serde_json::from_slice::<Arc<dyn TableDefinition>>(&json_bytes).map_err(|e| {
-        anyhow::anyhow!(
-            "Failed to parse table config at {}: {}",
-            table_json,
-            e
-        )
-    })
+    serde_json::from_slice::<Arc<dyn TableDefinition>>(&json_bytes)
+        .map_err(|e| anyhow::anyhow!("Failed to parse table config at {}: {}", table_json, e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::load_tables_from_object_store;
     use beacon_datafusion_ext::table_ext::{TableDefinition, ViewTableDefinition};
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path};
+    use object_store::{memory::InMemory, path::Path, ObjectStore, ObjectStoreExt};
     use std::sync::Arc;
 
     fn view_definition(name: &str) -> Arc<dyn TableDefinition> {
@@ -108,5 +111,26 @@ mod tests {
 
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].table_name(), "ok_table");
+    }
+
+    #[tokio::test]
+    async fn load_tables_skips_crawlers_secrets_and_functions_named_table() {
+        let store = InMemory::new();
+        // A valid definition in each folder shows that the folder, not the parse, skips it.
+        for folder in ["__crawlers__", "__beacon_secrets__", "__functions"] {
+            let definition = serde_json::to_vec(&view_definition(folder))
+                .expect("test table definition should serialize");
+            store
+                .put(
+                    &Path::from(format!("{folder}/table.json")),
+                    definition.into(),
+                )
+                .await
+                .expect("fixture should be written");
+        }
+
+        let loaded = load_tables_from_object_store(Arc::new(store)).await;
+
+        assert!(loaded.is_empty(), "loaded {} definitions", loaded.len());
     }
 }

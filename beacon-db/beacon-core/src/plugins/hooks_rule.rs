@@ -130,6 +130,34 @@ fn hooked_call(expr: &Expr) -> Option<(&HookedUdf, &[Expr])> {
 }
 
 /// The value of a constant expression, such as `CAST(2 AS DOUBLE)` or `-2`.
+/// `bound` moved one representable float toward `up` or down. A null bound is
+/// unbounded and stays null. `None` for a type other than `Float32` or `Float64`.
+fn step_float(bound: &ScalarValue, up: bool) -> Option<ScalarValue> {
+    match bound {
+        ScalarValue::Float64(Some(value)) if up => {
+            Some(ScalarValue::Float64(Some(value.next_up())))
+        }
+        ScalarValue::Float64(Some(value)) => Some(ScalarValue::Float64(Some(value.next_down()))),
+        ScalarValue::Float32(Some(value)) if up => {
+            Some(ScalarValue::Float32(Some(value.next_up())))
+        }
+        ScalarValue::Float32(Some(value)) => Some(ScalarValue::Float32(Some(value.next_down()))),
+        ScalarValue::Float64(None) | ScalarValue::Float32(None) => Some(bound.clone()),
+        _ => None,
+    }
+}
+
+/// `interval` with each bound one representable float further out.
+///
+/// When `x + c` rounds into `[a, b]`, the exact sum lies inside the next floats
+/// around `a` and `b`. Without this step a large `c` gives a range for `x` that
+/// leaves out rows that match.
+fn widen_one_step(interval: &Interval) -> Option<Interval> {
+    let lower = step_float(interval.lower(), false)?;
+    let upper = step_float(interval.upper(), true)?;
+    Interval::try_new(lower, upper).ok()
+}
+
 fn constant(expr: &Expr) -> Option<ScalarValue> {
     match expr {
         Expr::Literal(value, _) => Some(value.clone()),
@@ -286,8 +314,17 @@ impl<'a> Intervals<'a> {
         };
         // Integer division truncates, and a zero factor loses the operand.
         let zero = ScalarValue::new_zero(&value.data_type()).ok();
-        let scales = self.is_float(inner) && !value.is_null() && zero.as_ref() != Some(&value);
+        let float = self.is_float(inner);
+        let scales = float && !value.is_null() && zero.as_ref() != Some(&value);
         let value = Interval::try_new(value.clone(), value).ok()?;
+        // A float result is rounded, so the exact result lies up to one step outside.
+        let widened;
+        let interval = if float {
+            widened = widen_one_step(interval)?;
+            &widened
+        } else {
+            interval
+        };
         let result = match (op, constant_on_right) {
             (Operator::Plus, _) => interval.sub(&value),
             (Operator::Minus, true) => interval.add(&value),
@@ -819,6 +856,32 @@ mod tests {
         let metric = pruned_row_groups(&ctx, sql).await;
         assert!(metric.contains("2 total → 1 matched"), "{metric}");
         assert_eq!(ids(&ctx, sql).await, [3, 4]);
+    }
+
+    /// `lon + 2^53` rounds both 3 and 4 to `2^53 + 4`, so both rows match. The
+    /// inverted range must keep `lon = 3` although `2^53 + 4 - 2^53` is exactly 4.
+    #[tokio::test]
+    async fn an_inverted_float_addition_keeps_rows_that_round_into_the_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = session(dir.path()).await;
+        let sql = "SELECT id FROM points WHERE near_box(lon + 9007199254740992.0, lat, \
+                   9007199254740996.0, 50, 9007199254740996.0, 56)";
+        assert_eq!(ids(&ctx, sql).await, [3, 4]);
+    }
+
+    #[test]
+    fn widen_one_step_moves_each_bound_out_and_keeps_an_open_bound() {
+        let interval =
+            Interval::try_new(ScalarValue::Float64(Some(4.0)), ScalarValue::Float64(None)).unwrap();
+        let widened = widen_one_step(&interval).unwrap();
+        assert_eq!(
+            widened.lower(),
+            &ScalarValue::Float64(Some(4.0_f64.next_down()))
+        );
+        assert_eq!(widened.upper(), &ScalarValue::Float64(None));
+        let integers =
+            Interval::try_new(ScalarValue::Int64(Some(1)), ScalarValue::Int64(Some(2))).unwrap();
+        assert!(widen_one_step(&integers).is_none());
     }
 
     #[tokio::test]

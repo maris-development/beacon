@@ -288,16 +288,25 @@ pub fn find_directory_tables(paths: &[String]) -> Vec<DirectoryTable> {
 
 /// Whether `path` lies inside one of the table directories.
 pub fn inside_directory_table(path: &str, tables: &[DirectoryTable]) -> bool {
-    tables.iter().any(|table| {
-        table.base.is_empty() || path.starts_with(&format!("{}/", table.base))
-    })
+    tables
+        .iter()
+        .any(|table| table.base.is_empty() || path.starts_with(&format!("{}/", table.base)))
 }
+
+/// The table name stem when neither the path leaf nor the crawler name gives one.
+const FALLBACK_TABLE_STEM: &str = "crawled";
 
 /// Slugify a path leaf into a safe SQL table identifier.
 fn slugify(input: &str) -> String {
     let s: String = input
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     s.trim_matches('_').to_string()
 }
@@ -317,8 +326,12 @@ pub fn assign_table_names(candidates: &[CandidateTable], def: &CrawlerDefinition
 
     for cand in candidates {
         let leaf_slug = slugify(leaf(&cand.base));
-        let stem = if leaf_slug.is_empty() {
-            slugify(&def.name)
+        let crawler_slug = slugify(&def.name);
+        let stem = if leaf_slug.is_empty() && crawler_slug.is_empty() {
+            // An empty table name is the root folder of the tables store.
+            FALLBACK_TABLE_STEM.to_string()
+        } else if leaf_slug.is_empty() {
+            crawler_slug
         } else {
             match def.table_naming {
                 TableNaming::LeafPrefix => leaf_slug,
@@ -393,8 +406,14 @@ mod tests {
         assert_eq!(
             tables,
             vec![
-                DirectoryTable { format: DirectoryFormat::Delta, base: "lake/delta".to_string() },
-                DirectoryTable { format: DirectoryFormat::Iceberg, base: "lake/ice".to_string() },
+                DirectoryTable {
+                    format: DirectoryFormat::Delta,
+                    base: "lake/delta".to_string()
+                },
+                DirectoryTable {
+                    format: DirectoryFormat::Iceberg,
+                    base: "lake/ice".to_string()
+                },
             ]
         );
         assert!(inside_directory_table("lake/delta/part-0.parquet", &tables));
@@ -414,7 +433,10 @@ mod tests {
         assert_eq!(cands.len(), 1);
         let c = &cands[0];
         assert_eq!(c.base, "argo");
-        assert_eq!(c.partition_cols, vec!["year".to_string(), "month".to_string()]);
+        assert_eq!(
+            c.partition_cols,
+            vec!["year".to_string(), "month".to_string()]
+        );
         assert!(c.recursive);
         assert_eq!(c.file_count, 2);
         assert_eq!(c.location(), "argo/**/*.parquet");
@@ -422,7 +444,10 @@ mod tests {
 
     #[test]
     fn flat_layout_has_no_partitions() {
-        let datasets = vec![ds("argo/a.parquet", "parquet"), ds("argo/b.parquet", "parquet")];
+        let datasets = vec![
+            ds("argo/a.parquet", "parquet"),
+            ds("argo/b.parquet", "parquet"),
+        ];
         let (cands, _) = group_into_tables(&datasets, &def(), &extensions());
         assert_eq!(cands.len(), 1);
         assert_eq!(cands[0].base, "argo");
@@ -583,7 +608,10 @@ mod tests {
             recursive: false,
             file_count: 1,
         }];
-        assert_eq!(assign_table_names(&cands, &def()), vec!["argo_floats".to_string()]);
+        assert_eq!(
+            assign_table_names(&cands, &def()),
+            vec!["argo_floats".to_string()]
+        );
 
         let mut prefixed = def();
         prefixed.name = "ocean".to_string();
@@ -609,7 +637,32 @@ mod tests {
         }];
         let mut d = def();
         d.name = "Argo Floats!".to_string();
-        assert_eq!(assign_table_names(&cands, &d), vec!["argo_floats".to_string()]);
+        assert_eq!(
+            assign_table_names(&cands, &d),
+            vec!["argo_floats".to_string()]
+        );
+    }
+
+    /// A crawler name with no letter or digit gives no stem; the name must still not be empty.
+    #[test]
+    fn a_root_candidate_of_a_crawler_without_letters_gets_a_fixed_stem() {
+        let candidate = CandidateTable {
+            format: "parquet".to_string(),
+            extension: "parquet".to_string(),
+            base: String::new(),
+            partition_cols: vec![],
+            recursive: false,
+            file_count: 1,
+        };
+        let mut d = def();
+        for name in ["_", "-", "__"] {
+            d.name = name.to_string();
+            assert_eq!(
+                assign_table_names(&[candidate.clone()], &d),
+                vec!["crawled".to_string()],
+                "{name}"
+            );
+        }
     }
 
     /// Two candidates that share a leaf *and* a format cannot be disambiguated by
@@ -625,7 +678,11 @@ mod tests {
             recursive: false,
             file_count: 1,
         };
-        let cands = vec![candidate("a/data"), candidate("b/data"), candidate("c/data")];
+        let cands = vec![
+            candidate("a/data"),
+            candidate("b/data"),
+            candidate("c/data"),
+        ];
         assert_eq!(
             assign_table_names(&cands, &def()),
             vec![
@@ -659,6 +716,9 @@ mod tests {
         let names = assign_table_names(&cands, &def());
         assert_eq!(names[0], "data");
         assert_ne!(names[1], "data");
-        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 2);
+        assert_eq!(
+            names.iter().collect::<std::collections::HashSet<_>>().len(),
+            2
+        );
     }
 }

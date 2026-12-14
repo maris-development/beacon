@@ -36,6 +36,16 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// A new session-only table name for the batches of one `persist_batches` or
+/// `append_batches` call, so two concurrent calls never share one. It does not
+/// match `INTERNAL_TABLE_PREFIX` (`__beacon_`).
+fn staging_name(kind: &str) -> String {
+    format!(
+        "__beacondb_{kind}_staging_{}",
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 /// The URL bare dataset paths resolve against when [`OpenOptions::with_datasets_dir`] is used.
 pub const DATASETS_STORE_URL: &str = "datasets://";
 
@@ -347,10 +357,7 @@ impl Database {
 
     /// Resolve a stored `TYPE BEACON` secret into a remote credential, for
     /// [`attach_remote`](Self::attach_remote)ing with `secret=…`.
-    pub fn secret_credential(
-        &self,
-        name: &str,
-    ) -> anyhow::Result<beacon_remote::RemoteCredential> {
+    pub fn secret_credential(&self, name: &str) -> anyhow::Result<beacon_remote::RemoteCredential> {
         let store = self
             .runtime
             .session_ctx
@@ -400,7 +407,9 @@ impl Database {
     /// This is how an embedder makes a pandas/pyarrow/polars frame queryable. The table is a
     /// [`MemTable`] and is **not persisted** into `beacon.db` (see
     /// [`PersistentSchemaProvider::register_temporary_table`]): copying the file does not carry
-    /// it, and reopening the database does not see it. A prior table under `name` is replaced.
+    /// it, and reopening the database does not see it. A prior session-only table under `name`
+    /// is replaced. A persisted table under `name` is refused: a later `DROP TABLE` of the
+    /// session-only table would delete the persisted data.
     pub fn register_batches(
         &self,
         name: &str,
@@ -432,17 +441,13 @@ impl Database {
     ) -> anyhow::Result<()> {
         use futures::TryStreamExt;
 
-        // A fixed staging name is safe: registration overwrites any stale entry, opens are
-        // single-writer, and the embedded API is driven single-threaded from Python. It does not
-        // match `INTERNAL_TABLE_PREFIX` (`__beacon_`), so it is not treated as an internal table.
-        const STAGING: &str = "__beacondb_register_staging";
-
-        self.register_batches(STAGING, schema, batches)?;
+        let staging = staging_name("register");
+        self.register_batches(&staging, schema, batches)?;
 
         let ctas = format!(
             "CREATE TABLE {} AS SELECT * FROM {}",
             quote_ident(name),
-            quote_ident(STAGING)
+            quote_ident(&staging)
         );
         let outcome = async {
             let stream = self.sql(ctas).await?.into_record_stream()?;
@@ -453,7 +458,7 @@ impl Database {
         .await;
 
         // Remove the staging table whether or not the CTAS succeeded, then surface its result.
-        let _ = self.deregister_table(STAGING);
+        let _ = self.deregister_table(&staging);
         outcome
     }
 
@@ -470,13 +475,13 @@ impl Database {
     ) -> anyhow::Result<()> {
         use futures::TryStreamExt;
 
-        const STAGING: &str = "__beacondb_append_staging";
-        self.register_batches(STAGING, schema, batches)?;
+        let staging = staging_name("append");
+        self.register_batches(&staging, schema, batches)?;
 
         let insert = format!(
             "INSERT INTO {} SELECT * FROM {}",
             quote_ident(name),
-            quote_ident(STAGING)
+            quote_ident(&staging)
         );
         let outcome = async {
             let stream = self.sql(insert).await?.into_record_stream()?;
@@ -485,7 +490,7 @@ impl Database {
         }
         .await;
 
-        let _ = self.deregister_table(STAGING);
+        let _ = self.deregister_table(&staging);
         outcome
     }
 
@@ -564,8 +569,7 @@ pub(crate) async fn attach_remote_catalog(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!name.trim().is_empty(), "attach name must not be empty");
     let endpoint = normalize_remote_endpoint(url, tls)?;
-    let connection =
-        beacon_remote::RemoteConnection::with_credential(endpoint, credential);
+    let connection = beacon_remote::RemoteConnection::with_credential(endpoint, credential);
     let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
     session_ctx.register_catalog(name.to_string(), Arc::new(catalog));
     Ok(())

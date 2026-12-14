@@ -88,6 +88,10 @@ impl CrawlerDefinition {
         with: &HashMap<String, String>,
     ) -> Result<Self, String> {
         let name = name.into();
+        // The name is a file name in the tables store.
+        if let Err(error) = crate::name_rule::check_new_name("Crawler", &name) {
+            return Err(error.to_string());
+        }
 
         let target_prefix = target_prefix
             .or_else(|| with.get("target_prefix").cloned())
@@ -103,8 +107,9 @@ impl CrawlerDefinition {
         });
 
         let detect_partitions = match with.get("detect_partitions") {
-            Some(v) => parse_bool(v)
-                .ok_or_else(|| format!("invalid detect_partitions value '{v}'"))?,
+            Some(v) => {
+                parse_bool(v).ok_or_else(|| format!("invalid detect_partitions value '{v}'"))?
+            }
             None => true,
         };
 
@@ -166,11 +171,20 @@ fn parse_duration_secs(value: &str) -> Result<u64, String> {
         c if c.is_ascii_digit() => (v, 1),
         other => return Err(format!("invalid schedule unit '{other}' in '{value}'")),
     };
-    num.trim()
-        .parse::<u64>()
-        .map_err(|_| format!("invalid schedule number in '{value}'"))
-        .map(|n| n * mult)
+    let Ok(count) = num.trim().parse::<u64>() else {
+        return Err(format!("invalid schedule number in '{value}'"));
+    };
+    match count.checked_mul(mult) {
+        Some(secs) if secs <= MAX_SCHEDULE_SECS => Ok(secs),
+        _ => Err(format!(
+            "schedule '{value}' is longer than the maximum of {} days",
+            MAX_SCHEDULE_SECS / 86_400
+        )),
+    }
 }
+
+/// The longest schedule: 10 years. A timer of `u64::MAX` seconds overflows.
+const MAX_SCHEDULE_SECS: u64 = 10 * 365 * 86_400;
 
 #[cfg(test)]
 mod tests {
@@ -192,6 +206,24 @@ mod tests {
         assert_eq!(parse_duration_secs("45"), Ok(45));
         assert!(parse_duration_secs("15x").is_err());
         assert!(parse_duration_secs("").is_err());
+    }
+
+    #[test]
+    fn refuses_a_schedule_that_overflows_or_is_too_long() {
+        assert_eq!(parse_duration_secs("3650d"), Ok(3650 * 86_400));
+        for value in ["3651d", "18446744073709551615d", "18446744073709551615"] {
+            let error = parse_duration_secs(value).expect_err(value);
+            assert!(error.contains("maximum"), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_crawler_name_that_is_not_a_file_name() {
+        for name in ["", "a/b", "a b", "a.b"] {
+            let error = CrawlerDefinition::from_sql(name, Some("p/".to_string()), &HashMap::new())
+                .expect_err(name);
+            assert!(error.contains("Crawler name"), "{name}: {error}");
+        }
     }
 
     #[test]
@@ -220,7 +252,10 @@ mod tests {
         assert_eq!(def.schedule(), Some(Duration::from_secs(900)));
         assert_eq!(def.table_naming, TableNaming::CrawlerPrefixed);
         // Non-control keys are forwarded verbatim.
-        assert_eq!(def.options.get("read_dimensions").map(String::as_str), Some("lat,lon"));
+        assert_eq!(
+            def.options.get("read_dimensions").map(String::as_str),
+            Some("lat,lon")
+        );
         assert!(!def.options.contains_key("format"));
         assert!(!def.options.contains_key("schedule"));
     }

@@ -24,6 +24,42 @@ pub use default_table::DefaultTablePlaceholder;
 pub use provider::PersistentSchemaProvider;
 pub use service::{definition_from_provider, SchemaPersistenceService};
 
+/// Top-level folders of the tables store that hold JSON files other than `table.json`:
+/// crawlers, secrets and SQL functions.
+const DEFINITION_FOLDERS: [&str; 3] = ["__crawlers__", "__beacon_secrets__", "__functions"];
+
+/// Top-level folders of the tables store that hold the data of many tables:
+/// Lance tables and materialized views.
+const DATA_FOLDERS: [&str; 2] = ["lance", "__materialized__"];
+
+/// Whether the first path segment of `name` is one of `folders`. Windows stores
+/// ignore case, so the match ignores case too.
+fn first_segment_in(name: &str, folders: &[&str]) -> bool {
+    let first = name.split('/').next().unwrap_or_default();
+    for folder in folders {
+        if first.eq_ignore_ascii_case(folder) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `path` lies in a folder of crawler, secret or function files.
+pub(crate) fn in_definition_folder(path: &str) -> bool {
+    first_segment_in(path, &DEFINITION_FOLDERS)
+}
+
+/// Whether a table named `name` cannot own the folder `<name>/` of the tables store.
+///
+/// An empty first segment is the store root. A reserved folder holds data of other
+/// objects, so a table there must not write its definition or delete the folder.
+pub(crate) fn is_reserved_table_folder(name: &str) -> bool {
+    let first = name.split('/').next().unwrap_or_default();
+    first.trim().is_empty()
+        || first_segment_in(name, &DEFINITION_FOLDERS)
+        || first_segment_in(name, &DATA_FOLDERS)
+}
+
 /// Rebuild the catalog from the persisted table definitions.
 ///
 /// Loads every `db://<name>/table.json`, orders the definitions so a table

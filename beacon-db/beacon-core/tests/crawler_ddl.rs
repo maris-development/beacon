@@ -146,9 +146,38 @@ async fn create_crawler_refuses_a_taken_name_unless_it_replaces() {
         .expect_err("a second CREATE CRAWLER must fail");
     assert!(error.to_string().contains("already exists"), "{error}");
     let shown = rt.sql("SHOW CRAWLERS").await;
-    assert!(column_strings(&shown, 1).contains(&"first/".to_string()), "the first definition stays");
+    assert!(
+        column_strings(&shown, 1).contains(&"first/".to_string()),
+        "the first definition stays"
+    );
 
     rt.sql("CREATE OR REPLACE CRAWLER dupc ON 'second/'").await;
     let shown = rt.sql("SHOW CRAWLERS").await;
-    assert!(column_strings(&shown, 1).contains(&"second/".to_string()), "OR REPLACE swaps it");
+    assert!(
+        column_strings(&shown, 1).contains(&"second/".to_string()),
+        "OR REPLACE swaps it"
+    );
+}
+
+fn unchanged(
+    builder: beacon_core::runtime_builder::RuntimeBuilder,
+) -> beacon_core::runtime_builder::RuntimeBuilder {
+    builder
+}
+
+/// `DROP TABLE IF EXISTS` of a name that holds no table deletes nothing. The crawlers
+/// folder of the tables store shares that name space.
+#[tokio::test(flavor = "multi_thread")]
+async fn drop_table_if_exists_of_the_crawlers_folder_keeps_the_crawlers() {
+    let rt = common::restartable_runtime("crawler-drop-folder", unchanged).await;
+    rt.sql("CREATE CRAWLER keepc ON 'keep_src/'").await;
+
+    rt.sql("DROP TABLE IF EXISTS __crawlers__").await;
+    let rt = rt.restart().await;
+
+    assert_eq!(
+        column_strings(&rt.sql("SHOW CRAWLERS").await, 0),
+        vec!["keepc".to_string()],
+        "the persisted crawler survives the drop and a restart"
+    );
 }

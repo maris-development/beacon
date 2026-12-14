@@ -50,6 +50,9 @@ pub struct CrawlerManager {
     persistence: CrawlerPersistence,
     config: CrawlerConfig,
     crawlers: Mutex<HashMap<String, CrawlerEntry>>,
+    /// Serializes `create` and `drop_crawler`: each checks the map, awaits the store,
+    /// then changes the map.
+    changes: AsyncMutex<()>,
 }
 
 impl CrawlerManager {
@@ -66,6 +69,7 @@ impl CrawlerManager {
             persistence,
             config,
             crawlers: Mutex::new(HashMap::new()),
+            changes: AsyncMutex::new(()),
         })
     }
 
@@ -92,6 +96,7 @@ impl CrawlerManager {
         mut def: CrawlerDefinition,
         or_replace: bool,
     ) -> anyhow::Result<()> {
+        let _change = self.changes.lock().await;
         if !or_replace && self.crawlers.lock().contains_key(&def.name) {
             anyhow::bail!(
                 "crawler '{}' already exists; use CREATE OR REPLACE CRAWLER to replace it",
@@ -100,7 +105,6 @@ impl CrawlerManager {
         }
         self.apply_event_driven_fallback(&mut def);
         self.persistence.save(&def).await?;
-        self.stop_tasks(&def.name);
         self.insert_and_start(def);
         Ok(())
     }
@@ -122,6 +126,7 @@ impl CrawlerManager {
     /// Remove a crawler definition and stop its triggers. Crawled tables are left
     /// in place (deletion semantics: the catalog keeps reflecting reality).
     pub async fn drop_crawler(&self, name: &str) -> anyhow::Result<()> {
+        let _change = self.changes.lock().await;
         self.stop_tasks(name);
         let existed = self.crawlers.lock().remove(name).is_some();
         self.persistence.delete(name).await?;
@@ -160,6 +165,9 @@ impl CrawlerManager {
     }
 
     /// Insert an entry and spawn its trigger tasks (when the subsystem is enabled).
+    ///
+    /// An entry it replaces has its tasks aborted and hands over its run lock, so a
+    /// crawl of the old definition and one of the new definition never overlap.
     fn insert_and_start(self: &Arc<Self>, def: CrawlerDefinition) {
         let mut tasks = Vec::new();
         if self.config.enable {
@@ -167,11 +175,21 @@ impl CrawlerManager {
                 tasks.push(self.spawn_scheduled(def.name.clone(), secs));
             }
         }
-        self.crawlers.lock().insert(
+        let mut crawlers = self.crawlers.lock();
+        let run_lock = match crawlers.remove(&def.name) {
+            Some(mut old) => {
+                for task in old.tasks.drain(..) {
+                    task.abort();
+                }
+                old.run_lock
+            }
+            None => Arc::new(AsyncMutex::new(())),
+        };
+        crawlers.insert(
             def.name.clone(),
             CrawlerEntry {
                 def,
-                run_lock: Arc::new(AsyncMutex::new(())),
+                run_lock,
                 tasks,
             },
         );
@@ -220,4 +238,57 @@ async fn run_via_weak(weak: &Weak<CrawlerManager>, name: &str) -> bool {
         tracing::warn!("scheduled crawl of '{name}' failed: {error}");
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::prelude::SessionContext;
+    use object_store::memory::InMemory;
+    use url::Url;
+
+    /// The run lock and the abort handle of the first task of crawler `name`.
+    fn entry_parts(
+        manager: &CrawlerManager,
+        name: &str,
+    ) -> (Arc<AsyncMutex<()>>, tokio::task::AbortHandle) {
+        let crawlers = manager.crawlers.lock();
+        let entry = crawlers.get(name).expect("the crawler exists");
+        let task = entry.tasks.first().expect("a scheduled crawler has a task");
+        (entry.run_lock.clone(), task.abort_handle())
+    }
+
+    #[tokio::test]
+    async fn replace_keeps_the_run_lock_and_aborts_the_old_task() {
+        let ctx = Arc::new(SessionContext::new());
+        let url = ObjectStoreUrl::parse("db://").unwrap();
+        ctx.register_object_store(
+            &Url::parse(url.as_str()).unwrap(),
+            Arc::new(InMemory::new()),
+        );
+        let cell = crate::statement_plan::new_session_cell();
+        let _ = cell.set(Arc::downgrade(&ctx));
+        let manager = CrawlerManager::new(cell, Vec::new(), url, CrawlerConfig::default());
+        let mut with = HashMap::new();
+        with.insert("schedule".to_string(), "1h".to_string());
+        let def = CrawlerDefinition::from_sql("c", Some("p/".to_string()), &with).unwrap();
+
+        manager.create(def.clone(), false).await.unwrap();
+        let (first_lock, first_task) = entry_parts(&manager, "c");
+        manager.create(def, true).await.unwrap();
+        let (second_lock, second_task) = entry_parts(&manager, "c");
+
+        assert!(
+            Arc::ptr_eq(&first_lock, &second_lock),
+            "a crawl of the old definition must block a crawl of the new one"
+        );
+        for _ in 0..100 {
+            if first_task.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(first_task.is_finished(), "the old trigger task is aborted");
+        assert!(!second_task.is_finished(), "the new trigger task runs");
+    }
 }
