@@ -286,7 +286,12 @@ impl<T: ArrowTypeConversion, B: ArrayBackend<T>> NdArrowArray for NdArrowArrayDi
 
                 aligned_validity
                     .broadcast(target_shape)
-                    .map(|mask| mask.as_standard_layout().into_owned().into_raw_vec_and_offset().0)
+                    .map(|mask| {
+                        mask.as_standard_layout()
+                            .into_owned()
+                            .into_raw_vec_and_offset()
+                            .0
+                    })
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "Cannot broadcast validity mask of shape {:?} to target shape {:?}",

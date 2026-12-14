@@ -199,7 +199,8 @@ mod tests {
             .validate_subset(&ArraySubset::new(vec![4, 0], vec![0, 4]))
             .unwrap_err();
         assert!(
-            err.to_string().contains("start index 4 exceeds axis size 3"),
+            err.to_string()
+                .contains("start index 4 exceeds axis size 3"),
             "unexpected error: {err}"
         );
     }

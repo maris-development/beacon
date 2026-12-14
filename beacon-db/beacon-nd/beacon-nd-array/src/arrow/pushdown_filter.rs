@@ -174,7 +174,6 @@ fn is_pushdown_scalar(sv: &ScalarValue) -> bool {
     )
 }
 
-
 fn downcast<T: PhysicalExpr>(expr: &Arc<dyn PhysicalExpr>) -> Option<&T> {
     expr.downcast_ref::<T>()
 }

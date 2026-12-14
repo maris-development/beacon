@@ -263,8 +263,8 @@ mod tests {
     use datafusion::datasource::memory::MemorySourceConfig;
     use datafusion::physical_expr::expressions::col;
 
-    use beacon_nd_encoding::encoding::encoded_schema;
     use crate::exec::NdSourceExec;
+    use beacon_nd_encoding::encoding::encoded_schema;
 
     use super::*;
 
@@ -333,7 +333,9 @@ mod tests {
         assert_eq!(projection.schema(), annotated);
 
         // The schema and its field metadata survive `with_new_children`.
-        let rebuilt = Arc::new(projection).with_new_children(vec![source]).unwrap();
+        let rebuilt = Arc::new(projection)
+            .with_new_children(vec![source])
+            .unwrap();
         assert_eq!(rebuilt.schema(), annotated);
     }
 }

@@ -377,12 +377,10 @@ mod tests {
     use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Field, Float64Type, Schema, SchemaRef};
     use arrow::record_batch::RecordBatch;
-    use beacon_type_widening::{
-        ArrowTypeWideningStrategy, DefaultArrowTypeWidening,
-    };
     use beacon_nd_dataset::{GridSelection, MemoryDataset};
     use beacon_nd_encoding::encoding::decode_nd_record_batch;
     use beacon_nd_execution::NdRecordBatchExt;
+    use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
     use datafusion::error::{DataFusionError, Result};
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::expressions::{binary, col, lit};

@@ -23,6 +23,7 @@ use arrow::datatypes::Schema;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::error::Result;
+use datafusion::logical_expr::{Operator, Volatility};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{
     BinaryExpr, CaseExpr, CastExpr, Column, IsNotNullExpr, IsNullExpr, Literal, NegativeExpr,
@@ -34,7 +35,6 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::filter::{FilterExec, FilterExecBuilder};
 use datafusion::physical_plan::limit::LocalLimitExec;
 use datafusion::physical_plan::projection::ProjectionExec;
-use datafusion::logical_expr::{Operator, Volatility};
 
 use crate::exec::{NdBroadcastExec, NdFilterExec, NdProjectionExec};
 
@@ -59,10 +59,7 @@ impl PhysicalOptimizerRule for NdProjectionPushdown {
             let Some(projection) = node.downcast_ref::<ProjectionExec>() else {
                 return Ok(Transformed::no(node));
             };
-            let Some(broadcast) = projection
-                .input()
-                .downcast_ref::<NdBroadcastExec>()
-            else {
+            let Some(broadcast) = projection.input().downcast_ref::<NdBroadcastExec>() else {
                 return Ok(Transformed::no(node));
             };
 
@@ -391,13 +388,8 @@ mod tests {
         let udf = Arc::new(ScalarUDF::new_from_impl(VolatileUdf {
             signature: Signature::exact(vec![], Volatility::Volatile),
         }));
-        let func = ScalarFunctionExpr::try_new(
-            udf,
-            vec![],
-            &s,
-            Arc::new(ConfigOptions::default()),
-        )
-        .unwrap();
+        let func = ScalarFunctionExpr::try_new(udf, vec![], &s, Arc::new(ConfigOptions::default()))
+            .unwrap();
         let expr: Arc<dyn PhysicalExpr> = Arc::new(func);
         assert!(!is_pushable_expr(&expr));
 
@@ -452,8 +444,13 @@ mod tests {
         use datafusion::physical_expr::expressions::in_list;
 
         let s = schema();
-        let in_list = in_list(col("lat", &s).unwrap(), vec![lit(1i32), lit(2i32)], &false, &s)
-            .unwrap();
+        let in_list = in_list(
+            col("lat", &s).unwrap(),
+            vec![lit(1i32), lit(2i32)],
+            &false,
+            &s,
+        )
+        .unwrap();
         assert!(!is_pushable_expr(&in_list));
 
         // A whitelisted parent does not launder an unlisted child.

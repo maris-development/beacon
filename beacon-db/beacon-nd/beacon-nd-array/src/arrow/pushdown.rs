@@ -550,13 +550,9 @@ mod tests {
         range: ValueRange,
     ) -> Vec<bool> {
         let len = values.len();
-        let array = NdArray::<T>::try_new_from_vec_in_mem(
-            values,
-            vec![len],
-            vec!["x".to_string()],
-            None,
-        )
-        .unwrap();
+        let array =
+            NdArray::<T>::try_new_from_vec_in_mem(values, vec![len], vec!["x".to_string()], None)
+                .unwrap();
         let array: Arc<dyn NdArrayD> = Arc::new(array);
         resolve_array_mask(&array, &range).await.unwrap()
     }

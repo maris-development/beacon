@@ -326,10 +326,10 @@ mod tests {
     use beacon_nd_dataset::{MemoryDataset, MemoryVariable, NdArrowArray};
     use datafusion::common::DFSchema;
     use datafusion::logical_expr::{Expr, Operator, cast, col, lit, not};
+    use datafusion::physical_expr::expressions::{BinaryExpr, DynamicFilterPhysicalExpr};
     use datafusion::physical_expr_adapter::{
         DefaultPhysicalExprAdapterFactory, PhysicalExprAdapter,
     };
-    use datafusion::physical_expr::expressions::{BinaryExpr, DynamicFilterPhysicalExpr};
     use datafusion::prelude::{SessionContext, random};
     use datafusion::scalar::ScalarValue;
 
@@ -700,8 +700,7 @@ mod tests {
         let predicate = physical(col("n").gt(lit(12.5)), &table_schema);
         let factory = CountingFactory::default();
 
-        let masks =
-            chunk_masks(&dataset, &predicate, &table_schema, &factory, &grid, &span).await;
+        let masks = chunk_masks(&dataset, &predicate, &table_schema, &factory, &grid, &span).await;
 
         assert_eq!(kept(&masks).len(), 1);
         assert_eq!(

@@ -456,11 +456,23 @@ mod tests {
     fn declared_data_types_match_the_produced_arrays() {
         // A field built from `data_type()` must accept the array produced by
         // `arrow_from_array_view` — `RecordBatch::try_new` rejects a mismatch.
-        assert_eq!(i32::data_type(), i32::arrow_from_array_view(&[1]).unwrap().data_type().clone());
-        assert_eq!(u8::data_type(), u8::arrow_from_array_view(&[1]).unwrap().data_type().clone());
+        assert_eq!(
+            i32::data_type(),
+            i32::arrow_from_array_view(&[1])
+                .unwrap()
+                .data_type()
+                .clone()
+        );
+        assert_eq!(
+            u8::data_type(),
+            u8::arrow_from_array_view(&[1]).unwrap().data_type().clone()
+        );
         assert_eq!(
             f32::data_type(),
-            f32::arrow_from_array_view(&[1.0]).unwrap().data_type().clone()
+            f32::arrow_from_array_view(&[1.0])
+                .unwrap()
+                .data_type()
+                .clone()
         );
         assert_eq!(
             String::data_type(),
@@ -505,7 +517,10 @@ mod tests {
             array.data_type(),
             &DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
         );
-        assert_eq!(&chrono::DateTime::<chrono::Utc>::data_type(), array.data_type());
+        assert_eq!(
+            &chrono::DateTime::<chrono::Utc>::data_type(),
+            array.data_type()
+        );
         // The naive variant deliberately carries no timezone.
         let naive = chrono::NaiveDateTime::arrow_from_array_view(&[dt.naive_utc()]).unwrap();
         assert_eq!(
