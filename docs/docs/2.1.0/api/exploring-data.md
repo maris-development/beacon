@@ -305,6 +305,11 @@ You can still create, replace and remove a table with authenticated SQL DDL on `
 | `POST` | `/api/admin/crawlers/{name}/run` | Run a crawler once. Returns its crawl report |
 | `DELETE` | `/api/admin/crawlers/{name}` | Drop a crawler. Beacon keeps the crawled tables |
 | `POST` | `/api/admin/external-tables` | Create an external table from structured fields |
+| `POST` | `/api/admin/datasets/upload` | Upload one file. See [Manage files](#manage-files) |
+| `GET` | `/api/admin/datasets/download` | Download one file |
+| `GET` | `/api/admin/datasets/list` | List the files of the datasets directory |
+| `DELETE` | `/api/admin/datasets` | Delete one file or each file that matches a glob. See [Delete files](#delete-files) |
+| `GET` | `/api/admin/datasets/storage` | Return the disk space of the datasets directory |
 
 Every example below sends the credentials over HTTP Basic auth, as
 `Authorization: Basic <base64(username:password)>`. Only the first example shows the header.
@@ -360,6 +365,213 @@ Drop a crawler. Beacon keeps the tables that the crawler created:
 ```http
 DELETE /api/admin/crawlers/ctd
 ```
+
+### Manage files
+
+The `/api/admin/datasets` routes upload, download and delete files in the datasets directory. Beacon
+accepts a file of each format and each extension. Beacon also accepts a file that it cannot read as
+a dataset.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| `POST` | `/api/admin/datasets/upload?path=&overwrite=` | Upload one file in one request |
+| `GET` | `/api/admin/datasets/download?path=` | Download one file |
+| `GET` | `/api/admin/datasets/list?prefix=&pattern=` | List the files |
+| `DELETE` | `/api/admin/datasets?path=` | Delete one file or each file that matches a glob |
+| `POST` | `/api/admin/datasets/upload/initiate?path=&overwrite=` | Start a chunked upload |
+| `PUT` | `/api/admin/datasets/upload/part?upload_id=&part_number=` | Send one part of a chunked upload |
+| `POST` | `/api/admin/datasets/upload/complete?upload_id=` | Finish a chunked upload |
+| `DELETE` | `/api/admin/datasets/upload?upload_id=` | Cancel a chunked upload |
+| `GET` | `/api/admin/datasets/storage` | Return the disk space of the datasets directory |
+
+The `path` query parameter is relative to the datasets directory. Beacon refuses a path that leaves
+the datasets directory with `400`. [Delete files](#delete-files) lists the paths that Beacon
+refuses.
+
+#### Upload a file
+
+Send the file bytes as the request body. Beacon writes the body to the store as a stream. Beacon
+does not hold the full file in memory.
+
+```http
+POST /api/admin/datasets/upload?path=ctd/2024/stations.csv
+Content-Type: application/octet-stream
+
+<file bytes>
+```
+
+Beacon returns `200` with the path and the size in bytes:
+
+```json
+{ "path": "ctd/2024/stations.csv", "size": 48213 }
+```
+
+| Status | Cause |
+| ------ | ----- |
+| `200` | Beacon stored the file |
+| `400` | The path is not valid |
+| `401` | The request has no admin credentials |
+| `409` | A file exists at the path. Add `overwrite=true` to replace it |
+| `413` | The file is larger than the upload limit |
+
+The upload limit is the `BEACON_MAX_UPLOAD_BYTES` setting. The default limit is 50 GiB.
+
+#### Upload a large file in parts
+
+A chunked upload sends a file in parts. A part that fails can be sent again.
+
+1. Start the upload. Beacon returns an `upload_id` and a `part_size` in bytes.
+
+   ```http
+   POST /api/admin/datasets/upload/initiate?path=archive/cruise42.tar.zst
+   ```
+
+2. Cut the file into parts of `part_size` bytes. Send each part in sequence. The first part has
+   `part_number=1`.
+
+   ```http
+   PUT /api/admin/datasets/upload/part?upload_id=<id>&part_number=1
+   ```
+
+   Beacon returns `204`. Beacon returns `409` for a part that is out of sequence.
+
+3. Finish the upload. Beacon returns the same body as a single upload.
+
+   ```http
+   POST /api/admin/datasets/upload/complete?upload_id=<id>
+   ```
+
+To cancel, send `DELETE /api/admin/datasets/upload?upload_id=<id>`. Beacon discards an upload that
+receives no request for one hour. Beacon returns `404` for an `upload_id` that it does not know.
+
+#### Download a file
+
+```http
+GET /api/admin/datasets/download?path=ctd/2024/stations.csv
+```
+
+Beacon returns the file bytes as an attachment. Beacon returns `404` when the file does not exist.
+
+#### List the files
+
+```http
+GET /api/admin/datasets/list
+```
+
+Beacon returns each file of the datasets directory, in sorted order. Two optional query parameters
+make the list smaller:
+
+| Parameter | Purpose |
+| --------- | ------- |
+| `prefix` | A folder. Beacon returns only the files below this folder. |
+| `pattern` | A glob pattern. Beacon returns only the files whose full path matches the pattern. |
+
+The pattern has the same rules as a glob delete. See [Delete files](#delete-files). The pattern
+must match the full path, also when you set `prefix`.
+
+```http
+GET /api/admin/datasets/list?prefix=ctd/2024
+GET /api/admin/datasets/list?pattern=ctd/*.csv
+GET /api/admin/datasets/list?prefix=ctd/2024&pattern=*.csv
+```
+
+```json
+[
+  { "path": "ctd/2024/stations.csv", "size": 48211, "last_modified": "2026-12-14T09:30:00+00:00" }
+]
+```
+
+Beacon returns an empty list when no file matches. Beacon returns `400` for a pattern with a syntax
+error and for a prefix that leaves the datasets directory. The call is slow on a large bucket.
+
+#### Storage information
+
+```http
+GET /api/admin/datasets/storage
+```
+
+For a local datasets directory, Beacon returns the total, used and free space of the disk. For an
+S3 bucket, Beacon returns the bucket name, the object count and the total object size. The call is
+slow on a large bucket.
+
+### Delete files
+
+`DELETE /api/admin/datasets` deletes files from the datasets directory. The `path` query parameter
+is a path or a glob. The path is relative to the datasets directory.
+
+::: warning
+A delete is permanent. Beacon does not check if a table uses a file. Make sure that no table reads
+the files before you delete them.
+:::
+
+Delete one file with a plain path:
+
+```http
+DELETE /api/admin/datasets?path=ctd/cruise42/a.nc
+```
+
+Beacon returns `204` with no body. Beacon returns `404` when the file does not exist.
+
+Delete each file that matches a glob:
+
+```http
+DELETE /api/admin/datasets?path=ctd/*.nc
+```
+
+```http
+DELETE /api/admin/datasets?path=data/**/*.parquet
+```
+
+A `path` with `*`, `?`, `[` or `]` is a glob. The glob follows the rules of the `pattern`
+parameter of [List datasets](#list-datasets):
+
+- `*` matches each character, and also `/`. Thus `ctd/*.nc` also matches `ctd/2024/b.nc`.
+- `**/` matches zero or more folders. Thus `data/**/*.parquet` also matches `data/a.parquet`.
+- `?` matches one character.
+- `[abc]` matches one character of the set. Write `[[]` to match a `[` in a file name.
+
+To see the matches first, send the same glob to `/api/list-datasets`. The two results can be
+different for a dataset that is a folder, such as a Zarr store. The delete endpoint matches each
+file in that folder.
+
+Beacon returns `200` with the result:
+
+```json
+{
+  "deleted": ["ctd/a.nc", "ctd/2024/b.nc"],
+  "failed": []
+}
+```
+
+| Field | Description |
+| ----- | ----------- |
+| `deleted` | The paths of the deleted files, in sorted order |
+| `failed` | The files that matched and that Beacon did not delete. Each entry has a `path` and an `error` |
+
+The status codes are:
+
+| Status | Cause |
+| ------ | ----- |
+| `200` | Beacon deleted each file that matched the glob |
+| `204` | Beacon deleted the file of a plain path |
+| `400` | The path or the glob is not valid |
+| `401` | The request has no admin credentials |
+| `404` | No file matches. Beacon deleted nothing |
+| `500` | The store refused one or more deletes. The body has the same two fields |
+
+Beacon refuses these paths and globs with `400`:
+
+- A path with a `\` character, a `.` segment, a `..` segment or an empty segment.
+- A glob with a syntax error, such as `ctd/[a.nc`.
+
+Each path stays in the datasets directory. A glob never matches a file outside the datasets
+directory.
+
+Beacon does not stop at the first delete that fails. It tries each file that matched. After a `500`,
+read `deleted` and `failed`, correct the cause, and send the request again. Beacon does not restore
+a deleted file.
+
+On a local datasets directory, Beacon keeps a folder that became empty.
 
 ## OpenAPI
 

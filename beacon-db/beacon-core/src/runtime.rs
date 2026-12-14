@@ -50,6 +50,8 @@ pub struct Runtime {
     /// Where a completed query's metrics are written: the managed table that
     /// `beacon.system.query_metrics` exposes, which is how callers read them.
     pub(crate) query_metrics: Arc<QueryMetricsStore>,
+    /// The queries that run now. `beacon.system.running_queries` reads the same registry.
+    pub(crate) queries: Arc<crate::query_registry::QueryRegistry>,
     /// The `beacon.system` schema. The catalog holds the same provider.
     pub(crate) system_schema: Arc<crate::system_schema::SystemSchemaProvider>,
 
@@ -85,6 +87,32 @@ fn query_span(query_id: uuid::Uuid, caller: &str, query: &crate::query::Query) -
         .as_ref()
         .map_or("stream", |output| output.format.name());
     tracing::info_span!("query", query_id = %query_id, user, kind, output)
+}
+
+/// Tells the registry that the caller of a query left before the query returned.
+struct CallerGone {
+    queries: Arc<crate::query_registry::QueryRegistry>,
+    query_id: uuid::Uuid,
+    /// False after the query returned to its caller.
+    armed: bool,
+}
+
+impl CallerGone {
+    fn new(queries: &Arc<crate::query_registry::QueryRegistry>, query_id: uuid::Uuid) -> Self {
+        Self {
+            queries: queries.clone(),
+            query_id,
+            armed: true,
+        }
+    }
+}
+
+impl Drop for CallerGone {
+    fn drop(&mut self) {
+        if self.armed {
+            self.queries.cancel_abandoned(self.query_id);
+        }
+    }
 }
 
 impl Runtime {
@@ -131,6 +159,36 @@ impl Runtime {
         TableFacts::new(table.into(), &self.session_ctx)
     }
 
+    /// The queries that run now, oldest first.
+    ///
+    /// The call takes one lock and does not use the query executor, so it
+    /// answers also when every query worker is busy.
+    pub fn running_queries(&self) -> Vec<crate::query_registry::RunningQuery> {
+        self.queries.list()
+    }
+
+    /// The live query `query_id`, or `None` when it ended or never existed.
+    pub fn running_query(
+        &self,
+        query_id: uuid::Uuid,
+    ) -> Option<crate::query_registry::RunningQuery> {
+        self.queries.get(query_id)
+    }
+
+    /// Cancels the live query `query_id`. The query fails with "query cancelled".
+    ///
+    /// The query stops at the next poll of one of its plan nodes. One long
+    /// poll, such as a blocked read, stops only when it returns.
+    ///
+    /// Returns `false` when no live query has this id.
+    pub fn cancel_query(&self, query_id: uuid::Uuid) -> bool {
+        let cancelled = self.queries.cancel(query_id);
+        if cancelled {
+            tracing::info!(%query_id, "query cancel requested");
+        }
+        cancelled
+    }
+
     /// Execute a client query (JSON or SQL) and return a metrics-tracked result.
     ///
     /// The single entry point for query execution: the JSON form is compiled by
@@ -161,6 +219,8 @@ impl Runtime {
         validator: Arc<dyn PlanValidator>,
     ) -> anyhow::Result<QueryResult> {
         let query_id = uuid::Uuid::new_v4();
+        // Before the start event, so each start event has an end event.
+        let query_json = serde_json::to_value(&query)?;
         let span = query_span(query_id, validator.caller(), &query);
         let started = std::time::Instant::now();
         // The text is a field of this event only, so the other lines of the query do not repeat it.
@@ -175,19 +235,38 @@ impl Runtime {
         }
 
         let limits = validator.limits();
-        let meter = QueryCpuMeter::new(limits.cpu_budget);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let meter = QueryCpuMeter::with_cancellation(limits.cpu_budget, cancellation.clone());
+        let live = self
+            .queries
+            .register(query_id, validator.caller(), query_json.clone(), meter.clone());
+        // A caller that drops this future cancels a read. A write completes.
+        let mut caller_gone = CallerGone::new(&self.queries, query_id);
         // Planning reads metadata too, so the whole query moves to the executor.
         let runtime = self.clone();
         let metered = meter.meter_future({
             let meter = meter.clone();
             async move {
                 runtime
-                    .run_query_on_executor(query_id, query, validator.as_ref(), limits, meter)
+                    .run_query_on_executor(
+                        query_id,
+                        query,
+                        query_json,
+                        validator.as_ref(),
+                        limits,
+                        meter,
+                        live,
+                    )
                     .await
             }
         });
         // The executor and the result stream carry the span into every task they spawn.
-        let result = self.executor.run(metered).instrument(span.clone()).await;
+        let result = self
+            .executor
+            .run_until_cancelled(metered, cancellation)
+            .instrument(span.clone())
+            .await;
+        caller_gone.armed = false;
         // A query that returns a stream logs its end when the caller drains it.
         if let Err(error) = &result {
             tracing::warn!(
@@ -205,11 +284,12 @@ impl Runtime {
         &self,
         query_id: uuid::Uuid,
         query: crate::query::Query,
+        query_json: serde_json::Value,
         validator: &dyn PlanValidator,
         limits: QueryLimits,
         cpu_meter: Arc<QueryCpuMeter>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
-        let query_json = serde_json::to_value(&query)?;
         let crate::query::Query {
             inner,
             output,
@@ -241,6 +321,11 @@ impl Runtime {
             );
         }
 
+        if !crate::statement_plan::plan_produces_result_set(&plan) {
+            // A lost connection must not leave a write half applied.
+            live.set_outlives_caller();
+        }
+
         let metrics = MetricsTracker::new(query_json, query_id, validator.caller());
         match output {
             Some(output) => {
@@ -254,11 +339,18 @@ impl Runtime {
                          (e.g. SELECT); this statement produces no result set to export"
                     );
                 }
-                self.run_query_to_file(plan, output, metrics, limits.output_row_limit, cpu_meter)
-                    .await
+                self.run_query_to_file(
+                    plan,
+                    output,
+                    metrics,
+                    limits.output_row_limit,
+                    cpu_meter,
+                    live,
+                )
+                .await
             }
             None => {
-                self.run_query_to_stream(plan, metrics, limits.output_row_limit, cpu_meter)
+                self.run_query_to_stream(plan, metrics, limits.output_row_limit, cpu_meter, live)
                     .await
             }
         }
@@ -272,6 +364,7 @@ impl Runtime {
         metrics: Arc<MetricsTracker>,
         output_row_limit: Option<u64>,
         cpu_meter: Arc<QueryCpuMeter>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
         let query_id = metrics.query_id;
         metrics.set_cpu_meter(cpu_meter.clone());
@@ -282,11 +375,14 @@ impl Runtime {
         if let Ok(optimized) = self.session_ctx.state().optimize(&plan) {
             metrics.set_optimized_logical_plan(&optimized);
         }
+        // A statement without rows executes inside the next call.
+        live.set_running(metrics.clone());
         let (stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             plan,
             Some(&cpu_meter),
             output_row_limit,
+            Some(cpu_meter.cancellation()),
         )
         .await?;
         // The physical plan's per-node metrics fill in as the stream drains, and the
@@ -297,8 +393,11 @@ impl Runtime {
         }
         // The caller drains the result on its own runtime. The bridge keeps the
         // scan, and the tasks DataFusion spawns on first poll, on the executor.
-        let stream = self.executor.bridge_stream(stream);
-        let output_stream = ArrowOutputStream::new(stream, metrics, self.query_metrics.clone());
+        let stream = self
+            .executor
+            .bridge_stream(stream, cpu_meter.cancellation().clone());
+        let output_stream =
+            ArrowOutputStream::new(stream, metrics, self.query_metrics.clone(), live);
         Ok(QueryResult {
             query_output: QueryOutput::Stream(output_stream),
             query_id,
@@ -315,6 +414,8 @@ impl Runtime {
         metrics: Arc<MetricsTracker>,
         output_row_limit: Option<u64>,
         cpu_meter: Arc<QueryCpuMeter>,
+        // Finished when the file is complete.
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<QueryResult> {
         let query_id = metrics.query_id;
         // `Output::parse` wraps the (already validated) plan in a `COPY TO` the
@@ -335,11 +436,13 @@ impl Runtime {
         if let Ok(optimized) = self.session_ctx.state().optimize(&copy_plan) {
             metrics.set_optimized_logical_plan(&optimized);
         }
+        live.set_running(metrics.clone());
         let (mut stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             copy_plan,
             Some(&cpu_meter),
             output_row_limit,
+            Some(cpu_meter.cancellation()),
         )
         .await?;
         if let Some(physical_plan) = physical_plan {
@@ -353,6 +456,8 @@ impl Runtime {
             }
         }
         metrics.add_output_bytes(output_file.size()?);
+        // The file is complete. A late cancel must not drop it.
+        live.finish();
         // The file is written, so this query is complete — record it here rather
         // than at stream end, as the streamed path does.
         let consolidated = metrics.get_consolidated_metrics();
@@ -573,18 +678,33 @@ impl Runtime {
         query: crate::query::Query,
         validator: Arc<dyn PlanValidator>,
     ) -> anyhow::Result<String> {
-        // The plan runs in full, so the CPU budget of `run_query` applies.
-        let meter = QueryCpuMeter::new(validator.limits().cpu_budget);
+        // The plan runs in full, so the CPU budget of `run_query` applies, and
+        // the list of live queries shows it.
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let meter =
+            QueryCpuMeter::with_cancellation(validator.limits().cpu_budget, cancellation.clone());
+        let live = self.queries.register(
+            uuid::Uuid::new_v4(),
+            validator.caller(),
+            serde_json::to_value(&query)?,
+            meter.clone(),
+        );
+        let mut caller_gone = CallerGone::new(&self.queries, live.query_id());
         let runtime = self.clone();
         let metered = meter.meter_future({
             let meter = meter.clone();
             async move {
                 runtime
-                    .explain_analyze_query_on_executor(query, validator.as_ref(), meter)
+                    .explain_analyze_query_on_executor(query, validator.as_ref(), meter, live)
                     .await
             }
         });
-        self.executor.run(metered).await
+        let result = self
+            .executor
+            .run_until_cancelled(metered, cancellation)
+            .await;
+        caller_gone.armed = false;
+        result
     }
 
     /// [`Self::explain_analyze_query`], on the query executor.
@@ -593,6 +713,8 @@ impl Runtime {
         query: crate::query::Query,
         validator: &dyn PlanValidator,
         cpu_meter: Arc<QueryCpuMeter>,
+        // Dropped at the return, when the plan has run.
+        live: crate::query_registry::LiveQueryGuard,
     ) -> anyhow::Result<String> {
         let plan = self
             .lower_query(query.inner, validator.allows_url_schemes())
@@ -605,6 +727,11 @@ impl Runtime {
                 "this database was opened read-only; writes are not permitted on this connection"
             );
         }
+        if !crate::statement_plan::plan_produces_result_set(&plan) {
+            // A lost connection must not leave a write half applied.
+            live.set_outlives_caller();
+        }
+        live.mark_running();
 
         // Keep the `Arc` so per-node metrics can be read once the stream drains.
         // `execute_statement_plan` discards the plan, so create/execute are inlined.

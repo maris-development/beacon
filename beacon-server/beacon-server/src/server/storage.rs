@@ -137,9 +137,20 @@ fn existing_ancestor(dir: &Path) -> Option<PathBuf> {
     let mut current = dir;
     loop {
         if let Ok(path) = current.canonicalize() {
-            return Some(path);
+            return Some(plain_drive_path(path));
         }
         current = current.parent()?;
+    }
+}
+
+/// `path` in the form of a mount point.
+///
+/// On Windows `canonicalize` answers `\\?\C:\dir`, and a mount point is `C:\`.
+/// A network path (`\\?\UNC\...`) has no mount point and stays as it is.
+fn plain_drive_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
     }
 }
 
