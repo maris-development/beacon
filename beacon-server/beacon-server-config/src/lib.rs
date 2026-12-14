@@ -506,8 +506,8 @@ struct RawConfig {
     datasets_cache_block_cache_size: ByteSize,
 
     // Maximum size, in bytes, accepted for a single dataset upload through the
-    // admin API. `0` disables the cap. Default ~5 GiB.
-    #[envconfig(from = "BEACON_MAX_UPLOAD_BYTES", default = "5368709120")]
+    // admin API. `0` disables the cap. Default 50 GiB.
+    #[envconfig(from = "BEACON_MAX_UPLOAD_BYTES", default = "53687091200")]
     max_upload_bytes: u64,
 
     // Others
@@ -1601,6 +1601,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("BEACON_FLIGHT_SQL_PORT"), "got: {err}");
+    }
+
+    /// An unset upload cap is 50 GiB, and `0` turns the cap off.
+    #[test]
+    fn max_upload_bytes_defaults_to_50_gib() {
+        assert_eq!(config(&[]).server.max_upload_bytes, 50 * 1024 * 1024 * 1024);
+        let off = config(&[("BEACON_MAX_UPLOAD_BYTES", "0")]);
+        assert_eq!(off.server.max_upload_bytes, 0);
     }
 
     /// Key material must never reach a log line, so `SecretsConfig`'s `Debug`

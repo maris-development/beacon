@@ -46,7 +46,8 @@ def base_url(request) -> str:
     url = os.environ.get("BEACON_BASE_URL")
     if url:
         return url.rstrip("/")
-    return request.getfixturevalue("beacon_container")
+    # The shared client follows the container to its new port after a restart.
+    return request.getfixturevalue("client").base_url
 
 
 @pytest.fixture(scope="module")

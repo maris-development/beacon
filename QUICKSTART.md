@@ -17,11 +17,16 @@ docker run -d \
   -e BEACON_ADMIN_PASSWORD=securepassword \
   -v ./datasets:/beacon/data/datasets \
   -v ./tables:/beacon/data/tables \
+  -v ./plugins:/beacon/data/plugins \
   ghcr.io/maris-development/beacon:latest
 ```
 
 That's it. Beacon is now serving on <http://localhost:5001>. That page links to the
 admin UI, the API docs and this documentation.
+
+Keep the volumes. `./tables` keeps `beacon.db` (your tables, views and functions) and the users.
+`./plugins` keeps the installed plugins. Without them, a new container starts empty, for example
+after `docker rm` or an upgrade.
 
 ## 2. Add data
 
@@ -51,10 +56,12 @@ you ask for:
 ```bash
 curl -X POST http://localhost:5001/api/query \
   -H "Content-Type: application/json" \
-  -d '{
-    "sql": "SELECT * FROM read_parquet([\"**/*.parquet\"]) LIMIT 10",
-    "output": { "format": "csv" }
-  }'
+  --data @- <<'EOF'
+{
+  "sql": "SELECT * FROM read_parquet(['**/*.parquet']) LIMIT 10",
+  "output": { "format": "csv" }
+}
+EOF
 ```
 
 Interactive API docs are at <http://localhost:5001/swagger/>.
@@ -62,7 +69,7 @@ Interactive API docs are at <http://localhost:5001/swagger/>.
 ## Next steps
 
 - [README](README.md): start a server, point it at data, query it from Python.
-- [Quick Start](https://maris-development.github.io/beacon/docs/2.0.2/quickstart): the same steps, with a public server to try.
+- [Quick Start](https://maris-development.github.io/beacon/docs/2.1.0/quickstart): the same steps, with a public server to try.
 - [Documentation](https://maris-development.github.io/beacon/): full data model and API reference.
-- [Configuration reference](https://maris-development.github.io/beacon/docs/2.0.2/server/configuration.html): all `BEACON_*` settings.
+- [Configuration reference](https://maris-development.github.io/beacon/docs/2.1.0/server/configuration.html): all `BEACON_*` settings.
 - Community [Slack](https://beacontechnic-wwa5548.slack.com/join/shared_invite/zt-2dp1vv56r-tj_KFac0sAKNuAgUKPPDRg).

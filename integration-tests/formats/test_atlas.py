@@ -85,8 +85,15 @@ def con(datasets, tmp_path):
 def test_a_collection_reads_every_dataset(con):
     """One dataset per source file, and every row of each."""
     assert con.sql(
-        "SELECT count(*) AS n FROM read_atlas('obs/data.atlas')"
+        "SELECT count(temperature) AS n FROM read_atlas('obs/data.atlas')"
     ).fetchall() == [(TOTAL_ROWS,)]
+
+
+def test_count_star_is_refused(con):
+    """The reader flattens on the selected columns, so it needs a column list."""
+    with pytest.raises(Exception) as refusal:
+        con.sql("SELECT count(*) AS n FROM read_atlas('obs/data.atlas')").fetchall()
+    assert "count(*) are not allowed" in str(refusal.value)
 
 
 def test_the_schema_is_reported(con):
@@ -126,7 +133,7 @@ def test_two_reads_return_the_same_rows(con):
 
 def test_a_glob_covers_several_collections(con):
     assert con.sql(
-        "SELECT count(*) AS n FROM read_atlas('**/data.atlas')"
+        "SELECT count(temperature) AS n FROM read_atlas('**/data.atlas')"
     ).fetchall() == [(TOTAL_ROWS + ROWS,)]
 
 
@@ -180,13 +187,13 @@ def test_the_schema_function_reports_the_columns(con):
 def test_an_external_table_names_the_container(con):
     """A `LOCATION` points at `data.atlas` itself, not at the directory holding it."""
     con.execute("CREATE EXTERNAL TABLE obs STORED AS ATLAS LOCATION 'obs/data.atlas'")
-    assert con.sql("SELECT count(*) AS n FROM obs").fetchall() == [(TOTAL_ROWS,)]
+    assert con.sql("SELECT count(temperature) AS n FROM obs").fetchall() == [(TOTAL_ROWS,)]
     assert "obs" in con.list_tables()
 
 
 def test_an_external_table_takes_a_glob(con):
     con.execute("CREATE EXTERNAL TABLE every STORED AS ATLAS LOCATION '**/data.atlas'")
-    assert con.sql("SELECT count(*) AS n FROM every").fetchall() == [(TOTAL_ROWS + ROWS,)]
+    assert con.sql("SELECT count(temperature) AS n FROM every").fetchall() == [(TOTAL_ROWS + ROWS,)]
 
 
 def test_an_external_table_survives_a_restart(datasets, tmp_path):
@@ -196,7 +203,7 @@ def test_an_external_table_survives_a_restart(datasets, tmp_path):
         con.execute("CREATE EXTERNAL TABLE obs STORED AS ATLAS LOCATION 'obs/data.atlas'")
 
     with beacondb.connect(path, datasets=str(datasets)) as con:
-        assert con.sql("SELECT count(*) AS n FROM obs").fetchall() == [(TOTAL_ROWS,)]
+        assert con.sql("SELECT count(temperature) AS n FROM obs").fetchall() == [(TOTAL_ROWS,)]
         assert "obs" in con.list_tables()
         rows = con.sql("SELECT temperature FROM obs ORDER BY temperature LIMIT 1").fetchall()
         assert rows == [(0.0,)]

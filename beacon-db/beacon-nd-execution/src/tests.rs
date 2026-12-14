@@ -809,3 +809,136 @@ async fn pushdown_rule_splits_mixed_predicate() {
         "expected FilterExec → NdBroadcastExec → NdFilterExec:\n{rendered}"
     );
 }
+
+/// One encoded row with the `Int32` columns `pres` and `param` on the given dimensions.
+fn profile_row(pres: &[(&str, usize)], param: &[(&str, usize)]) -> RecordBatch {
+    let column = |spec: &[(&str, usize)]| {
+        let dims = dims(spec);
+        let values = Int32Array::from_iter_values(0..dims.num_elements() as i32);
+        encode_nd_array(&NdArrowArray::try_new(Arc::new(values), dims).unwrap())
+    };
+    let schema = Schema::new(vec![
+        nd_encoded_field("pres", &arrow::datatypes::DataType::Int32),
+        nd_encoded_field("param", &arrow::datatypes::DataType::Int32),
+    ]);
+    RecordBatch::try_new(Arc::new(schema), vec![column(pres), column(param)]).unwrap()
+}
+
+/// `pres(prof=2, level=3)` and `param(prof=2, calib=2)`: no common grid.
+fn two_grids() -> RecordBatch {
+    profile_row(&[("prof", 2), ("level", 3)], &[("prof", 2), ("calib", 2)])
+}
+
+/// `pres(prof=2, level=3)` and `param(prof=2)`: one grid of 6 cells.
+fn one_grid() -> RecordBatch {
+    profile_row(&[("prof", 2), ("level", 3)], &[("prof", 2)])
+}
+
+/// A source over the encoded `rows`, for the table `obs`, with the grid mode `mode`.
+fn grid_source(rows: Vec<RecordBatch>, mode: GridMode) -> Arc<NdSourceExec> {
+    let schema = rows[0].schema();
+    let source = MemorySourceConfig::try_new_exec(&[rows], schema, None).unwrap();
+    Arc::new(NdSourceExec::try_new_with_grid(source, mode, "obs").unwrap())
+}
+
+fn given(names: &[&str]) -> GridMode {
+    GridMode::Given {
+        names: names.iter().map(|name| name.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn strict_source_fails_on_two_grids() {
+    let plan = grid_source(vec![two_grids()], GridMode::Strict { skip: false });
+    let error = run(plan).await.unwrap_err().to_string();
+    assert!(error.contains("table 'obs'"), "{error}");
+}
+
+#[tokio::test]
+async fn skip_drops_only_the_row_off_the_grid() {
+    // One encoded batch with two rows, as a coalesce makes it.
+    let both = concat_batches(&one_grid().schema(), &[one_grid(), two_grids()]).unwrap();
+    let plan = grid_source(vec![both], GridMode::Strict { skip: true });
+    let batch = run(plan.clone()).await.unwrap();
+    assert_eq!(batch.num_rows(), 6);
+    let metrics = plan.metrics().unwrap();
+    let sum = |name: &str| metrics.sum_by_name(name).map(|v| v.as_usize());
+    assert_eq!(sum("nd_batches_skipped"), Some(1));
+    assert_eq!(sum("nd_batches"), Some(1));
+}
+
+#[tokio::test]
+async fn inferred_source_gives_null_for_the_other_grid() {
+    let plan = grid_source(vec![two_grids()], GridMode::Inferred);
+    let batch = run(plan).await.unwrap();
+    // pres and param both keep one variable; pres has more rows and wins.
+    assert_eq!(batch.num_rows(), 6);
+    assert_eq!(batch.column(1).null_count(), 6);
+    assert_eq!(batch.column(0).null_count(), 0);
+}
+
+#[tokio::test]
+async fn given_source_reads_the_given_grid() {
+    let plan = grid_source(vec![two_grids()], given(&["prof", "calib"]));
+    let batch = run(plan).await.unwrap();
+    assert_eq!(batch.num_rows(), 4);
+    assert_eq!(batch.column(0).null_count(), 4);
+    assert_eq!(batch.column(1).null_count(), 0);
+}
+
+#[tokio::test]
+async fn a_filter_on_a_null_column_gives_no_rows() {
+    use datafusion::logical_expr::Operator;
+    use datafusion::physical_expr::expressions::{binary, col, lit};
+
+    let source = grid_source(vec![two_grids()], GridMode::Inferred);
+    let schema = source.schema();
+    let predicate = binary(
+        col("param", &schema).unwrap(),
+        Operator::GtEq,
+        lit(0i32),
+        &schema,
+    )
+    .unwrap();
+    let filter = Arc::new(crate::exec::NdFilterExec::try_new(source, vec![predicate]).unwrap());
+    let plan = Arc::new(NdBroadcastExec::try_new(filter).unwrap());
+    let batch = run(plan).await.unwrap();
+    assert_eq!(batch.num_rows(), 0);
+}
+
+#[test]
+#[allow(deprecated)]
+fn the_mode_stays_after_with_new_children() {
+    let source = grid_source(vec![one_grid()], given(&["prof"]));
+    let child = source.children()[0].clone();
+    let again = source.clone().with_new_children(vec![child]).unwrap();
+    let again = again.downcast_ref::<NdSourceExec>().unwrap();
+    assert_eq!(again.grid_mode(), source.grid_mode());
+    let error = format!("{again:?}");
+    assert!(error.contains("obs"), "{error}");
+}
+
+#[test]
+fn explain_shows_the_mode() {
+    use datafusion::physical_plan::displayable;
+
+    let show = |mode| {
+        let plan = grid_source(vec![one_grid()], mode);
+        let text = displayable(plan.as_ref()).indent(false).to_string();
+        text.lines().next().unwrap().trim().to_string()
+    };
+    assert_eq!(show(GridMode::Union), "NdSourceExec");
+    assert_eq!(
+        show(GridMode::Strict { skip: false }),
+        "NdSourceExec: grid=strict"
+    );
+    assert_eq!(
+        show(GridMode::Strict { skip: true }),
+        "NdSourceExec: grid=strict, skip"
+    );
+    assert_eq!(show(GridMode::Inferred), "NdSourceExec: grid=inferred");
+    assert_eq!(
+        show(given(&["prof", "calib"])),
+        "NdSourceExec: grid=given[prof, calib]"
+    );
+}

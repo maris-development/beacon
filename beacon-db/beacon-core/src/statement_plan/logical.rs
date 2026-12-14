@@ -992,6 +992,95 @@ impl UserDefinedLogicalNodeCore for ShowCreateTableNode {
     }
 }
 
+/// Arrow schema produced by `DESCRIBE`. The columns match the DataFusion
+/// statement that it replaces.
+pub(crate) fn describe_arrow_schema() -> Arc<Schema> {
+    static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
+    SCHEMA
+        .get_or_init(|| Arc::new(LogicalPlan::describe_schema()))
+        .clone()
+}
+
+fn describe_df_schema() -> &'static DFSchemaRef {
+    static SCHEMA: OnceLock<DFSchemaRef> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        Arc::new(
+            DFSchema::try_from(describe_arrow_schema().as_ref().clone())
+                .expect("DESCRIBE schema is valid"),
+        )
+    })
+}
+
+/// One output row of `DESCRIBE`: a column of the described read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Hash)]
+pub(crate) struct DescribeColumn {
+    pub(crate) name: String,
+    pub(crate) data_type: String,
+    pub(crate) nullable: bool,
+}
+
+/// Logical node for `DESCRIBE <table>` and `DESCRIBE <query>`.
+///
+/// The described read is the input, so a plan validator finds its table scans
+/// and checks them as it checks a `SELECT`. The node does not run the input.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
+pub(crate) struct DescribeNode {
+    /// The read that the statement describes.
+    pub(crate) input: LogicalPlan,
+    /// The columns of the input, set at lowering.
+    pub(crate) columns: Vec<DescribeColumn>,
+}
+
+impl DescribeNode {
+    /// A node that describes the output columns of `input`.
+    pub(crate) fn new(input: LogicalPlan) -> Self {
+        let columns = input
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| DescribeColumn {
+                name: field.name().clone(),
+                data_type: field.data_type().to_string(),
+                nullable: field.is_nullable(),
+            })
+            .collect();
+        Self { input, columns }
+    }
+}
+
+impl UserDefinedLogicalNodeCore for DescribeNode {
+    fn name(&self) -> &str {
+        "Describe"
+    }
+    fn inputs(&self) -> Vec<&LogicalPlan> {
+        vec![&self.input]
+    }
+    fn schema(&self) -> &DFSchemaRef {
+        describe_df_schema()
+    }
+    fn expressions(&self) -> Vec<Expr> {
+        vec![]
+    }
+    fn fmt_for_explain(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Describe")
+    }
+    fn with_exprs_and_inputs(
+        &self,
+        _exprs: Vec<Expr>,
+        mut inputs: Vec<LogicalPlan>,
+    ) -> Result<Self> {
+        if inputs.len() != 1 {
+            return Err(datafusion::error::DataFusionError::Internal(
+                "DESCRIBE takes exactly one input".to_string(),
+            ));
+        }
+        Ok(Self {
+            input: inputs.swap_remove(0),
+            columns: self.columns.clone(),
+        })
+    }
+}
+
 /// Logical node for `CREATE [OR REPLACE] FUNCTION`. It holds the statement
 /// text, which the physical node plans and stores.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]

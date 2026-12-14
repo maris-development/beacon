@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-atlas"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-csv"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-geoparquet"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1216,6 +1216,7 @@ dependencies = [
  "object_store 0.13.2",
  "parquet",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -1223,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-hdf5"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1249,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-ipc"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1267,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-netcdf"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1300,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-odv"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1330,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-parquet"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1346,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-tiff"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1370,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-arrow-zarr"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1401,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-auth"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1421,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-common"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1440,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-core"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1501,6 +1502,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "typetag",
@@ -1512,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-dap"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "axum",
@@ -1530,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-datafusion-ext"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1561,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-db-py"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1580,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-delta"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1601,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-erddap"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1627,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-external-table"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1648,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "beacon-ffi-file-format",
@@ -1661,11 +1663,11 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-abi"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 
 [[package]]
 name = "beacon-ffi-file-format"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-ffi",
  "async-trait",
@@ -1686,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-host"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "beacon-ffi-memory-pool",
@@ -1703,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-memory-pool"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "datafusion",
@@ -1713,7 +1715,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-object-store"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-ffi",
  "async-trait",
@@ -1732,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-scalar-functions"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "beacon-ffi-abi",
  "datafusion",
@@ -1744,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-ffi-table-type"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "beacon-ffi-abi",
@@ -1760,10 +1762,12 @@ dependencies = [
 
 [[package]]
 name = "beacon-file-statistics"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
+ "async-trait",
+ "beacon-arrow-netcdf",
  "beacon-arrow-parquet",
  "beacon-datafusion-ext",
  "beacon-external-table",
@@ -1786,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-functions"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -1825,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-iceberg"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1848,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-icechunk"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1871,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-json-query"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "beacon-arrow-csv",
@@ -1890,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-lance"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1919,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-mcp"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1936,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-array"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1966,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-arrow"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -1987,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-dataset"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -2001,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-encoding"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "datafusion-common",
@@ -2009,18 +2013,19 @@ dependencies = [
 
 [[package]]
 name = "beacon-nd-execution"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "beacon-nd-encoding",
  "datafusion",
  "futures",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "beacon-nd-scan"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -2039,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-object-store"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2058,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-plugin-formats"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "async-trait",
@@ -2078,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-plugin-registry"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2103,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-plugin-sdk"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "beacon-ffi",
@@ -2119,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-plugin-tables"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2141,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-redb-store"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "bincode",
@@ -2161,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-remote"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -2186,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-server"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -2208,6 +2213,7 @@ dependencies = [
  "bytes",
  "datafusion",
  "futures",
+ "glob",
  "object_store 0.13.2",
  "pprof",
  "prost",
@@ -2236,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-server-config"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "beacon-arrow-atlas",
@@ -2256,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-sql-databases"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -2279,7 +2285,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-sql-parser"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "datafusion",
@@ -2287,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "beacon-type-widening"
-version = "2.1.0-rc.4"
+version = "2.1.0"
 dependencies = [
  "arrow 59.3.3",
  "arrow-schema 59.3.3",

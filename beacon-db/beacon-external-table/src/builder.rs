@@ -266,6 +266,7 @@ impl ExternalTableBuilder {
             constraints: self.constraints.clone(),
             column_defaults: self.column_defaults.clone(),
             definition_sql: definition.definition.clone(),
+            type_widening: definition.type_widening_strategy(session),
         })
     }
 
@@ -361,7 +362,7 @@ mod tests {
             options,
             if_not_exists: false,
             refresh_policy: RefreshPolicy::default(),
-            type_widening: type_widening_from_options(&HashMap::new()).expect("a strategy"),
+            type_widening: None,
             parallel_schema_inference: false,
             skip_invalid_files_on_inference: false,
             skip_invalid_files_on_scan: false,
@@ -471,5 +472,71 @@ mod tests {
 
         assert!(provider.registrations.lock().is_empty());
         assert!(provider.dropped.lock().is_empty());
+    }
+
+    /// A session whose merge rule keeps the first type, as `BEACON_TYPE_WIDENING_ON_CONFLICT=keep_first` sets it.
+    fn keep_first_session() -> Arc<SessionContext> {
+        Arc::new(SessionContext::new_with_config(
+            SessionConfig::new()
+                .with_extension(Arc::new(ListingFactory::new(None)))
+                .with_extension(Arc::new(beacon_type_widening::ArrowTypeWidening::new(
+                    Arc::new(beacon_type_widening::DefaultArrowTypeWidening::keeping_first_type()),
+                ))),
+        ))
+    }
+
+    /// An inferred CSV table over two files that type `temp` as a number and as text.
+    fn conflicting_definition(
+        dir: &std::path::Path,
+        options: &[(&str, &str)],
+    ) -> ExternalTableDefinition {
+        std::fs::write(dir.join("b.csv"), "temp\nabc\n").expect("a csv file");
+        ExternalTableDefinition {
+            schema: Arc::new(Schema::empty()),
+            schema_source: SchemaSource::Inferred,
+            use_statistics_pruning: false,
+            ..definition(dir, options)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_table_without_options_merges_with_the_session_rule() {
+        use beacon_datafusion_ext::table_ext::TableDefinition;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        // Beacon 2.1.0 stored the default rule for a table without the options.
+        let stored = ExternalTableDefinition {
+            type_widening: Some(Arc::new(
+                beacon_type_widening::DefaultArrowTypeWidening::new(),
+            )),
+            ..conflicting_definition(dir.path(), &[])
+        };
+
+        let table = stored
+            .build_provider(keep_first_session())
+            .await
+            .expect("the session rule keeps the first type");
+
+        assert_eq!(
+            table.schema().field_with_name("temp").unwrap().data_type(),
+            &DataType::Float64
+        );
+    }
+
+    #[tokio::test]
+    async fn the_table_options_override_the_session_rule() {
+        use beacon_datafusion_ext::table_ext::TableDefinition;
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut stored =
+            conflicting_definition(dir.path(), &[("type_widening_on_conflict", "fail")]);
+        stored.type_widening = type_widening_from_options(&stored.options).expect("a valid option");
+
+        let error = stored
+            .build_provider(keep_first_session())
+            .await
+            .expect_err("the table rule refuses the column");
+
+        assert!(format!("{error:#}").contains("temp"), "{error:#}");
     }
 }

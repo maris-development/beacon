@@ -29,6 +29,7 @@ impl QueryResult {
                 stream,
                 recorder: None,
                 recording: None,
+                _live: None,
             }),
             query_id: uuid::Uuid::new_v4(),
         }
@@ -142,6 +143,8 @@ pub struct ArrowOutputStream {
     /// of the stream — means the metrics are durable by the time a caller sees
     /// the stream finish, which is what makes them readable immediately after.
     recording: Option<BoxFuture<'static, ()>>,
+    /// Keeps the query in the list of live queries. Its drop cancels the query.
+    _live: Option<crate::query_registry::LiveQueryGuard>,
 }
 
 impl ArrowOutputStream {
@@ -152,16 +155,27 @@ impl ArrowOutputStream {
         stream: SendableRecordBatchStream,
         metrics: Arc<MetricsTracker>,
         store: Arc<crate::query_metrics_store::QueryMetricsStore>,
+        live: crate::query_registry::LiveQueryGuard,
     ) -> Self {
         Self {
             stream,
             recorder: Some((metrics, store)),
             recording: None,
+            _live: Some(live),
         }
     }
 
     pub fn schema(&self) -> SchemaRef {
         self.stream.schema()
+    }
+}
+
+impl Drop for ArrowOutputStream {
+    fn drop(&mut self) {
+        // A no-op when the query already logged its end.
+        if let Some((metrics, _)) = &self.recorder {
+            metrics.log_cancelled();
+        }
     }
 }
 
@@ -193,16 +207,13 @@ impl Stream for ArrowOutputStream {
                 metrics.add_output_rows(batch.num_rows() as u64);
                 metrics.add_output_bytes(batch.get_array_memory_size() as u64);
             }
+            std::task::Poll::Ready(Some(Err(error))) => metrics.log_failed(error),
             // When the stream is finished, record the consolidated metrics. The
             // write is polled on the next turn (below), so this poll yields
             // rather than reporting the end straight away.
             std::task::Poll::Ready(None) => {
                 let consolidated = metrics.get_consolidated_metrics();
-                tracing::info!(
-                    "Stream output size in bytes: {}",
-                    consolidated.result_size_in_bytes
-                );
-                tracing::info!("Stream output rows: {}", consolidated.result_num_rows);
+                metrics.log_finished(&consolidated);
                 let store = store.clone();
                 self.recording = Some(Box::pin(async move { store.record(consolidated).await }));
                 cx.waker().wake_by_ref();

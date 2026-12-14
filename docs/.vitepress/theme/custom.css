@@ -7,214 +7,708 @@
     --icon-note: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20%3E%20%3Cpath%20d%3D%22M21.174%206.812a1%201%200%200%200-3.986-3.987L3.842%2016.174a2%202%200%200%200-.5.83l-1.321%204.352a.5.5%200%200%200%20.623.622l4.353-1.32a2%202%200%200%200%20.83-.497z%22%20%2F%3E%20%3Cpath%20d%3D%22m15%205%204%204%22%20%2F%3E%20%3C%2Fsvg%3E");
     --icon-details: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20%3E%20%3Cpath%20d%3D%22M3%205h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M3%2012h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M3%2019h.01%22%20%2F%3E%20%3Cpath%20d%3D%22M8%205h13%22%20%2F%3E%20%3Cpath%20d%3D%22M8%2012h13%22%20%2F%3E%20%3Cpath%20d%3D%22M8%2019h13%22%20%2F%3E%20%3C%2Fsvg%3E");
 
-    /* Deep Iris */
-    /* --vp-c-deep-iris-1: #895eff;
-    --vp-c-deep-iris-2: #5f24dd;
-    --vp-c-deep-iris-3: #4a1bb3;
-    --vp-c-deep-iris-soft: rgba(95, 36, 221, 0.16);
+    /* Deep sea: the navy-to-cyan beam of the logo. The admin web UI uses the same two hues. */
+    --beacon-navy-700: #0020a0;
+    --beacon-blue-600: #0b4fd6;
+    --beacon-cyan-500: #00b8e6;
+    --beacon-cyan-400: #2fd6ff;
+    --beacon-cyan-300: #7ce6ff;
+    --beacon-beam: linear-gradient(100deg, var(--beacon-navy-700) 0%, var(--beacon-blue-600) 45%, var(--beacon-cyan-500) 100%);
 
+    --vp-c-brand-1: var(--beacon-blue-600);
+    --vp-c-brand-2: #0a43b8;
+    --vp-c-brand-3: var(--beacon-navy-700);
+    --vp-c-brand-soft: rgba(11, 79, 214, 0.1);
+    --beacon-accent: var(--beacon-cyan-500);
 
-    --vp-c-brand: var(--vp-c-deep-iris-2);
-    --vp-c-brand-1: var(--vp-c-deep-iris-1);
-    --vp-c-brand-2: var(--vp-c-deep-iris-2);
-    --vp-c-brand-3: var(--vp-c-deep-iris-3); */
+    --vp-code-block-bg: #f3f6fc;
+
+    /* JetBrains Mono for code. theme/index.js imports it from @fontsource-variable, so the site hosts it itself. */
+    --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, 'Menlo', 'Monaco', 'Consolas', monospace;
+}
+
+/* The dark theme is a dimmed theme: the grey-blue surfaces and soft text of the GitHub dark dimmed palette. */
+.dark {
+    --vp-c-bg: #22272e;
+    --vp-c-bg-alt: #1c2128;
+    --vp-c-bg-soft: #2d333b;
+    --vp-c-bg-elv: #2d333b;
+    --vp-c-divider: #373e47;
+    --vp-c-gutter: #1c2128;
+    --vp-c-border: #444c56;
+    --vp-c-text-1: #adbac7;
+    --vp-c-text-2: #909dab;
+    --vp-c-text-3: #768390;
+
+    --vp-c-brand-1: #539bf5;
+    --vp-c-brand-2: #4184e4;
+    --vp-c-brand-3: #316dca;
+    --vp-c-brand-soft: rgba(65, 132, 228, 0.15);
+    --beacon-accent: #539bf5;
+    --beacon-beam: linear-gradient(100deg, #4184e4 0%, #539bf5 55%, #96d0ff 100%);
+
+    --vp-code-block-bg: #1c2128;
+    --vp-c-default-soft: rgba(99, 110, 123, 0.25);
+}
+
+::selection {
+    background: color-mix(in srgb, var(--beacon-accent) 30%, transparent);
 }
 
 
 /* ============================================================
-   Home page header (docs/index.md)
-   Not a band any more: an accent rule, larger type and room to
-   breathe. It keeps the brand edge the old hero had, without a
-   box drawn around the overview diagram below it.
+   Home page (docs/index.md)
+   A centred hero with search, four link columns, a try-it box and
+   the 2.1 tiles. The page is plain markdown inside `vp-doc`, so these
+   rules also undo the heading, list and link styles of `vp-doc`.
    ============================================================ */
-.vp-doc .dhead {
-  margin: 2.5rem 0 3.25rem;
-  padding: 0.3rem 0 0.3rem 1.35rem;
-  border-left: 3px solid var(--vp-c-brand-1);
+/* The hero is a beam of light in deep water: a cyan glow from the top, behind a data network. */
+.vp-doc .dhero {
+  position: relative;
+  isolation: isolate;
+  /* The nav bar is transparent at the top of the home page, so the hero runs up behind it. */
+  margin: calc(-1 * var(--vp-nav-height)) -24px 0;
+  padding: calc(3.5rem + var(--vp-nav-height)) 24px 3rem;
+  text-align: center;
 }
 
-.vp-doc .dhead h1 {
+/* The glow spans the full window width, wider than the content column.
+   HeroNetwork.vue draws the network in front of it. */
+.vp-doc .dhero::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 50vw);
+  right: calc(50% - 50vw);
+  z-index: -2;
+  background:
+    radial-gradient(32% 75% at 50% -10%, color-mix(in srgb, var(--beacon-accent) 22%, transparent), transparent 70%),
+    radial-gradient(60% 95% at 50% 0%, var(--vp-c-brand-soft), transparent 75%);
+  /* No hard edge where the hero ends. */
+  -webkit-mask: linear-gradient(#000 55%, transparent);
+  mask: linear-gradient(#000 55%, transparent);
+  pointer-events: none;
+}
+
+/* The full-width layers must not add a horizontal scroll bar. */
+.VPContent.is-home {
+  overflow-x: clip;
+}
+
+.vp-doc .dhero-title {
+  background: var(--beacon-beam);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
   margin: 0;
   padding: 0;
-  border-top: 0;
-  font-size: 2.6rem;
+  border: 0;
+  font-size: 3rem;
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.1;
 }
 
-.vp-doc .dhead > p {
-  margin: 0.8rem 0 0;
-  max-width: 44rem;
+.vp-doc .dhero-text {
+  margin: 0.9rem auto 1.75rem;
+  max-width: 36rem;
   color: var(--vp-c-text-2);
-  font-size: 1.12rem;
+  font-size: 1.15rem;
   line-height: 1.6;
 }
 
-@media (max-width: 640px) {
-  .vp-doc .dhead { margin: 1.75rem 0 2.5rem; padding-left: 1rem; }
-  .vp-doc .dhead h1 { font-size: 1.95rem; }
-  .vp-doc .dhead > p { font-size: 1rem; }
-}
-
-/* ============================================================
-   Home page card grids (docs/index.md)
-   One idiom for both grids: the version router and the task list.
-   The page is plain markdown inside `vp-doc`, so these rules also
-   undo the link styling `vp-doc a` would otherwise apply.
-   ============================================================ */
-.vp-doc .dgrid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1rem;
-  margin: 1.25rem 0 0;
-}
-
-.vp-doc .dcard {
+.vp-doc .dhero-links {
   display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 6px;
-  padding: 1rem 1.1rem;
-  background: var(--vp-c-bg-soft);
-  font-weight: 400;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin: 1.1rem 0 0;
+  color: var(--vp-c-text-3);
+  font-size: 0.9rem;
+}
+
+.vp-doc .dhero-links a {
+  color: var(--vp-c-text-2);
+  font-weight: 500;
   text-decoration: none;
-  transition: border-color 0.25s ease, background-color 0.25s ease,
-              transform 0.25s ease, box-shadow 0.25s ease;
 }
 
-.vp-doc .dcard:hover {
-  border-color: var(--vp-c-brand-1);
-  background: var(--vp-c-bg-elv);
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.10);
+.vp-doc .dhero-links a:hover {
+  color: var(--vp-c-brand-1);
 }
 
-.vp-doc .dcard-head {
+/* HomeSearch.vue: a large button that opens the nav bar search. */
+.vp-doc .dsearch {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.75rem;
+  width: 100%;
+  max-width: 36rem;
+  height: 3rem;
+  margin: 0 auto;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  padding: 0 0.9rem;
+  background: var(--vp-c-bg);
+  color: var(--vp-c-text-3);
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
-.vp-doc .dcard-icon {
+.vp-doc .dsearch:hover {
+  border-color: var(--vp-c-brand-1);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+}
+
+.vp-doc .dsearch-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.vp-doc .dsearch-text {
+  flex: 1 1 auto;
+}
+
+.vp-doc .dsearch-key {
+  flex: none;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+  color: var(--vp-c-text-2);
+  font-family: var(--vp-font-family-base);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+/* The four link columns: who the column is for, then its links. */
+.vp-doc .dcols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 0.5rem 0 0;
+}
+
+.vp-doc .dcol {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  padding: 1.25rem 1.25rem 0.75rem;
+  background: var(--vp-c-bg-soft);
+}
+
+.vp-doc .dcol-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border: 1px solid var(--vp-c-divider);
-  border-radius: 6px;
-  margin-bottom: 0.15rem;
+  border-radius: 8px;
   background: var(--vp-c-bg);
   color: var(--vp-c-brand-1);
 }
 
-.vp-doc .dcard-icon svg {
+.vp-doc .dcol-icon svg {
   width: 17px;
   height: 17px;
 }
 
-.vp-doc .dcard:hover .dcard-icon {
-  border-color: var(--vp-c-brand-1);
-}
-
-.vp-doc .dcard-title {
-  color: var(--vp-c-text-1);
-  font-size: 1rem;
+.vp-doc .dcol-title {
+  margin: 0.85rem 0 0.3rem;
+  padding: 0;
+  border: 0;
+  font-size: 1.1rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 1.3;
 }
 
-.vp-doc .dcard-title.mono {
-  font-family: var(--vp-font-family-mono);
-  letter-spacing: -0.01em;
-}
-
-.vp-doc .dcard-tag {
-  flex: none;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 4px;
-  padding: 0.12rem 0.4rem;
+.vp-doc .dcol-text {
+  margin: 0 0 0.75rem;
   color: var(--vp-c-text-2);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-
-/* Marks the version `theme/version.js` calls LATEST_VERSION. */
-.vp-doc .dcard-tag.is-stable {
-  border-color: var(--vp-c-brand-1);
-  color: var(--vp-c-brand-1);
-}
-
-.vp-doc .dcard-body {
-  flex: 1 1 auto;
-  color: var(--vp-c-text-2);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   line-height: 1.5;
 }
 
-/* The button inside a version card. It is a <span>, not a link: the whole
-   card is already one <a>, and an <a> may not hold another. */
-.vp-doc .dcard-cta {
-  display: inline-flex;
-  align-self: flex-start;
+.vp-doc .dcol-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vp-doc .dcol-links li {
+  margin: 0;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc .dcol-links a {
+  display: flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.9rem;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 6px;
-  padding: 0.4rem 0.85rem;
-  background: var(--vp-c-bg);
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
   color: var(--vp-c-text-1);
-  font-size: 0.85rem;
-  font-weight: 600;
-  line-height: 1.2;
-  transition: border-color 0.25s ease, background-color 0.25s ease, color 0.25s ease;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 0.2s ease;
 }
 
-.vp-doc .dcard-cta svg {
-  width: 14px;
-  height: 14px;
-  transition: transform 0.25s ease;
+.vp-doc .dcol-links a::after {
+  content: '→';
+  color: var(--vp-c-text-3);
+  transition: transform 0.2s ease, color 0.2s ease;
 }
 
-.vp-doc .dcard:hover .dcard-cta {
-  border-color: var(--vp-c-brand-1);
+.vp-doc .dcol-links a:hover {
   color: var(--vp-c-brand-1);
 }
 
-.vp-doc .dcard:hover .dcard-cta svg {
+.vp-doc .dcol-links a:hover::after {
+  color: var(--vp-c-brand-1);
   transform: translateX(3px);
 }
 
-/* The version the rest of this page links to. */
-.vp-doc .dcard-cta.is-primary {
-  border-color: var(--vp-c-brand-1);
-  background: var(--vp-c-brand-1);
-  color: var(--vp-c-bg);
+/* A section title with one line of text below it. */
+.vp-doc .dsection {
+  margin: 4rem 0 1.25rem;
 }
 
-.vp-doc .dcard:hover .dcard-cta.is-primary {
-  border-color: var(--vp-c-brand-2);
-  background: var(--vp-c-brand-2);
+.vp-doc .dsection-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+.vp-doc .dsection-text {
+  margin: 0.35rem 0 0;
+  color: var(--vp-c-text-2);
+  font-size: 0.95rem;
+}
+
+/* The try-it block: an install strip, then a query box. Hidden radio buttons pick the
+   tab. One pair drives both tab bars, so the block needs no script. */
+.vp-doc .dtry-radio {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.vp-doc .dtry-install {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 2rem;
+  align-items: center;
+}
+
+.vp-doc .dtry-intro > p {
+  margin: 0;
+}
+
+.vp-doc .dtry-intro > p.dtry-text {
+  margin: 0.45rem 0 0.6rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.vp-doc .dtry-more a {
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.vp-doc .dtry-query {
+  margin-top: 1.75rem;
+}
+
+.vp-doc .dtry-query > p.dtry-label {
+  margin: 0 0 0.6rem;
+}
+
+.vp-doc p.dtry-label {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--vp-c-text-1);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.vp-doc .dtry-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50%;
+  background: var(--vp-c-brand-1);
   color: var(--vp-c-bg);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.vp-doc .dtry-card {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  background: var(--vp-c-bg-soft);
+  overflow: hidden;
+}
+
+.vp-doc .dtry-tabs {
+  display: flex;
+  gap: 1.5rem;
+  border-bottom: 1px solid var(--vp-c-divider);
+  padding: 0 1rem;
+  overflow-x: auto;
+}
+
+.vp-doc .dtry-tabs label {
+  flex: none;
+  border-bottom: 2px solid transparent;
+  padding: 0.7rem 0 0.6rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.9rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.25s ease, border-color 0.25s ease;
+}
+
+.vp-doc .dtry-tabs label:hover {
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc #dtry-srv:checked ~ * label[for='dtry-srv'],
+.vp-doc #dtry-py:checked ~ * label[for='dtry-py'] {
+  border-bottom-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc #dtry-srv:focus-visible ~ * label[for='dtry-srv'],
+.vp-doc #dtry-py:focus-visible ~ * label[for='dtry-py'] {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+.vp-doc .dtry-panel {
+  display: none;
+  padding: 0.75rem 1rem;
+}
+
+.vp-doc #dtry-srv:checked ~ * .dtry-panel-srv,
+.vp-doc #dtry-py:checked ~ * .dtry-panel-py {
+  display: block;
+}
+
+/* The code of the picked tab sits beside the result. Both tabs give the same result. */
+.vp-doc .dtry-run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: stretch;
+  padding: 0.75rem 1rem;
+}
+
+.vp-doc .dtry-run .dtry-panel {
+  padding: 0;
+}
+
+/* The code block takes the full height of its row, so it lines up with the result. */
+.vp-doc .dtry-code .dtry-panel,
+.vp-doc .dtry-code div[class*='language-'] {
+  height: 100%;
+}
+
+/* The result fills the right column and takes the height of the code beside it. */
+.vp-doc .dtry-result {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg);
+  overflow-x: auto;
+}
+
+.vp-doc table.dresult {
+  display: table;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  border-collapse: collapse;
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.8rem;
+}
+
+.vp-doc table.dresult tr,
+.vp-doc table.dresult tr:nth-child(2n) {
+  border: 0;
+  background: transparent;
+}
+
+.vp-doc table.dresult th,
+.vp-doc table.dresult td {
+  border: 0;
+  border-bottom: 1px solid var(--vp-c-divider);
+  padding: 0.35rem 0.9rem;
+  white-space: nowrap;
+}
+
+.vp-doc table.dresult th {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  vertical-align: bottom;
+}
+
+.vp-doc table.dresult th span {
+  display: block;
+  color: var(--vp-c-text-3);
+  font-size: 0.72rem;
+  font-weight: 400;
+}
+
+/* Numbers align on the right, like pandas prints them. */
+.vp-doc table.dresult th + th,
+.vp-doc table.dresult td + td {
+  text-align: right;
+}
+
+.vp-doc table.dresult td.is-null {
+  color: var(--vp-c-text-3);
+}
+
+.vp-doc table.dresult tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.vp-doc p.dresult-foot {
+  margin: 0;
+  border-top: 1px solid var(--vp-c-divider);
+  padding: 0.4rem 0.9rem;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-3);
+  font-size: 0.75rem;
+}
+
+.vp-doc p.dtry-foot {
+  margin: 0.9rem 0 0;
+  color: var(--vp-c-text-2);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+/* VitePress bleeds code blocks to the screen edge on phones. Keep them inside the card. */
+.vp-doc .dtry div[class*='language-'] {
+  margin: 0;
+  border-radius: 8px;
+}
+
+.vp-doc .dtry .language-text code {
+  font-size: 12.5px;
+}
+
+/* Works with: one row of groups. Each tile has a letter mark, a name and a short tag. */
+.vp-doc .dworks-group {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.vp-doc .dworks-group + .dworks-group {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--vp-c-divider);
+  padding-top: 1.25rem;
+}
+
+.vp-doc h3.dworks-title {
+  margin: 0.55rem 0 0;
+  color: var(--vp-c-text-2);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.vp-doc .dworks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.vp-doc .dwork {
+  display: grid;
+  grid-template-columns: 2.1rem minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 0.65rem;
+  align-items: center;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  background: var(--vp-c-bg-soft);
+  font-weight: 400;
+  text-decoration: none;
+  transition: border-color 0.25s ease;
+}
+
+.vp-doc .dwork:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.vp-doc .dwork-mark {
+  display: flex;
+  grid-row: 1 / 3;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--vp-c-brand-1);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+/* Logos keep their own colours, so the mark stays white in the dark theme too. */
+.vp-doc .dwork-mark img {
+  width: 1.4rem;
+  height: 1.4rem;
+  object-fit: contain;
+}
+
+.dark .vp-doc .dwork-mark {
+  color: var(--vp-c-brand-3);
+}
+
+.vp-doc .dwork-name {
+  overflow: hidden;
+  color: var(--vp-c-text-1);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.vp-doc .dwork-tag {
+  overflow: hidden;
+  color: var(--vp-c-text-3);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The 2.1 features: small tiles with a title and one line. */
+.vp-doc .dtiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.vp-doc .dtile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  background: var(--vp-c-bg-soft);
+  font-weight: 400;
+  text-decoration: none;
+  transition: border-color 0.25s ease;
+}
+
+.vp-doc .dtile:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.vp-doc .dtile-title {
+  color: var(--vp-c-text-1);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.vp-doc .dtile-text {
+  color: var(--vp-c-text-2);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.vp-doc .dtile-text code {
+  font-size: 0.8rem;
+}
+
+.vp-doc .dversions {
+  margin: 3.5rem 0 1rem;
+  border-top: 1px solid var(--vp-c-divider);
+  padding-top: 1.5rem;
+  color: var(--vp-c-text-3);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+@media (max-width: 1100px) {
+  .vp-doc .dcols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 960px) {
+  .vp-doc .dtiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vp-doc .dtry-install { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+  .vp-doc .dtry-run { grid-template-columns: minmax(0, 1fr); }
+  .vp-doc .dworks-group { grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+  .vp-doc h3.dworks-title { margin-top: 0; }
+}
+
+@media (max-width: 640px) {
+  .vp-doc .dhero { padding: calc(2.25rem + var(--vp-nav-height)) 24px 2rem; }
+  .vp-doc .dhero-title { font-size: 2.1rem; }
+  .vp-doc .dhero-text { font-size: 1rem; }
+  .vp-doc .dsearch-key { display: none; }
+  .vp-doc .dcols,
+  .vp-doc .dtiles { grid-template-columns: minmax(0, 1fr); }
+  .vp-doc .dtry-tabs,
+  .vp-doc .dtry-panel,
+  .vp-doc .dtry-run { padding-right: 0.75rem; padding-left: 0.75rem; }
+  .vp-doc table.dresult th,
+  .vp-doc table.dresult td { padding-right: 0.6rem; padding-left: 0.6rem; }
+  .vp-doc .dsection { margin-top: 3rem; }
+  .vp-doc .dworks-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vp-doc .dwork { grid-template-columns: 1.8rem minmax(0, 1fr); column-gap: 0.5rem; padding: 0.5rem 0.55rem; }
+  .vp-doc .dwork-mark { width: 1.8rem; height: 1.8rem; }
+  .vp-doc .dwork-mark img { width: 1.2rem; height: 1.2rem; }
+  .vp-doc .dwork-name { white-space: normal; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vp-doc .dcard,
-  .vp-doc .dcard-cta,
-  .vp-doc .dcard-cta svg { transition: none; }
-  .vp-doc .dcard:hover { transform: none; box-shadow: none; }
-  .vp-doc .dcard:hover .dcard-cta svg { transform: none; }
-}
-
-@media (max-width: 860px) {
-  .vp-doc .dgrid { grid-template-columns: 1fr; }
+  .vp-doc .dsearch,
+  .vp-doc .dcol-links a,
+  .vp-doc .dcol-links a::after,
+  .vp-doc .dtry-tabs label,
+  .vp-doc .dtile,
+  .vp-doc .dwork { transition: none; }
+  .vp-doc .dcol-links a:hover::after { transform: none; }
 }
 
 
@@ -396,4 +890,8 @@
   .vp-doc div[class*="language-"],
   .vp-doc .custom-block,
   .VPDocFooter .pager-link { transition: none; }
+}
+/* Reference pages with wide tables: no outline column, full content width. */
+.wide-reference .VPDoc .content-container {
+  max-width: none;
 }

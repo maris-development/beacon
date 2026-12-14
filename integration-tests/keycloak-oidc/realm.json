@@ -1,0 +1,65 @@
+{
+  "realm": "beacon",
+  "enabled": true,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      { "name": "oidc_reader" },
+      { "name": "oidc_other" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "beacon-test",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "beacon-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "beacon",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "other-app",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Reader",
+      "credentials": [
+        { "type": "password", "value": "alice-test-password", "temporary": false }
+      ],
+      "realmRoles": ["oidc_reader"]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@example.com",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Other",
+      "credentials": [
+        { "type": "password", "value": "bob-test-password", "temporary": false }
+      ],
+      "realmRoles": ["oidc_other"]
+    }
+  ]
+}

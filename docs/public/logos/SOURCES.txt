@@ -1,0 +1,20 @@
+# Logos on the docs home page
+
+The "Works with" grid in `docs/index.md` shows these logos. Each logo is a trademark of its owner.
+The grid shows them only to name the formats, storage and clients that Beacon works with.
+
+| File | Source | Terms |
+| --- | --- | --- |
+| `arrow.svg` | arrow.apache.org/img/arrow-logo_chevrons_black-txt_transparent-bg.svg | Apache trademark policy |
+| `iceberg.svg` | iceberg.apache.org/assets/images/Iceberg-logo.svg, cropped to the round mark with a `viewBox` | Apache trademark policy |
+| `zarr.svg` | github.com/zarr-developers/zarr-logo, zarr-pink-stacked.svg | No license stated |
+| `cog.png` | github.com/cogeotiff/www.cogeo.org, images/logo/COG_Alt_Logo.png, resized to 192 px | "Feel free to use" (folder README) |
+| `netcdf.png` | github.com/Unidata/netcdf-c, docs/netcdf-50x50.png | netCDF license |
+| `delta.svg` | delta.io/favicon.svg | Linux Foundation trademark |
+| `hdf5.svg` | Wikimedia Commons, File:HDF logo (2017).svg, by The HDF Group | Public domain, trademarked |
+| `amazons3.svg` | AWS Architecture Icons, Icon-package_07312026.zip, Arch_Amazon-Simple-Storage-Service_64.svg | AWS icon terms (for architecture diagrams) |
+| `azure-storage.svg` | Azure Public Service Icons V25 zip, 10086-icon-service-Storage-Accounts.svg | Microsoft icon terms: use in documentation; do not crop, flip or rotate; show the service name next to it |
+| `apacheparquet.svg`, `googlecloudstorage.svg`, `postgresql.svg`, `python.svg`, `typescript.svg`, `gnubash.svg`, `datagrip.svg`, `modelcontextprotocol.svg`, `openapiinitiative.svg` | Simple Icons (`@iconify-json/simple-icons`), filled with the brand colour from simple-icons.json | CC0 for the SVG data; the brand guidelines of each owner apply |
+
+GeoParquet has no logo of its own. Its site shows the Parquet logo, so the GeoParquet tile uses `apacheparquet.svg`.
+CSV, ODV, local disk and ERDDAP have no logo file, so their tiles show letter marks.

@@ -6,7 +6,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
+    },
 };
 
 use datafusion::{
@@ -75,6 +78,10 @@ pub struct MetricsTracker {
     pub file_paths: Arc<Mutex<Vec<String>>>,
     pub physical_plan: Arc<RwLock<Option<Arc<dyn ExecutionPlan>>>>,
     pub cpu_meter: Mutex<Option<Arc<crate::query_cpu::QueryCpuMeter>>>,
+    /// The span of the query. The end event goes into it, also from the runtime that drains the result.
+    span: tracing::Span,
+    /// The end event of the query is written. A query writes one end event only.
+    ended: AtomicBool,
 }
 
 impl MetricsTracker {
@@ -106,7 +113,54 @@ impl MetricsTracker {
             optimized_logical_plan: Arc::new(Mutex::new(None)),
             physical_plan: Arc::new(RwLock::new(None)),
             cpu_meter: Mutex::new(None),
+            span: tracing::Span::current(),
+            ended: AtomicBool::new(false),
         })
+    }
+
+    /// Logs the end of a query that completed, with its numbers.
+    pub fn log_finished(&self, metrics: &ConsolidatedMetrics) {
+        if self.ended.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        tracing::info!(
+            parent: &self.span,
+            duration_ms = metrics.execution_time_ms,
+            cpu_ms = metrics.cpu_time_ms,
+            rows = metrics.result_num_rows,
+            bytes = metrics.result_size_in_bytes,
+            input_rows = metrics.input_rows,
+            input_bytes = metrics.input_bytes,
+            files = metrics.file_paths.len(),
+            "query finished"
+        );
+    }
+
+    /// Logs the end of a query that failed during execution.
+    pub fn log_failed(&self, error: &dyn std::fmt::Display) {
+        if self.ended.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        tracing::warn!(
+            parent: &self.span,
+            duration_ms = self.start_time.elapsed().as_millis() as u64,
+            rows = self.result_rows.load(std::sync::atomic::Ordering::Relaxed),
+            error = %error,
+            "query failed"
+        );
+    }
+
+    /// Logs the end of a query whose result the caller dropped before its end.
+    pub fn log_cancelled(&self) {
+        if self.ended.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        tracing::info!(
+            parent: &self.span,
+            duration_ms = self.start_time.elapsed().as_millis() as u64,
+            rows = self.result_rows.load(std::sync::atomic::Ordering::Relaxed),
+            "query cancelled"
+        );
     }
 
     /// Set the parsed logical plan.

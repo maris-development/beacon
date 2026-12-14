@@ -100,24 +100,24 @@ def con(datasets, tmp_path):
 
 def test_a_store_reads(con):
     rows = con.sql(
-        "SELECT depth, temperature FROM read_zarr('flat.zarr') ORDER BY depth LIMIT 2"
+        "SELECT depth, temperature FROM read_zarr('flat.zarr/zarr.json') ORDER BY depth LIMIT 2"
     ).fetchall()
     assert rows == [(0.0, 5.0), (10.0, 5.5)]
 
 
 def test_the_schema_is_reported(con):
-    relation = con.sql("SELECT * FROM read_zarr('flat.zarr')")
+    relation = con.sql("SELECT * FROM read_zarr('flat.zarr/zarr.json')")
     assert relation.columns == ["depth", "temperature"]
     assert relation.types == ["Float64", "Float64"]
 
 
 def test_count_star(con):
-    assert con.sql("SELECT count(*) AS n FROM read_zarr('flat.zarr')").fetchall() == [(ROWS,)]
+    assert con.sql("SELECT count(*) AS n FROM read_zarr('flat.zarr/zarr.json')").fetchall() == [(ROWS,)]
 
 
 def test_a_filter_and_an_aggregate(con):
     got = con.sql(
-        "SELECT count(*) n, min(depth) lo, max(depth) hi FROM read_zarr('flat.zarr') "
+        "SELECT count(*) n, min(depth) lo, max(depth) hi FROM read_zarr('flat.zarr/zarr.json') "
         "WHERE depth >= 100.0"
     ).fetchall()[0]
     assert got == (ROWS - 10, 100.0, (ROWS - 1) * 10.0)
@@ -126,21 +126,21 @@ def test_a_filter_and_an_aggregate(con):
 def test_consolidated_metadata_does_not_change_the_answer(con):
     """A consolidated copy changes how a reader plans, not what it answers."""
     order = "ORDER BY depth"
-    plain = con.sql(f"SELECT depth, temperature FROM read_zarr('flat.zarr') {order}").fetchall()
-    consolidated = con.sql(f"SELECT depth, temperature FROM read_zarr('consolidated.zarr') {order}").fetchall()
+    plain = con.sql(f"SELECT depth, temperature FROM read_zarr('flat.zarr/zarr.json') {order}").fetchall()
+    consolidated = con.sql(f"SELECT depth, temperature FROM read_zarr('consolidated.zarr/zarr.json') {order}").fetchall()
     assert plain == consolidated
 
 
 def test_the_zstd_codec_is_invisible(con):
     order = "ORDER BY depth"
-    plain = con.sql(f"SELECT depth, temperature FROM read_zarr('flat.zarr') {order}").fetchall()
-    zstd = con.sql(f"SELECT depth, temperature FROM read_zarr('zstd.zarr') {order}").fetchall()
+    plain = con.sql(f"SELECT depth, temperature FROM read_zarr('flat.zarr/zarr.json') {order}").fetchall()
+    zstd = con.sql(f"SELECT depth, temperature FROM read_zarr('zstd.zarr/zarr.json') {order}").fetchall()
     assert plain == zstd
 
 
 def test_two_reads_return_the_same_rows(con):
     """Chunks are read in parallel and land in completion order, so compare with ORDER BY."""
-    query = "SELECT depth, temperature FROM read_zarr('flat.zarr') ORDER BY depth"
+    query = "SELECT depth, temperature FROM read_zarr('flat.zarr/zarr.json') ORDER BY depth"
     assert con.sql(query).fetchall() == con.sql(query).fetchall()
 
 
@@ -154,15 +154,15 @@ def test_a_grid_pairs_every_cell_with_its_own_coordinates(con):
     grid scrambled, so counting distinct triples is what catches it.
     """
     rows = con.sql(
-        "SELECT time, latitude, longitude, temperature FROM read_zarr('grid.zarr')"
+        "SELECT time, latitude, longitude, temperature FROM read_zarr('grid.zarr/zarr.json')"
     ).fetchall()
     assert len(rows) == GRID_ROWS
     assert len({(t, la, lo) for t, la, lo, _ in rows}) == GRID_ROWS
 
 
 def test_projecting_a_grid_coordinate_narrows_the_grid(con):
-    assert len(con.sql("SELECT latitude FROM read_zarr('grid.zarr')").fetchall()) == LAT
-    assert len(con.sql("SELECT temperature FROM read_zarr('grid.zarr')").fetchall()) == GRID_ROWS
+    assert len(con.sql("SELECT latitude FROM read_zarr('grid.zarr/zarr.json')").fetchall()) == LAT
+    assert len(con.sql("SELECT temperature FROM read_zarr('grid.zarr/zarr.json')").fetchall()) == GRID_ROWS
 
 
 # --- an unwritten chunk -------------------------------------------------------
@@ -175,13 +175,13 @@ def test_an_unwritten_chunk_reads_as_the_fill_value(con):
     array of zeros with `fill_value: 0` would come back entirely null if these were alike.
     """
     total, present = con.sql(
-        "SELECT count(*), count(temperature) FROM read_zarr('partial.zarr')"
+        "SELECT count(*), count(temperature) FROM read_zarr('partial.zarr/zarr.json')"
     ).fetchall()[0]
     assert total == ROWS
     assert present == ROWS, "an unwritten chunk still produces rows, holding the fill value"
 
     fills = con.sql(
-        f"SELECT count(*) AS n FROM read_zarr('partial.zarr') WHERE temperature = {FILL}"
+        f"SELECT count(*) AS n FROM read_zarr('partial.zarr/zarr.json') WHERE temperature = {FILL}"
     ).fetchall()[0][0]
     assert fills == ROWS - FILL_CHUNK
 
@@ -196,7 +196,7 @@ def test_a_v2_store_is_refused_with_a_clear_message(con):
     version the reader cannot read; the wrong answer would be to read it partially.
     """
     with pytest.raises(Exception) as refusal:
-        con.sql("SELECT * FROM read_zarr('v2.zarr')").fetchall()
+        con.sql("SELECT * FROM read_zarr('v2.zarr/zarr.json')").fetchall()
     message = str(refusal.value)
     assert "zarr" in message.lower()
     assert "v3" in message or "zarr.json" in message, f"got: {message}"
@@ -206,7 +206,7 @@ def test_a_v2_store_is_refused_with_a_clear_message(con):
 
 
 def test_an_external_table_reads(con):
-    con.execute("CREATE EXTERNAL TABLE obs STORED AS ZARR LOCATION 'flat.zarr'")
+    con.execute("CREATE EXTERNAL TABLE obs STORED AS ZARR LOCATION 'flat.zarr/zarr.json'")
     assert con.sql("SELECT count(*) AS n FROM obs").fetchall() == [(ROWS,)]
     assert "obs" in con.list_tables()
 
@@ -215,8 +215,8 @@ def test_an_external_table_survives_a_restart(datasets, tmp_path):
     path = str(tmp_path / "restart.db")
 
     with beacondb.connect(path, datasets=str(datasets)) as con:
-        con.execute("CREATE EXTERNAL TABLE obs STORED AS ZARR LOCATION 'flat.zarr'")
-        con.execute("CREATE EXTERNAL TABLE grid STORED AS ZARR LOCATION 'grid.zarr'")
+        con.execute("CREATE EXTERNAL TABLE obs STORED AS ZARR LOCATION 'flat.zarr/zarr.json'")
+        con.execute("CREATE EXTERNAL TABLE grid STORED AS ZARR LOCATION 'grid.zarr/zarr.json'")
 
     with beacondb.connect(path, datasets=str(datasets)) as con:
         assert con.sql("SELECT count(*) AS n FROM obs").fetchall() == [(ROWS,)]

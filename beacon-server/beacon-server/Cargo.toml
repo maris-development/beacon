@@ -51,6 +51,7 @@ utoipa-swagger-ui = { workspace = true }
 tokio = { workspace = true}
 tokio-util = { workspace = true}
 url = { workspace = true }
+glob = { workspace = true }
 serde = { workspace = true}
 serde_json = { workspace = true}
 anyhow = { workspace = true}

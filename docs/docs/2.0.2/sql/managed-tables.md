@@ -34,8 +34,7 @@ option fails with an error. `SET beacon.table_engine` also fails.
 ::: warning Iceberg managed tables
 Beacon 1.8.0 could keep a managed table in Apache Iceberg format, on local disk or on S3. Beacon 2.0
 and later cannot. Copy each Iceberg managed table to Lance with
-[`CREATE TABLE AS SELECT`](#create-table-as-select). See
-[Upgrade from 1.8.0](/docs/2.0.2/upgrade#iceberg-managed-tables). To read an existing Iceberg table,
+[`CREATE TABLE AS SELECT`](#create-table-as-select). To read an existing Iceberg table,
 use an [Iceberg external table](/docs/2.0.2/formats/iceberg).
 :::
 

@@ -1,0 +1,33 @@
+# Keycloak that issues tokens for a Beacon server with OIDC on. See README.md.
+name: beacon-keycloak-oidc
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "127.0.0.1:8085:8080"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # A fixed host name keeps the token issuer the same for every caller.
+      KC_HOSTNAME: http://localhost:8085
+    volumes:
+      - ./realm.json:/opt/keycloak/data/import/realm.json:ro
+
+  beacon:
+    image: ${BEACON_IMAGE:-ghcr.io/maris-development/beacon:latest}
+    ports:
+      - "127.0.0.1:5011:5001"
+    environment:
+      BEACON_ENABLE_SQL: "true"
+      BEACON_ADMIN_USERNAME: admin
+      BEACON_ADMIN_PASSWORD: securepassword
+      BEACON_AUTH_ENFORCE: "true"
+      BEACON_OIDC_ENABLED: "true"
+      # The issuer is the URL that a client on the host uses to get a token.
+      BEACON_OIDC_ISSUER: http://localhost:8085/realms/beacon
+      # Beacon gets the keys over the compose network.
+      BEACON_OIDC_JWKS_URL: http://keycloak:8080/realms/beacon/protocol/openid-connect/certs
+      BEACON_OIDC_AUDIENCE: beacon
+      RUST_LOG: info

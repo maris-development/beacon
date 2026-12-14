@@ -3,7 +3,7 @@
 
 Stands up a MySQL sidecar on the shared docker network, seeds a table, registers
 it in Beacon, and checks querying, filter pushdown (federated plan), and that the
-password is redacted in the admin table-config. MySQL is a default feature of
+password is masked in the admin table definition. MySQL is a default feature of
 ``beacon-sql-databases``, so it is compiled into the image.
 
 The server is launched with ``mysql_native_password`` so the driver authenticates
@@ -131,7 +131,12 @@ def test_mysql_query_is_federated(client, my_table):
 
 
 def test_mysql_credentials_redacted(client, my_table):
-    resp = client.admin_get(f"/api/admin/table-config?table_name={my_table}")
+    resp = client.table_definition(my_table)
     assert resp.status_code == 200
     assert MY_ROOT_PASSWORD not in resp.text
-    assert resp.json().get("secret") == "***"
+
+
+@pytest.mark.xfail(strict=True, reason="SQL-database tables store no CREATE statement")
+def test_mysql_definition_masks_the_password(client, my_table):
+    definition = client.table_definition(my_table).json()["definition"]
+    assert "'password' '***'" in definition

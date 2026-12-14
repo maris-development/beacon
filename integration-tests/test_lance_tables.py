@@ -7,13 +7,11 @@ atomically without a rebuild), ``CREATE TABLE AS SELECT``, ``INSERT ... SELECT``
 and the row-mutation semantics of ``UPDATE``/``DELETE``.
 
 All writes require admin basic-auth; reads do not. Table names deliberately avoid
-the substring "lance" so the engine-identity assertion (which greps the
-table-config JSON for ``"lance"``) is meaningful.
+the substring "lance" so the engine-identity assertion (which looks for a
+``LanceRead`` node in the scan plan) is meaningful.
 """
 
 from __future__ import annotations
-
-import json
 
 import pytest
 
@@ -25,12 +23,6 @@ def _drop(client, name):
         client.execute(f"DROP TABLE IF EXISTS {name}", admin=True)
     except QueryError:
         pass
-
-
-def _table_config(client, name) -> dict:
-    resp = client.admin_get(f"/api/admin/table-config?table_name={name}")
-    assert resp.status_code == 200, resp.text
-    return resp.json()
 
 
 def _schema_columns(client, name) -> set[str]:
@@ -50,9 +42,7 @@ def table(client):
 
 def test_plain_create_table_is_lance_backed(client, table):
     client.execute(f"CREATE TABLE {table} (id BIGINT, name VARCHAR)", admin=True)
-    config = _table_config(client, table)
-    # The Lance table definition serializes with a "lance" typetag.
-    assert '"lance"' in json.dumps(config), config
+    assert client.is_lance_table(table)
 
 
 def test_update_where_leaves_other_rows(client, table):
@@ -132,7 +122,7 @@ def test_ctas_creates_lance_table(client, sample_data):
         )
         assert client.count(f"SELECT * FROM {name}") == sample_data["warm_count"]
         assert {"platform", "temperature"} <= _schema_columns(client, name)
-        assert '"lance"' in json.dumps(_table_config(client, name))
+        assert client.is_lance_table(name)
     finally:
         _drop(client, name)
 

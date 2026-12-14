@@ -1349,3 +1349,105 @@ async fn statistics_are_never_an_error() {
         .iter()
         .all(|column| column.min_value.get_value().is_none()));
 }
+
+/// A ragged file of 4 casts. Cast 102 has no `Oxygen`, like cast 3244519 in issue #544.
+/// The `Oxygen` values rise from cast to cast, so a value on the wrong cast shows.
+fn write_sparse_ragged(path: &std::path::Path) {
+    use arrow::array::{Float32Array, Int32Array};
+    use oxcdf::AttributeValue;
+
+    let row_size = |name: &'static str, sample: &str, sizes: Vec<i32>| TestVariable {
+        name,
+        dimensions: vec!["casts"],
+        values: Arc::new(Int32Array::from(sizes)),
+        // WOD files store a 0 count as the fill value, so it reads as null.
+        attributes: vec![
+            ("sample_dimension", AttributeValue::Str(sample.into())),
+            ("_FillValue", AttributeValue::Int(0)),
+        ],
+    };
+    write_cf_netcdf(
+        path,
+        &[("casts", Some(4)), ("z_obs", Some(10)), ("Oxygen_obs", Some(6))],
+        vec![
+            TestVariable {
+                name: "wod_unique_cast",
+                dimensions: vec!["casts"],
+                values: Arc::new(Int32Array::from(vec![101, 102, 103, 104])),
+                attributes: vec![],
+            },
+            row_size("z_row_size", "z_obs", vec![2, 3, 2, 3]),
+            TestVariable {
+                name: "z",
+                dimensions: vec!["z_obs"],
+                values: Arc::new(Float32Array::from_iter_values((0..10).map(|z| z as f32))),
+                attributes: vec![],
+            },
+            row_size("Oxygen_row_size", "Oxygen_obs", vec![2, 0, 1, 3]),
+            TestVariable {
+                name: "Oxygen",
+                dimensions: vec!["Oxygen_obs"],
+                values: Arc::new(Float32Array::from(vec![
+                    1.01, 1.02, 1.03, 1.04, 1.05, 1.06,
+                ])),
+                attributes: vec![],
+            },
+        ],
+    );
+}
+
+/// Issue #544: a sparse variable keeps its values on its own cast, for each query shape.
+#[tokio::test]
+async fn a_sparse_variable_stays_on_its_cast() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sparse.nc");
+    write_sparse_ragged(&path);
+
+    // Oxygen 1.01 and 1.02 are on cast 101, 1.03 on cast 103, 1.04..1.06 on cast 104.
+    let expected_counts = vec![(101, 2), (102, 0), (103, 1), (104, 3)];
+    for (target_partitions, batch_size) in [(1, 8192), (2, 1), (4, 2), (7, 3)] {
+        let shape = format!("target_partitions={target_partitions}, batch_size={batch_size}");
+        let ctx = session(target_partitions, batch_size);
+        register(&ctx, "t", &path).await;
+        let query = async |sql: &str| ctx.sql(sql).await.unwrap().collect().await.unwrap();
+
+        let batches = query(
+            r#"SELECT wod_unique_cast, COUNT("Oxygen") FROM t GROUP BY 1 ORDER BY 1"#,
+        )
+        .await;
+        let counts: Vec<(i32, i64)> = batches
+            .iter()
+            .flat_map(|batch| {
+                let casts = batch.column(0).as_primitive::<Int32Type>().clone();
+                let counts = batch.column(1).as_primitive::<Int64Type>().clone();
+                (0..batch.num_rows()).map(move |i| (casts.value(i), counts.value(i)))
+            })
+            .collect();
+        assert_eq!(counts, expected_counts, "{shape}");
+
+        // The query of the issue: a filter on two casts, then a group.
+        let batches = query(
+            r#"SELECT wod_unique_cast, COUNT("Oxygen") FROM t
+               WHERE wod_unique_cast IN (102, 103) GROUP BY 1 ORDER BY 1"#,
+        )
+        .await;
+        let counts: Vec<i64> = batches
+            .iter()
+            .flat_map(|batch| batch.column(1).as_primitive::<Int64Type>().values().to_vec())
+            .collect();
+        assert_eq!(counts, vec![0, 1], "{shape}");
+
+        // No value is on the wrong cast.
+        let batches = query(
+            r#"SELECT COUNT(*) FROM t WHERE "Oxygen" IS NOT NULL
+               AND CASE WHEN "Oxygen" < 1.025 THEN 101 WHEN "Oxygen" < 1.035 THEN 103 ELSE 104 END
+                   <> wod_unique_cast"#,
+        )
+        .await;
+        assert_eq!(
+            batches[0].column(0).as_primitive::<Int64Type>().value(0),
+            0,
+            "{shape}"
+        );
+    }
+}

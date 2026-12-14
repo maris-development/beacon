@@ -201,6 +201,15 @@ class BeaconHTTPClient:
             timeout=self._timeout,
         )
 
+    def is_lance_table(self, name: str) -> bool:
+        """True when a scan of ``name`` plans a Lance read."""
+        rows = self.sql_rows(f"EXPLAIN SELECT * FROM {name}", admin=True)
+        return any("LanceRead" in cell for row in rows for cell in row)
+
+    def table_definition(self, name: str, admin: bool = True) -> requests.Response:
+        """The stored ``CREATE`` statement of ``name``, with secrets masked."""
+        return self.admin_get(f"/api/admin/table-definition?table_name={name}", admin=admin)
+
     def admin_post(self, path: str, body: dict | None = None, admin: bool = True) -> requests.Response:
         return self._session.post(
             f"{self.base_url}{path}",

@@ -7,6 +7,13 @@ import EngineDiagram from './components/EngineDiagram.vue'
 import LatestRedirect from './components/LatestRedirect.vue'
 import NotFound from './components/NotFound.vue'
 import PreReleaseNotice from './components/PreReleaseNotice.vue'
+import FnTable from './components/FnTable.vue'
+import FnRow from './components/FnRow.vue'
+import HomeSearch from './components/HomeSearch.vue'
+import InstallPicker from './components/InstallPicker.vue'
+import BeaconFooter from './components/BeaconFooter.vue'
+import HeroNetwork from './components/HeroNetwork.vue'
+import '@fontsource-variable/jetbrains-mono'
 import './custom.css'
 
 // Fade content blocks up as they scroll into view on documentation pages.
@@ -58,7 +65,9 @@ const Layout = {
             // Doubles as the catch-all for `/docs/latest/...` and retired version
             // folders: GitHub Pages serves 404.html for unknown paths, so this
             // redirects client-side before falling back to a normal 404.
-            'not-found': () => h(NotFound)
+            'not-found': () => h(NotFound),
+            // Replaces the default footer, which hides on pages with a sidebar.
+            'layout-bottom': () => h(BeaconFooter)
         })
     }
 }
@@ -71,6 +80,11 @@ export default {
         app.component('SystemDiagram', SystemDiagram)
         app.component('EngineDiagram', EngineDiagram)
         app.component('LatestRedirect', LatestRedirect)
+        app.component('FnTable', FnTable)
+        app.component('FnRow', FnRow)
+        app.component('HomeSearch', HomeSearch)
+        app.component('InstallPicker', InstallPicker)
+        app.component('HeroNetwork', HeroNetwork)
     },
 
     Layout

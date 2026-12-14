@@ -21,6 +21,7 @@ server URL and the admin Basic-auth credentials (`BEACON_ADMIN_USERNAME` /
 - **Tables** — browse registered tables, their Arrow schemas, and table configuration, and
   drop a table (`DROP TABLE`, leaving the underlying files in place).
 - **Datasets** — explore discovered dataset files and inspect each file's schema.
+- **Queries** — see the queries that run now and stop one. The list refreshes every 2 seconds.
 - **Crawlers** — list, create, run, and delete crawlers.
 - **External tables** — register an external table over files in the datasets store.
 - **Server** — runtime info, health, and the available scalar/table functions.

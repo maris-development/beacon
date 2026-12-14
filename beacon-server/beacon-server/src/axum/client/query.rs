@@ -18,13 +18,28 @@ use futures::{StreamExt, TryStreamExt};
 use std::sync::Arc;
 
 use beacon_auth::AuthIdentity;
+use beacon_core::query_cpu::QueryCancelled;
+
+/// The response for a query that an admin or a disconnect cancelled.
+///
+/// The status is 409, not 400: the query was valid, so a client must not treat
+/// the outcome as its own error.
+fn cancelled() -> (StatusCode, Json<String>) {
+    tracing::info!("query cancelled before its first batch");
+    (StatusCode::CONFLICT, Json(QueryCancelled.to_string()))
+}
 
 /// Executes a query against the runtime and streams the result to the client.
 ///
 /// The response is either an Arrow IPC stream (zstd-compressed) for in-memory
 /// results or a file download when the query produced a materialized output
 /// file (CSV, Parquet, Arrow, JSON, ODV, NetCDF, GeoParquet).
-#[tracing::instrument(level = "info", skip(state, identity))]
+// The query body stays off the span: each line of the read path would repeat it.
+#[tracing::instrument(
+    level = "info",
+    skip(state, identity, query_obj),
+    fields(query_id = tracing::field::Empty)
+)]
 #[utoipa::path(
     tag = "query",
     post,
@@ -42,6 +57,7 @@ use beacon_auth::AuthIdentity;
         ),
         (status = 400, description = "Invalid, unsupported, or disabled query"),
         (status = 401, description = "Basic credentials were supplied but are invalid"),
+        (status = 409, description = "The super-user cancelled the query"),
     ),
     security(
         (),
@@ -77,9 +93,13 @@ pub(crate) async fn query(
         .run_query(query, identity)
         .await
         .map_err(|err| {
+            if QueryCancelled::is_cause_of(&err) {
+                return cancelled();
+            }
             tracing::error!("Error running beacon query: {}", err);
             (StatusCode::BAD_REQUEST, Json(err.to_string()))
         })?;
+    tracing::Span::current().record("query_id", tracing::field::display(query_result.query_id));
 
     match query_result.query_output {
         beacon_core::query_result::QueryOutput::File(query_output_file) => {
@@ -127,6 +147,9 @@ pub(crate) async fn query(
             let mut arrow_output_stream = arrow_output_stream;
             let first = match arrow_output_stream.next().await {
                 Some(Err(err)) => {
+                    if QueryCancelled::is_cause_of_datafusion(&err) {
+                        return Err(cancelled());
+                    }
                     tracing::error!("Error running beacon query: {}", err);
                     return Err((StatusCode::BAD_REQUEST, Json(err.to_string())));
                 }
@@ -428,6 +451,7 @@ pub(crate) async fn explain_analyze_query(
             Body::from(explanation),
         )
             .into_response()),
+        Err(err) if QueryCancelled::is_cause_of(&err) => Err(cancelled()),
         Err(err) => {
             tracing::error!("Error explain-analyzing beacon query: {}", err);
             Err((StatusCode::BAD_REQUEST, Json(err.to_string())))

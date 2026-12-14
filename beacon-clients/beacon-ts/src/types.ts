@@ -101,6 +101,10 @@ export type SimpleOutputFormat =
 export interface GeoParquetOptions {
   longitude_column?: string | null;
   latitude_column?: string | null;
+  /** The name of the primary geometry column. The default is `geometry`. */
+  geometry_column?: string | null;
+  /** The encoding of the geometry columns. The default is `geoarrow`. */
+  geometry_encoding?: "geoarrow" | "wkb" | null;
 }
 
 /** How a flat `netcdf` output combines `variable.attribute` columns. */
@@ -206,6 +210,23 @@ export interface CatalogsView {
   default_catalog: string;
   default_schema: string;
   catalogs: Catalog[];
+}
+
+/** The state of a live query. `cancelling` means a cancel was requested. */
+export type RunningQueryState = "planning" | "running" | "cancelling";
+
+/** A query that runs now (`GET /api/admin/queries`). */
+export interface RunningQuery {
+  query_id: string;
+  username: string;
+  state: RunningQueryState;
+  /** Start time, RFC 3339 in UTC. */
+  started_at: string;
+  elapsed_ms: number;
+  cpu_time_ms: number;
+  result_num_rows: number;
+  /** The request body of the query: `{ sql }` or a JSON query. */
+  query: unknown;
 }
 
 /** A registered crawler definition. Shape mirrors the admin crawler payload. */

@@ -19,8 +19,6 @@ the data rather than hard-coded magic numbers.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from beacon_client import QueryError
@@ -44,12 +42,6 @@ def etl_tables(client):
     yield
     for name in (SUMMARY, STAGING):
         _drop(client, name)
-
-
-def _is_lance(client, name) -> bool:
-    resp = client.admin_get(f"/api/admin/table-config?table_name={name}")
-    assert resp.status_code == 200, resp.text
-    return '"lance"' in json.dumps(resp.json())
 
 
 def test_full_etl_pipeline(client, sample_data, etl_tables):
@@ -79,7 +71,7 @@ def test_full_etl_pipeline(client, sample_data, etl_tables):
         admin=True,
     )
     assert client.count(f"SELECT * FROM {STAGING}") == total
-    assert _is_lance(client, STAGING)
+    assert client.is_lance_table(STAGING)
     # The enrichment join populated a station description for every row.
     assert client.count(f"SELECT * FROM {STAGING} WHERE station IS NULL") == 0
 
@@ -117,7 +109,7 @@ def test_full_etl_pipeline(client, sample_data, etl_tables):
         f"FROM {STAGING} GROUP BY platform, temp_category",
         admin=True,
     )
-    assert _is_lance(client, SUMMARY)
+    assert client.is_lance_table(SUMMARY)
 
     summary = client.sql_rows(
         f"SELECT platform, temp_category, n, avg_temp FROM {SUMMARY} "

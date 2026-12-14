@@ -9,6 +9,7 @@ description = "Dimension-aware physical operators and optimizer rules for nd arr
 arrow = { workspace = true }
 datafusion = { workspace = true }
 futures = { workspace = true }
+tracing = { workspace = true }
 
 beacon-nd-encoding = { path = "../beacon-nd-encoding" }
 

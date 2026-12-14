@@ -7,11 +7,11 @@ use beacon_datafusion_ext::{
     table_ext::TableDefinition,
 };
 use beacon_type_widening::{
-    ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict, strategy_by_name,
+    ArrowTypeWideningStrategy, TypeConflict, session_widening, strategy_by_name,
 };
 use datafusion::{
     arrow::datatypes::SchemaRef,
-    catalog::TableProvider,
+    catalog::{Session, TableProvider},
     common::{Result, plan_err},
     prelude::SessionContext,
 };
@@ -36,10 +36,11 @@ pub struct ExternalTableDefinition {
     pub file_type: String,
     /// The table file schema: declared, or the last inference. *An empty schema indicates no inference yet (backwards compat 2.0.x).*
     pub schema: SchemaRef,
-    /// The type widening strategy used for this table.
-    /// Definitions from older Beacon versions use the default strategy.
-    #[serde(default = "default_type_widening")]
-    pub type_widening: Arc<dyn ArrowTypeWideningStrategy>,
+    /// The type widening strategy of this table, from its `type_widening` options.
+    /// `None` uses the strategy of the session, which `BEACON_TYPE_WIDENING_STRATEGY`
+    /// and `BEACON_TYPE_WIDENING_ON_CONFLICT` set. Definitions from Beacon 2.0 have no strategy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,
     /// Whether schema inference runs the files on parallel tasks. Without it, one task infers them concurrently.
     #[serde(default)]
     pub parallel_schema_inference: bool,
@@ -158,18 +159,34 @@ impl ExternalTableDefinition {
     pub fn schema_inferred(&self) -> bool {
         self.schema_source == SchemaSource::Inferred || self.schema.fields().is_empty()
     }
+
+    /// The type widening strategy of the table, or the strategy of `session` when the table sets none.
+    pub fn type_widening_strategy(
+        &self,
+        session: &dyn Session,
+    ) -> Arc<dyn ArrowTypeWideningStrategy> {
+        self.type_widening
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&session_widening(session).strategy))
+    }
 }
 
 /// The type widening strategy that `options` name.
 ///
-/// Without the strategy option, the strategy is `default`. Without the conflict option, the rule is `fail`.
+/// Without the two options, the result is `None`: the table uses the strategy of the session.
+/// With one option, the other one is `default` for the strategy and `fail` for the conflict rule.
 ///
 /// # Errors
 ///
 /// Returns an error when an option names no strategy or no conflict rule.
 pub fn type_widening_from_options(
     options: &HashMap<String, String>,
-) -> Result<Arc<dyn ArrowTypeWideningStrategy>> {
+) -> Result<Option<Arc<dyn ArrowTypeWideningStrategy>>> {
+    if format_option(options, TYPE_WIDENING_OPTION).is_none()
+        && format_option(options, TYPE_WIDENING_ON_CONFLICT_OPTION).is_none()
+    {
+        return Ok(None);
+    }
     let on_conflict = match format_option(options, TYPE_WIDENING_ON_CONFLICT_OPTION) {
         None => TypeConflict::default(),
         Some(value) => match TypeConflict::parse(value) {
@@ -183,7 +200,7 @@ pub fn type_widening_from_options(
     };
     let name = format_option(options, TYPE_WIDENING_OPTION).map_or("default", String::as_str);
     match strategy_by_name(name, on_conflict) {
-        Ok(strategy) => Ok(strategy),
+        Ok(strategy) => Ok(Some(strategy)),
         Err(value) => plan_err!(
             "the option '{TYPE_WIDENING_OPTION}' names no strategy: '{value}'. The strategies are 'default' and 'numpy'"
         ),
@@ -250,10 +267,6 @@ pub fn statistics_refresh_interval_from_options(
     }
 }
 
-fn default_type_widening() -> Arc<dyn ArrowTypeWideningStrategy> {
-    Arc::new(DefaultArrowTypeWidening::new())
-}
-
 /// Whether `key` is a Beacon table option, with or without the `format.` prefix.
 fn is_table_option(key: &str) -> bool {
     let key = key.strip_prefix("format.").unwrap_or(key);
@@ -267,7 +280,10 @@ impl TableDefinition for ExternalTableDefinition {
         &self,
         context: Arc<SessionContext>,
     ) -> anyhow::Result<Arc<dyn TableProvider>> {
-        let table = ExternalTableBuilder::new(self.clone())
+        let mut definition = self.clone();
+        // The options hold the choice of the user. Beacon 2.1.0 stored the default strategy for a table without them.
+        definition.type_widening = type_widening_from_options(&definition.options)?;
+        let table = ExternalTableBuilder::new(definition)
             .build(&context.state())
             .await?;
         Ok(Arc::new(table))
@@ -303,7 +319,7 @@ mod tests {
             if_not_exists: false,
             schema_source: SchemaSource::Inferred,
             refresh_policy: RefreshPolicy::default(),
-            type_widening: default_type_widening(),
+            type_widening: None,
             parallel_schema_inference: false,
             skip_invalid_files_on_inference: false,
             skip_invalid_files_on_scan: false,
@@ -351,10 +367,7 @@ mod tests {
         let definition: ExternalTableDefinition = serde_json::from_value(stored).unwrap();
         assert_eq!(definition.schema_source, SchemaSource::Declared);
         assert_eq!(definition.refresh_policy, RefreshPolicy::Manual);
-        assert_eq!(
-            format!("{:?}", definition.type_widening),
-            "DefaultArrowTypeWidening { on_conflict: Fail }"
-        );
+        assert!(definition.type_widening.is_none());
         assert_eq!(definition.locations().collect::<Vec<_>>(), ["argo/*.nc"]);
     }
 
@@ -430,15 +443,50 @@ mod tests {
     }
 
     fn strategy(pairs: &[(&str, &str)]) -> Result<String> {
-        type_widening_from_options(&options(pairs)).map(|strategy| format!("{strategy:?}"))
+        type_widening_from_options(&options(pairs)).map(|strategy| {
+            let strategy = strategy.expect("the options name a strategy");
+            format!("{strategy:?}")
+        })
     }
 
     #[test]
-    fn no_type_widening_option_gives_the_default_strategy() {
-        assert_eq!(
-            strategy(&[]).unwrap(),
-            "DefaultArrowTypeWidening { on_conflict: Fail }"
+    fn no_type_widening_option_gives_no_strategy() {
+        assert!(type_widening_from_options(&options(&[])).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_table_without_a_strategy_uses_the_session_strategy() {
+        let session = SessionContext::new_with_config(
+            datafusion::prelude::SessionConfig::new().with_extension(Arc::new(
+                beacon_type_widening::ArrowTypeWidening::new(Arc::new(
+                    beacon_type_widening::NumpyArrowTypeWidening::default(),
+                )),
+            )),
         );
+        let state = session.state();
+
+        let mut table = definition();
+        assert_eq!(
+            format!("{:?}", table.type_widening_strategy(&state)),
+            format!(
+                "{:?}",
+                beacon_type_widening::NumpyArrowTypeWidening::default()
+            )
+        );
+
+        table.type_widening =
+            type_widening_from_options(&options(&[("type_widening_on_conflict", "keep_first")]))
+                .unwrap();
+        assert_eq!(
+            format!("{:?}", table.type_widening_strategy(&state)),
+            "DefaultArrowTypeWidening { on_conflict: KeepFirst }"
+        );
+    }
+
+    #[test]
+    fn stores_no_strategy_for_a_table_without_one() {
+        let json = serde_json::to_value(definition()).unwrap();
+        assert!(json.get("type_widening").is_none(), "{json}");
     }
 
     #[test]

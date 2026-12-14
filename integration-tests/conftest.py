@@ -21,6 +21,10 @@ from beacon_client import BeaconHTTPClient
 from output_checks import output_reference_table
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+NETCDF_SRC = (
+    REPO_ROOT / "beacon-db/beacon-file-formats/beacon-arrow-netcdf/test_files/gridded-example.nc"
+)
+ZARR_SRC = REPO_ROOT / "test-datasets/gridded-example.zarr"
 LOCAL_IMAGE_TAG = "beacon-integration:local"
 
 ADMIN_USERNAME = "admin"
@@ -172,13 +176,11 @@ def datasets_dir(tmp_path_factory, sample_data) -> Path:
     # ``read_zarr`` must *list* the store to find its ``zarr.json`` — staging
     # both here keeps the nd-format tests deterministic. (test_nd_formats's own
     # fixtures see these already exist and simply return the paths.)
-    nc_src = REPO_ROOT / "beacon-file-formats/beacon-arrow-netcdf/test_files/gridded-example.nc"
-    if nc_src.exists():
+    if NETCDF_SRC.exists():
         (root / "nc").mkdir(exist_ok=True)
-        shutil.copy(nc_src, root / "nc" / "gridded-example.nc")
-    zarr_src = REPO_ROOT / "test-datasets/gridded-example.zarr"
-    if zarr_src.exists():
-        shutil.copytree(zarr_src, root / "zarr" / "gridded-example.zarr")
+        shutil.copy(NETCDF_SRC, root / "nc" / "gridded-example.nc")
+    if ZARR_SRC.exists():
+        shutil.copytree(ZARR_SRC, root / "zarr" / "gridded-example.zarr")
     return root
 
 

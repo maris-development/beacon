@@ -13,6 +13,7 @@ mod comments;
 mod crawlers;
 mod datasets;
 mod external_tables;
+mod queries;
 mod tables;
 
 use crate::axum::security::SecurityAddon;
@@ -22,7 +23,7 @@ use crate::axum::security::SecurityAddon;
 #[openapi(
     modifiers(&SecurityAddon),
     tags(
-        (name = "admin", description = "Authenticated administrative endpoints (HTTP Basic auth or bearer token, super-user only) for managing crawlers and external tables, and inspecting table configuration.")
+        (name = "admin", description = "Authenticated administrative endpoints (HTTP Basic auth or bearer token, super-user only) for managing crawlers and external tables, inspecting table configuration, and listing and cancelling live queries.")
     )
 )]
 pub struct AdminApiDoc;
@@ -44,16 +45,19 @@ pub(crate) fn setup_admin_router() -> (Router<Arc<Server>>, utoipa::openapi::Ope
         ))
         .routes(routes!(crawlers::run_crawler))
         .routes(routes!(external_tables::create_external_table))
-        .routes(routes!(datasets::upload_dataset))
-        .routes(routes!(datasets::download_dataset))
-        .routes(routes!(datasets::delete_dataset))
-        .routes(routes!(datasets::initiate_upload))
-        .routes(routes!(datasets::upload_part))
-        .routes(routes!(datasets::complete_upload))
-        .routes(routes!(datasets::abort_upload))
-        .routes(routes!(datasets::dataset_storage))
+        .routes(routes!(datasets::upload::upload_dataset))
+        .routes(routes!(datasets::download::download_dataset))
+        .routes(routes!(datasets::delete::delete_dataset))
+        .routes(routes!(datasets::list::list_datasets))
+        .routes(routes!(datasets::chunked_upload::initiate_upload))
+        .routes(routes!(datasets::chunked_upload::upload_part))
+        .routes(routes!(datasets::chunked_upload::complete_upload))
+        .routes(routes!(datasets::chunked_upload::abort_upload))
+        .routes(routes!(datasets::storage::dataset_storage))
         .routes(routes!(tables::list_table_config))
         .routes(routes!(tables::get_table_definition))
+        .routes(routes!(queries::list_queries))
+        .routes(routes!(queries::get_query, queries::cancel_query))
         .routes(routes!(auth::list_users))
         .routes(routes!(auth::list_roles))
         .routes(routes!(

@@ -190,14 +190,6 @@ async fn authorize_reads(
         return Ok(());
     }
 
-    // `DESCRIBE <table>` plans no scan and keeps no table name, so no grant can be checked.
-    if facts.describes_table() {
-        anyhow::bail!(
-            "permission denied: DESCRIBE is restricted to the super-user when authorization is \
-             enforced; read a table's schema with GET /api/table-schema"
-        );
-    }
-
     let checker = ReadChecker::new(facts, auth, identity);
     for read in &facts.reads() {
         checker.check(read).await?;

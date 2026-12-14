@@ -322,7 +322,9 @@ async fn the_nd_sink_writes_through_the_object_store() {
     assert_eq!(data.shape(), &[2, 3]);
     assert_eq!(data[[0, 0]], 1.0);
     assert_eq!(data[[1, 1]], 5.0);
-    assert_eq!(data[[1, 2]], f64::MIN);
+    assert_eq!(data[[1, 2]], f64::MAX);
+    let fill: Option<f64> = file.variable("temperature").unwrap().fill_value().unwrap();
+    assert_eq!(fill, Some(f64::MAX));
     assert_no_local_copy();
     assert_no_scratch_file(scratch.path());
 }

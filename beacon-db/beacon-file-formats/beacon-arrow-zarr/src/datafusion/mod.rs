@@ -67,7 +67,7 @@ pub const ZARR_EXTENSION: &str = "zarr";
 #[derive(Default, Clone)]
 pub struct ZarrFormatFactory {
     pub config: ZarrConfig,
-    /// Local directory that zarr output is written into: the tmp store root.
+    /// Local directory of the scratch store that a write builds: the tmp store root.
     /// `None` makes the formats of this factory read-only.
     pub output_dir: Option<PathBuf>,
     /// How formats of this factory write a store.
@@ -267,7 +267,7 @@ pub struct ZarrFormat {
     /// Defaults to [`ZarrConfig::default`]'s value, so a format built without a
     /// runtime config — `read_zarr()` builds one — behaves the same as a table.
     enable_statistics: bool,
-    /// Local directory that output is written into. `None` rejects writes.
+    /// Local directory of the scratch store that a write builds. `None` rejects writes.
     output_dir: Option<PathBuf>,
     /// How a write lays out the store.
     write_options: ZarrWriteOptions,
@@ -529,8 +529,8 @@ impl FileFormat for ZarrFormat {
         conf: FileSinkConfig,
         order_requirements: Option<LexRequirement>,
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
-        // zarrs writes a store through the local filesystem, as the NetCDF
-        // writer does, so the output goes to the configured tmp store root.
+        // zarrs writes through the local filesystem, so the sink builds the store in the
+        // tmp store root and then uploads it to the target object store, as NetCDF does.
         let output_dir = self.output_dir.clone().ok_or_else(|| {
             datafusion::error::DataFusionError::Execution(
                 "this Zarr format is read-only: it has no output directory".to_string(),

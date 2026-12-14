@@ -69,6 +69,8 @@ pub(crate) struct Layout {
     pub columns: Vec<StatisticsColumn>,
     pub schema: SchemaRef,
     by_name: HashMap<String, usize>,
+    /// The column names, only when the table names its statistics columns.
+    named: Option<Arc<HashSet<String>>>,
 }
 
 impl Layout {
@@ -87,6 +89,7 @@ impl Layout {
         table_schema: &Schema,
         columns: Option<&[String]>,
     ) -> Result<Self, LayoutError> {
+        let named = columns.is_some();
         let chosen: Vec<(&Field, DataType)> = match columns {
             Some(names) => {
                 let mut seen = HashSet::new();
@@ -136,11 +139,23 @@ impl Layout {
             .enumerate()
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
+        let named = named.then(|| {
+            let names = columns.iter().map(|column| column.name.clone());
+            Arc::new(names.collect())
+        });
         Ok(Self {
             columns,
             schema,
             by_name,
+            named,
         })
+    }
+
+    /// The columns an analysis asks a format for, or `None` for each column of the file.
+    ///
+    /// Only a table that names its statistics columns limits the analysis.
+    pub(crate) fn analysis_columns(&self) -> Option<Arc<HashSet<String>>> {
+        self.named.clone()
     }
 
     /// The statistics column of the table column `name`.

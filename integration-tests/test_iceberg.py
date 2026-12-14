@@ -131,8 +131,8 @@ def test_iceberg_pushes_the_filter_into_the_scan(client, iceberg_table):
         f"EXPLAIN SELECT * FROM read_iceberg('{iceberg_table}') WHERE id > 3", admin=True
     )
     plan = "\n".join(cell for row in rows for cell in row)
-    assert "IcebergTableScan" in plan, plan
-    assert "predicate:[" in plan and "id" in plan, plan
+    assert "format=iceberg" in plan, plan
+    assert "predicate=id > 3" in plan, plan
     # The pruned scan still returns the right rows.
     assert client.count(f"SELECT * FROM read_iceberg('{iceberg_table}') WHERE id > 3") == 2
 

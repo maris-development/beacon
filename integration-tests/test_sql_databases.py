@@ -55,9 +55,12 @@ def postgres_container(docker_network):
         pytest.fail(f"docker run postgres failed:\n{started.stdout}\n{started.stderr}")
 
     # Wait until Postgres accepts connections, then seed.
+    # Check over TCP: the image's first-time setup server listens on the socket only.
     deadline = time.time() + 60
     while time.time() < deadline:
-        ready = _run(["docker", "exec", PG_CONTAINER, "pg_isready", "-U", PG_USER])
+        ready = _run(
+            ["docker", "exec", PG_CONTAINER, "pg_isready", "-h", "127.0.0.1", "-U", PG_USER]
+        )
         if ready.returncode == 0:
             break
         time.sleep(1)
@@ -142,19 +145,20 @@ def test_postgres_table_listed(client, pg_table):
 
 
 def test_postgres_credentials_redacted_in_config(client, pg_table):
-    """The admin-only table-config endpoint must not expose the password, and
-    must reject unauthenticated callers."""
-    # Unauthenticated callers are rejected (the endpoint now lives behind the
-    # admin basic-auth gate).
-    unauth = client.admin_get(f"/api/admin/table-config?table_name={pg_table}", admin=False)
+    """The admin-only table definition must not expose the password, and must
+    reject unauthenticated callers."""
+    unauth = client.table_definition(pg_table, admin=False)
     assert unauth.status_code == 401
 
-    resp = client.admin_get(f"/api/admin/table-config?table_name={pg_table}")
+    resp = client.table_definition(pg_table)
     assert resp.status_code == 200
-    body = resp.text
-    assert PG_PASSWORD not in body
-    config = resp.json()
-    assert config.get("secret") == "***"
+    assert PG_PASSWORD not in resp.text
+
+
+@pytest.mark.xfail(strict=True, reason="SQL-database tables store no CREATE statement")
+def test_postgres_definition_masks_the_password(client, pg_table):
+    definition = client.table_definition(pg_table).json()["definition"]
+    assert "'password' '***'" in definition
 
 
 def test_postgres_table_survives_restart(client, pg_table, beacon_container):

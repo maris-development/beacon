@@ -14,6 +14,8 @@
 //! - `CREATE TABLE` / `CREATE EXTERNAL TABLE` — the node gets the full statement
 //!   text, which Beacon stores with the table.
 //! - `SHOW CREATE TABLE` / `SHOW CREATE VIEW` — reads only the named table.
+//! - `DESCRIBE <table>` / `DESCRIBE <query>` — the node keeps the described read
+//!   as its input, so a plan validator checks it as a `SELECT`.
 //! - `CREATE FUNCTION` / `DROP FUNCTION` / `SHOW CREATE FUNCTION` — SQL macro
 //!   functions, see [`super::functions`].
 //!
@@ -21,8 +23,10 @@
 
 use std::sync::Arc;
 
+use beacon_datafusion_ext::listing_factory::ListingFactory;
 use datafusion::{
     common::DFSchema,
+    datasource::provider_as_source,
     logical_expr::{
         dml::CopyTo, not, when, DdlStatement, DmlStatement, DropFunction, Expr, Extension, Filter,
         LogicalPlan, LogicalPlanBuilder, WriteOp,
@@ -32,7 +36,7 @@ use datafusion::{
         parser::Statement as DFStatement,
         planner::{object_name_to_table_reference, IdentNormalizer},
         sqlparser::ast::{
-            AlterTableOperation, CommentObject, ObjectName, ShowCreateObject,
+            AlterTableOperation, CommentObject, DescribeAlias, ObjectName, ShowCreateObject,
             Statement as SqlAstStatement,
         },
     },
@@ -40,8 +44,8 @@ use datafusion::{
 
 use super::logical::{
     AlterTableNode, AlterTableSpec, CommentOnNode, CommentTarget, CreateFunctionNode,
-    CreateManagedTableNode, Keyed, Mutation, ReplaceTableContentsNode, ShowCreateFunctionNode,
-    ShowCreateTableNode,
+    CreateManagedTableNode, DescribeNode, Keyed, Mutation, ReplaceTableContentsNode,
+    ShowCreateFunctionNode, ShowCreateTableNode,
 };
 
 /// Render a DataFusion `Expr` back to a SQL string (best-effort). Used to derive
@@ -77,6 +81,22 @@ fn unparse_expr(expr: &Expr) -> Option<String> {
         .expr_to_sql(&unqualified)
         .ok()
         .map(|ast| ast.to_string())
+}
+
+/// Apply DataFusion type coercion to `expr` against `schema`, then unparse it
+/// with [`unparse_expr`]. Lance does not cast a string literal to a temporal
+/// column type, so `time = '2024-09-02T11:00:00'` must reach it as
+/// `time = CAST('2024-09-02T11:00:00' AS TIMESTAMP)`. `None` if either step fails.
+fn coerce_and_unparse(expr: &Expr, schema: &DFSchema) -> Option<String> {
+    use datafusion::common::tree_node::TreeNode;
+    use datafusion::optimizer::analyzer::type_coercion::TypeCoercionRewriter;
+
+    let coerced = expr
+        .clone()
+        .rewrite(&mut TypeCoercionRewriter::new(schema))
+        .ok()?
+        .data;
+    unparse_expr(&coerced)
 }
 
 /// Lower a parsed DataFusion statement to a logical plan. Permission checks are
@@ -146,14 +166,67 @@ pub(crate) async fn lower_df_statement(
                     if_exists: *if_exists,
                 })));
             }
+            // DataFusion keeps only a schema, so a plan validator sees no read to check.
+            SqlAstStatement::ExplainTable {
+                describe_alias: DescribeAlias::Describe | DescribeAlias::Desc,
+                table_name,
+                ..
+            } => {
+                let normalize = session_ctx
+                    .state()
+                    .config()
+                    .options()
+                    .sql_parser
+                    .enable_ident_normalization;
+                let table = object_name_to_table_reference(table_name.clone(), normalize)?;
+                let provider = session_ctx.table_provider(table.clone()).await?;
+                let scan =
+                    LogicalPlanBuilder::scan(table, provider_as_source(provider), None)?.build()?;
+                return Ok(extension(Arc::new(DescribeNode::new(scan))));
+            }
+            SqlAstStatement::Explain {
+                describe_alias: DescribeAlias::Describe | DescribeAlias::Desc,
+                statement: described,
+                ..
+            } if matches!(described.as_ref(), SqlAstStatement::Query(_)) => {
+                let query = DFStatement::Statement(described.clone());
+                let read = session_ctx.state().statement_to_plan(query).await?;
+                return Ok(extension(Arc::new(DescribeNode::new(read))));
+            }
             _ => {}
         }
     }
 
     let definition = statement_definition(&statement);
     let state = session_ctx.state();
+    let factory = state.config().get_extension::<ListingFactory>();
     let plan = state.statement_to_plan(statement).await?;
-    rewrite_logical_plan(attach_definition(plan, definition))
+    refuse_nested_describe(&plan)?;
+    rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
+}
+
+/// Refuses a `DESCRIBE` inside another statement, such as `EXPLAIN DESCRIBE t`.
+///
+/// DataFusion plans it to a node that keeps no read, so a plan validator cannot
+/// check it. A top-level `DESCRIBE` never gets here: it lowers to a Beacon node.
+fn refuse_nested_describe(plan: &LogicalPlan) -> anyhow::Result<()> {
+    use datafusion::common::tree_node::TreeNodeRecursion;
+
+    let mut nested = false;
+    plan.apply_with_subqueries(|node| {
+        nested = matches!(node, LogicalPlan::DescribeTable(_));
+        Ok(if nested {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    })?;
+    anyhow::ensure!(
+        !nested,
+        "DESCRIBE is not supported inside another statement; \
+         use DESCRIBE <table> or DESCRIBE <query> as the statement"
+    );
+    Ok(())
 }
 
 /// The name of a function, normalized as the planner normalizes function calls.
@@ -215,11 +288,14 @@ fn attach_definition(plan: LogicalPlan, definition: Option<String>) -> LogicalPl
 /// Rewrite only the statements the planner cannot handle from their standard
 /// form (copy-on-write `DELETE`/`UPDATE`, and `COPY`'s output path); pass
 /// everything else (DDL, `INSERT`, `SELECT`, ...) through unchanged.
-fn rewrite_logical_plan(plan: LogicalPlan) -> anyhow::Result<LogicalPlan> {
+fn rewrite_logical_plan(
+    plan: LogicalPlan,
+    factory: Option<&ListingFactory>,
+) -> anyhow::Result<LogicalPlan> {
     match plan {
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Delete) => delete_plan(dml),
         LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Update) => update_plan(dml),
-        LogicalPlan::Copy(copy) => Ok(rewrite_copy(copy)),
+        LogicalPlan::Copy(copy) => rewrite_copy(copy, factory),
         other => Ok(other),
     }
 }
@@ -275,7 +351,10 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     let (keep_plan, predicate) = match dml.input.as_ref() {
         LogicalPlan::Filter(filter) => {
             let keep = Filter::try_new(not(filter.predicate.clone()), filter.input.clone())?;
-            (LogicalPlan::Filter(keep), Some(filter.predicate.clone()))
+            (
+                LogicalPlan::Filter(keep),
+                Some((filter.predicate.clone(), filter.input.schema().clone())),
+            )
         }
         scan @ LogicalPlan::TableScan(_) => {
             // No WHERE clause: delete every row -> keep nothing.
@@ -293,7 +372,7 @@ fn delete_plan(dml: DmlStatement) -> anyhow::Result<LogicalPlan> {
     // Native delete spec (best-effort). A WHERE whose predicate cannot be
     // unparsed yields `None` -> copy-on-write (never a native delete-all).
     let mutation = match &predicate {
-        Some(expr) => unparse_expr(expr).map(|sql| Mutation::Delete {
+        Some((expr, schema)) => coerce_and_unparse(expr, schema).map(|sql| Mutation::Delete {
             predicate: Some(sql),
         }),
         None => Some(Mutation::Delete { predicate: None }),
@@ -376,11 +455,11 @@ fn update_mutation(projection: &datafusion::logical_expr::Projection) -> Option<
             continue;
         }
         let name = projection.schema.field(i).name().clone();
-        assignments.push((name, unparse_expr(&new_value)?));
+        assignments.push((name, coerce_and_unparse(&new_value, scan.schema())?));
     }
 
     let predicate = match predicate {
-        Some(expr) => Some(unparse_expr(&expr)?),
+        Some(expr) => Some(coerce_and_unparse(&expr, scan.schema())?),
         None => None,
     };
     Some(Mutation::Update {
@@ -402,9 +481,12 @@ fn replace_contents_plan(
 }
 
 /// `COPY ... TO` stays a standard DataFusion node (which it can plan + execute);
-/// only the output path is rewritten into the datasets object store.
-fn rewrite_copy(mut copy: CopyTo) -> LogicalPlan {
-    LogicalPlan::Copy(copy)
+/// only the output path is rewritten, see [`ListingFactory::copy_target`].
+fn rewrite_copy(mut copy: CopyTo, factory: Option<&ListingFactory>) -> anyhow::Result<LogicalPlan> {
+    if let Some(factory) = factory {
+        copy.output_url = factory.copy_target(&copy.output_url)?;
+    }
+    Ok(LogicalPlan::Copy(copy))
 }
 
 #[cfg(test)]
@@ -429,6 +511,19 @@ mod tests {
         let ctx = SessionContext::new();
         ctx.register_table("t", StdArc::new(MemTable::try_new(schema, vec![vec![]]).unwrap()))
             .unwrap();
+        let ts_schema = StdArc::new(Schema::new(vec![
+            Field::new(
+                "time",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
+                true,
+            ),
+            Field::new("v", DataType::Int32, true),
+        ]));
+        ctx.register_table(
+            "ts",
+            StdArc::new(MemTable::try_new(ts_schema, vec![vec![]]).unwrap()),
+        )
+        .unwrap();
         ctx
     }
 
@@ -436,7 +531,7 @@ mod tests {
     /// `ReplaceTableContentsNode` (every `DELETE`/`UPDATE` lowers to one).
     async fn replace_node(sql: &str) -> (LogicalPlan, Option<Mutation>) {
         let plan = session().state().create_logical_plan(sql).await.unwrap();
-        let lowered = rewrite_logical_plan(plan).expect("statement should lower");
+        let lowered = rewrite_logical_plan(plan, None).expect("statement should lower");
         let LogicalPlan::Extension(extension) = lowered else {
             panic!("`{sql}` did not lower to an extension node");
         };
@@ -542,6 +637,97 @@ mod tests {
         );
     }
 
+    /// Lance does not cast a string literal to a timestamp column, so the native
+    /// predicates must carry the cast that DataFusion type coercion adds.
+    #[tokio::test]
+    async fn native_predicates_cast_string_literals_to_the_column_type() {
+        let (_, mutation) = replace_node("DELETE FROM ts WHERE time = '2024-09-02T11:00:00'").await;
+        assert_eq!(
+            mutation,
+            Some(Mutation::Delete {
+                predicate: Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))".to_string())
+            })
+        );
+
+        let (_, mutation) =
+            replace_node("UPDATE ts SET v = 2 WHERE time = '2024-09-02T11:00:00'").await;
+        let Some(Mutation::Update { predicate, .. }) = mutation else {
+            panic!("expected a native update, got {mutation:?}");
+        };
+        assert_eq!(
+            predicate.as_deref(),
+            Some("(time = CAST('2024-09-02T11:00:00' AS TIMESTAMP))")
+        );
+    }
+
+    /// `DESCRIBE` lowers to a node over the described read. The optimizer keeps
+    /// the node, and the plan has no DataFusion `DescribeTable` node.
+    #[tokio::test]
+    async fn describe_keeps_the_described_read_as_its_input() {
+        use super::super::logical::DescribeNode;
+        use super::super::plan_facts::{PlanFacts, PlanRead};
+
+        let ctx = StdArc::new(session());
+        for sql in ["DESCRIBE t", "DESC t", "DESCRIBE SELECT id FROM t WHERE id > 1"] {
+            let statement = ctx.state().sql_to_statement(sql, &datafusion::config::Dialect::Generic).unwrap();
+            let plan = lower_df_statement(&ctx, statement).await.unwrap();
+
+            let facts = PlanFacts::new(&plan, &ctx);
+            assert!(facts.verify_unprivileged().is_ok(), "{sql}");
+            let reads = facts.reads();
+            assert!(
+                matches!(reads.as_slice(), [PlanRead::Table(table)] if table.name() == "t"),
+                "{sql}: {reads:?}"
+            );
+
+            let optimized = ctx.state().optimize(&plan).unwrap();
+            let LogicalPlan::Extension(extension) = &optimized else {
+                panic!("`{sql}` lost its node: {}", optimized.display_indent());
+            };
+            assert!(extension.node.as_any().is::<DescribeNode>(), "{sql}");
+        }
+    }
+
+    /// A `DESCRIBE` inside `EXPLAIN` has no read to check, so lowering refuses it.
+    #[tokio::test]
+    async fn a_describe_inside_another_statement_is_refused() {
+        let ctx = StdArc::new(session());
+        for sql in [
+            "EXPLAIN DESCRIBE t",
+            "EXPLAIN DESC t",
+            "EXPLAIN DESCRIBE SELECT id FROM t",
+            "EXPLAIN ANALYZE DESCRIBE t",
+        ] {
+            let statement = ctx
+                .state()
+                .sql_to_statement(sql, &datafusion::config::Dialect::Generic)
+                .unwrap();
+
+            let error = lower_df_statement(&ctx, statement)
+                .await
+                .expect_err("a nested DESCRIBE must not lower");
+
+            assert!(
+                error.to_string().contains("inside another statement"),
+                "{sql}: {error}"
+            );
+        }
+    }
+
+    /// `EXPLAIN` of a table name or a query is not a `DESCRIBE`.
+    #[tokio::test]
+    async fn explain_does_not_lower_to_describe() {
+        let ctx = StdArc::new(session());
+        let statement = ctx
+            .state()
+            .sql_to_statement("EXPLAIN SELECT id FROM t", &datafusion::config::Dialect::Generic)
+            .unwrap();
+
+        let plan = lower_df_statement(&ctx, statement).await.unwrap();
+
+        assert!(matches!(plan, LogicalPlan::Explain(_)), "{}", plan.display());
+    }
+
     /// Only `DELETE`/`UPDATE`/`COPY` are rewritten; a `SELECT` must pass through
     /// untouched, or every ordinary query would be reshaped by the lowering pass.
     #[tokio::test]
@@ -551,7 +737,7 @@ mod tests {
             .create_logical_plan("SELECT id FROM t")
             .await
             .unwrap();
-        let lowered = rewrite_logical_plan(plan.clone()).unwrap();
+        let lowered = rewrite_logical_plan(plan.clone(), None).unwrap();
         assert_eq!(format!("{}", lowered.display_indent()), format!("{}", plan.display_indent()));
     }
 }
