@@ -23,6 +23,8 @@ use futures::stream::BoxStream;
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use tokio::runtime::Handle;
 
+use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
+
 use super::*;
 
 pub(crate) extern "C" fn foreign_marker_id() -> usize {
@@ -1171,4 +1173,49 @@ async fn unusual_path_round_trip() {
     let listed = sorted_list(remote.list(Some(&Path::from("dir a")))).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].location, path);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_store_table_has_the_echo_extension() {
+    let table = FFI_ObjectStore::new(Arc::new(InMemory::new()), Handle::current());
+    // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+    let answer = unsafe {
+        let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+        let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+        (functions.echo)(&extension, 7)
+    };
+    assert_eq!(answer, 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_store_table_has_no_unknown_extension() {
+    let table = FFI_ObjectStore::new(Arc::new(InMemory::new()), Handle::current());
+    // SAFETY: the table is alive.
+    assert!(unsafe { (table.extension)(&table, 1) }.is_none());
+}
+
+/// An upload table on a new in-memory store.
+async fn upload_table() -> FFI_MultipartUpload {
+    let store = InMemory::new();
+    let upload = store.put_multipart(&Path::from("x.nc")).await.unwrap();
+    FFI_MultipartUpload::new(upload, Handle::current())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_upload_table_has_the_echo_extension() {
+    let table = upload_table().await;
+    // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+    let answer = unsafe {
+        let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+        let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+        (functions.echo)(&extension, 7)
+    };
+    assert_eq!(answer, 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_upload_table_has_no_unknown_extension() {
+    let table = upload_table().await;
+    // SAFETY: the table is alive.
+    assert!(unsafe { (table.extension)(&table, 1) }.is_none());
 }

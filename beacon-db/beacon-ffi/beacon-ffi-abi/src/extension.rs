@@ -118,6 +118,15 @@ pub fn base_extension(id: u64) -> FFI_Extension {
     }
 }
 
+/// [`base_extension`] as the `extension` function of a table of type `T`.
+///
+/// # Safety
+///
+/// It does not read `_table`, so each call is safe.
+pub unsafe extern "C" fn base_extension_fn<T>(_table: &T, id: u64) -> FFI_Extension {
+    base_extension(id)
+}
+
 /// New data of a request, by extension id. It is the last field of each request struct.
 #[repr(C)]
 pub struct FFI_RequestExtensions {

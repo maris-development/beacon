@@ -20,7 +20,9 @@ use datafusion::execution::memory_pool::{
 use datafusion_ffi::ffi_option::FFI_Option;
 use stabby::string::String as SString;
 
-use beacon_ffi_abi::{ABI_VERSION, drop_quietly, panic_message, sdk_abi_version};
+use beacon_ffi_abi::{
+    ABI_VERSION, FFI_Extension, base_extension_fn, drop_quietly, panic_message, sdk_abi_version,
+};
 
 /// The [`FFI_MemoryLimit::kind`] of `MemoryLimit::Infinite`.
 pub const LIMIT_INFINITE: u32 = 0;
@@ -145,6 +147,8 @@ pub struct FFI_MemoryPool {
     pub reserved: unsafe extern "C" fn(pool: &Self) -> u64,
     /// The limit of the pool.
     pub memory_limit: unsafe extern "C" fn(pool: &Self) -> FFI_MemoryLimit,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // The exporter state is an `Arc<dyn MemoryPool>`, which is `Send + Sync`.
@@ -168,6 +172,7 @@ impl FFI_MemoryPool {
             register: pool_register_fn,
             reserved: pool_reserved_fn,
             memory_limit: pool_memory_limit_fn,
+            extension: base_extension_fn::<Self>,
         }
     }
 
@@ -379,6 +384,8 @@ impl TryFrom<FFI_MemoryPool> for Arc<dyn MemoryPool> {
 mod tests {
     use datafusion::execution::memory_pool::{FairSpillPool, GreedyMemoryPool};
 
+    use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
+
     use super::*;
     use crate::testing::{foreign_marker_id, foreign_pool};
 
@@ -517,5 +524,28 @@ mod tests {
             ABI_VERSION
         );
         assert!(error.contains(&want), "{error}");
+    }
+
+    fn pool_table() -> FFI_MemoryPool {
+        foreign_pool(Arc::new(GreedyMemoryPool::new(100)))
+    }
+
+    #[test]
+    fn the_pool_table_has_the_echo_extension() {
+        let table = pool_table();
+        // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+        let answer = unsafe {
+            let extension = (table.extension)(&table, extension_id::TEST_ECHO);
+            let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+            (functions.echo)(&extension, 7)
+        };
+        assert_eq!(answer, 7);
+    }
+
+    #[test]
+    fn the_pool_table_has_no_unknown_extension() {
+        let table = pool_table();
+        // SAFETY: the table is alive.
+        assert!(unsafe { (table.extension)(&table, 1) }.is_none());
     }
 }

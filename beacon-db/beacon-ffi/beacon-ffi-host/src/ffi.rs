@@ -21,7 +21,7 @@ use url::Url;
 use super::{HostApi, ResolvedLocation};
 use beacon_ffi_abi::drop_quietly;
 use beacon_ffi_abi::panic_message;
-use beacon_ffi_abi::{ABI_VERSION, sdk_abi_version};
+use beacon_ffi_abi::{ABI_VERSION, FFI_Extension, base_extension_fn, sdk_abi_version};
 use beacon_ffi_memory_pool::{FFI_MemoryPool, ForeignMemoryPool};
 use beacon_ffi_object_store::FFI_ObjectStore;
 
@@ -61,6 +61,8 @@ pub struct FFI_Host {
     pub datasets_base_url: unsafe extern "C" fn(host: &Self) -> FFI_Option<SString>,
     /// See [`HostApi::memory_pool`].
     pub memory_pool: unsafe extern "C" fn(host: &Self) -> FFI_MemoryPool,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // The exporter state is an `Arc<dyn HostApi>` and a `Handle`; both are `Send + Sync`.
@@ -87,6 +89,7 @@ impl FFI_Host {
             datasets_url: datasets_url_fn,
             datasets_base_url: datasets_base_url_fn,
             memory_pool: memory_pool_fn,
+            extension: base_extension_fn::<Self>,
         }
     }
 
@@ -298,6 +301,8 @@ mod tests {
     use object_store::memory::InMemory;
     use object_store::path::Path;
 
+    use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
+
     use super::*;
     use crate::testing::{BASE_URL, TEST_POOL_BYTES, TestHost, foreign_table, test_handle};
 
@@ -435,5 +440,35 @@ mod tests {
             ABI_VERSION
         );
         assert!(error.contains(&want), "{error}");
+    }
+
+    /// Calls the echo extension of `table` with 7.
+    fn echo(table: &FFI_Host) -> u64 {
+        // SAFETY: the table is alive, and `TEST_ECHO` gives an `FFI_EchoFunctions` table.
+        unsafe {
+            let extension = (table.extension)(table, extension_id::TEST_ECHO);
+            let functions = extension.functions::<FFI_EchoFunctions>().unwrap();
+            (functions.echo)(&extension, 7)
+        }
+    }
+
+    #[test]
+    fn the_host_table_has_the_echo_extension() {
+        assert_eq!(echo(&foreign_table(TestHost::new())), 7);
+    }
+
+    #[test]
+    fn the_host_table_has_no_unknown_extension() {
+        let table = foreign_table(TestHost::new());
+        // SAFETY: the table is alive.
+        assert!(unsafe { (table.extension)(&table, 1) }.is_none());
+    }
+
+    #[test]
+    fn a_cloned_host_table_has_the_echo_extension() {
+        let table = foreign_table(TestHost::new());
+        let clone = table.clone();
+        drop(table);
+        assert_eq!(echo(&clone), 7);
     }
 }

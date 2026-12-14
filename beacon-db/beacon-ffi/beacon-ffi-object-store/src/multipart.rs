@@ -19,7 +19,7 @@ use super::bytes::FFI_Bytes;
 use super::error::{FFI_ObjectStoreResult, STORE};
 use super::export::{drop_quietly, export_entered};
 use super::options::FFI_PutResult;
-use beacon_ffi_abi::{ABI_VERSION, sdk_abi_version};
+use beacon_ffi_abi::{ABI_VERSION, FFI_Extension, base_extension_fn, sdk_abi_version};
 
 /// An `object_store::MultipartUpload` as FFI data.
 ///
@@ -50,6 +50,8 @@ pub struct FFI_MultipartUpload {
     pub release: unsafe extern "C" fn(upload: &mut Self),
     /// The exporter state. Only the exporter reads it.
     pub private_data: *mut c_void,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // Only the owner calls the functions, through `&mut Self`.
@@ -79,6 +81,7 @@ impl FFI_MultipartUpload {
             abort: abort_fn,
             release: release_fn,
             private_data: Box::into_raw(private_data) as *mut c_void,
+            extension: base_extension_fn::<Self>,
         }
     }
 

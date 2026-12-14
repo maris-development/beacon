@@ -28,7 +28,7 @@ use super::options::{
     parse_path,
 };
 use super::stream::{FFI_BytesStream, FFI_MetaStream, FFI_PathStream, FFI_Stream};
-use beacon_ffi_abi::sdk_abi_version;
+use beacon_ffi_abi::{FFI_Extension, base_extension_fn, sdk_abi_version};
 
 /// The result of a get as FFI data.
 #[repr(C)]
@@ -118,6 +118,8 @@ pub struct FFI_ObjectStore {
         to: SString,
         options: FFI_RenameOptions,
     ) -> FfiFuture<FFI_ObjectStoreResult<()>>,
+    /// Returns the extension `id` of this table. `functions` is null when the table does not have it.
+    pub extension: unsafe extern "C" fn(table: &Self, id: u64) -> FFI_Extension,
 }
 
 // The exporter state is an `Arc<dyn ObjectStore>` and a `Handle`; both are `Send + Sync`.
@@ -150,6 +152,7 @@ impl FFI_ObjectStore {
             list_with_delimiter: list_with_delimiter_fn,
             copy_opts: copy_opts_fn,
             rename_opts: rename_opts_fn,
+            extension: base_extension_fn::<Self>,
         }
     }
 

@@ -8,7 +8,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 mod extension;
 
 pub use extension::{
-    FFI_EchoFunctions, FFI_Extension, FFI_RequestExtensions, base_extension, extension_id,
+    FFI_EchoFunctions, FFI_Extension, FFI_RequestExtensions, base_extension, base_extension_fn,
+    extension_id,
 };
 
 /// The ABI version of the plugin SDK. Beacon refuses a plugin with a different value.
