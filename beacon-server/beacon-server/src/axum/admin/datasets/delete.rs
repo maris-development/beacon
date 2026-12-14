@@ -119,10 +119,11 @@ async fn delete_matching(
 }
 
 #[cfg(test)]
-mod tests {
-    #[path = "../../../../../../tests/support/failing_store.rs"]
-    mod failing_store;
+#[path = "../../../../tests/support/failing_store.rs"]
+mod failing_store;
 
+#[cfg(test)]
+mod tests {
     use super::*;
 
     /// One failed delete does not stop the other deletes, and the report names it.
