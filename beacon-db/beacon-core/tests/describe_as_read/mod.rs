@@ -2,9 +2,6 @@
 //!
 //! The node of `DESCRIBE <table>` and `DESCRIBE <query>` keeps the described read as its input.
 //! A validator therefore finds the same table scans as for a `SELECT`.
-//!
-//! This is a module of the `read_scheme_gate` target, not a target of its own. Each test binary
-//! of this crate is about 0.9 GB, and one more binary fills the disk of the coverage run.
 
 use std::sync::Arc;
 

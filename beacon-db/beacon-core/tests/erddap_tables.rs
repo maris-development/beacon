@@ -1,7 +1,7 @@
 //! End-to-end tests for `CREATE EXTERNAL TABLE ... STORED AS ERDDAP` against a local
 //! fixture server that replays recorded ERDDAP responses.
 
-mod common;
+use crate::common;
 
 use beacon_erddap::fixture::{FixtureServer, Route};
 use common::{TestRuntime, scalar_i64};

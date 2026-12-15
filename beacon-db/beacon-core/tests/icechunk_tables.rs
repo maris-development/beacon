@@ -2,7 +2,7 @@
 //! (`Runtime::run_query`): the `read_icechunk()` table function, `CREATE
 //! EXTERNAL TABLE ... STORED AS ICECHUNK`, version selection, and `DROP TABLE`.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

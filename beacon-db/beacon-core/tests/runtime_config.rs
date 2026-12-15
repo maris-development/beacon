@@ -1,7 +1,7 @@
 //! Proves the runtime takes its configuration as an argument (rather than from a
 //! process-global) and that two runtimes in one process honor their own config.
 
-mod common;
+use crate::common;
 
 use beacon_core::query::Query;
 use beacon_core::settings::SqlSettings;

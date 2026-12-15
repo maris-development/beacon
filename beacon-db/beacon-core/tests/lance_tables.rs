@@ -3,7 +3,7 @@
 //! native row-mutation path (predicate/SET unparsed and applied via Lance) — plus
 //! `COMPACT TABLE`.
 
-mod common;
+use crate::common;
 
 use common::TestRuntime;
 use datafusion::arrow::array::{Int64Array, StringArray, UInt64Array};

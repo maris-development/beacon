@@ -2,9 +2,9 @@
 //!
 //! The query runs on the executor threads, so a thread-local subscriber sees
 //! nothing. This file installs a global one. A test binary holds one global
-//! subscriber, so every test of this file shares it.
+//! subscriber, so it also gets the logs of the other tests. The tests filter on the query id.
 
-mod common;
+use crate::common;
 
 use std::io::Write;
 use std::sync::{Arc, OnceLock};

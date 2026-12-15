@@ -5,7 +5,7 @@
 //! Managed tables are covered by `storage_configurability::managed_table_persists_across_restart`;
 //! external tables had no equivalent, which is the gap these fill.
 
-mod common;
+use crate::common;
 
 use common::write_file;
 

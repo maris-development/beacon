@@ -2,7 +2,7 @@
 //! middleware and the super-user `basic_auth` admin gate, driven through the real router with
 //! `tower::ServiceExt::oneshot`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

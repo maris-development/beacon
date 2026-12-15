@@ -1,7 +1,7 @@
 //! End-to-end crawler test for the CSV format: a Hive-partitioned tree of `.csv`
 //! files is discovered and registered as a queryable, partition-pruned table.
 
-mod common;
+use crate::common;
 
 use common::{runtime, scalar_i64, write_file};
 

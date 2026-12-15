@@ -1,7 +1,7 @@
 //! Function plugins: install from an archive, load from the plugins directory at
 //! startup, and refuse collisions and bad plugin content.
 
-mod common;
+use crate::common;
 
 use bytes::Bytes;
 use common::plugins::{plugin_archive, put_plugin_folder, sql_manifest, sql_plugin, write_record};

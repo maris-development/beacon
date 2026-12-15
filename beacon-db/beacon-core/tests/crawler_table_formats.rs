@@ -3,7 +3,7 @@
 //! A Delta directory keeps the Parquet files of old versions until a vacuum. Read as plain
 //! Parquet, the table returns the rows of every version.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -10,7 +10,7 @@
 //! - that the catalog listings (`/api/tables`, `/api/catalogs`) show a caller
 //!   only what their roles let them read.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

@@ -2,7 +2,7 @@
 //!
 //! The gate applies with enforcement off, and a refused call opens no connection.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
