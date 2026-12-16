@@ -65,6 +65,26 @@ See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-Parquet has no format option for a read or a write. The
-[table keys](/docs/2.1.0/formats/#table-keys) work on a Parquet table, for example
+Set a read option in `CREATE EXTERNAL TABLE ... OPTIONS (...)`. Parquet has no write option.
+
+| Option | Use | Values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `force_view_types` | Read | `true`, `false` | Not set | Read string and binary columns as view types. |
+
+A view type points to the data in the file and does not copy each value:
+
+- Not set: a `large_string` column, as pandas writes it, reads as `Utf8View`. Each other column
+  keeps its type.
+- `true`: each string column reads as `Utf8View`, and each binary column as `BinaryView`. A scan or a
+  filter on strings gets faster. A group by on a string column with many values can get slower.
+- `false`: each column keeps its type, also `LargeUtf8`.
+
+```sql
+CREATE EXTERNAL TABLE obs
+STORED AS PARQUET
+LOCATION 'obs/**/*.parquet'
+OPTIONS ('force_view_types' 'true');
+```
+
+The [table keys](/docs/2.1.0/formats/#table-keys) also work on a Parquet table, for example
 `use_statistics_pruning`.
