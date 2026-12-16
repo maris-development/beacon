@@ -575,6 +575,8 @@ mod tests {
             projected,
             128 * 1024,
             None,
+            None,
+            file_schema.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
         );
@@ -845,6 +847,8 @@ mod tests {
             inferred.clone(),
             128 * 1024,
             None,
+            None,
+            inferred.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
         );
