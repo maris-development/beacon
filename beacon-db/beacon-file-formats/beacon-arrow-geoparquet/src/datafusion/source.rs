@@ -44,10 +44,16 @@ pub struct GeoParquetSource {
     projection: SplitProjection,
     /// The box a pushed-down spatial predicate states, when it states one.
     ///
-    /// The reader drops a row group whose own box misses it. Nothing else about
-    /// the predicate is kept: the box test is necessary and never sufficient, so
-    /// the filter itself stays above the scan and decides every surviving row.
+    /// The reader drops a row group whose own box misses it. The box test is
+    /// necessary and never sufficient, so the filter itself stays above the scan
+    /// and decides every surviving row.
     query_box: Option<QueryBox>,
+    /// The pushed-down filters, as one conjunction over the table schema.
+    ///
+    /// The reader tests it against the min/max statistics of each row group and
+    /// drops a row group that cannot match. As with the box, the filter itself
+    /// stays above the scan and decides every surviving row.
+    predicate: Option<Arc<dyn PhysicalExpr>>,
     /// The rule that merged the table schema. It decides which casts read
     /// null when the scan config holds no adapter. The format sets it from the
     /// session when it plans.
@@ -62,6 +68,7 @@ impl GeoParquetSource {
             execution_plan_metrics: ExecutionPlanMetricsSet::new(),
             batch_size: 128 * 1024,
             query_box: None,
+            predicate: None,
             type_widening: Arc::new(DefaultArrowTypeWidening::new()),
         }
     }
@@ -85,12 +92,16 @@ impl GeoParquetSource {
 }
 
 impl FileSource for GeoParquetSource {
-    // The bounding box filter is not a physical expression, so only the projection counts.
+    // The bounding box filter is not a physical expression. The projection and the predicate are.
     fn apply_expressions(
         &self,
         f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> datafusion::error::Result<TreeNodeRecursion>,
     ) -> datafusion::error::Result<TreeNodeRecursion> {
-        apply_expression_roots(self.projection.source.iter(), f)
+        let recursion = apply_expression_roots(self.projection.source.iter(), f)?;
+        if recursion == TreeNodeRecursion::Stop {
+            return Ok(recursion);
+        }
+        apply_expression_roots(self.predicate.iter(), f)
     }
 
     fn create_file_opener(
@@ -109,6 +120,8 @@ impl FileSource for GeoParquetSource {
             read_schema,
             self.batch_size,
             self.query_box.clone(),
+            self.predicate.clone(),
+            Arc::clone(file_schema),
             &self.execution_plan_metrics,
             scan_adapter_factory(base_config, self.type_widening.as_ref()),
         )) as Arc<dyn FileOpener>;
@@ -151,8 +164,9 @@ impl FileSource for GeoParquetSource {
         Ok(Some(Arc::new(source)))
     }
 
-    /// Keep a spatial predicate's bounding box, so the reader can drop a row
-    /// group that lies outside it.
+    /// Keep a spatial predicate's bounding box and the whole predicate, so the
+    /// reader can drop a row group that lies outside the box or whose
+    /// statistics cannot match.
     ///
     /// Every filter is reported as `PushedDown::No`. A row group box only says
     /// that a row *may* match, so the exact predicate has to run above the scan
@@ -173,6 +187,11 @@ impl FileSource for GeoParquetSource {
             query_box: match (self.query_box.clone(), query_box) {
                 (Some(held), Some(next)) => Some(held.narrowed_by(next)),
                 (held, next) => held.or(next),
+            },
+            // A second pushdown adds to the first, as the box does.
+            predicate: match self.predicate.clone() {
+                Some(held) => Some(conjunction([held, predicate])),
+                None => Some(predicate),
             },
             ..self.clone()
         };

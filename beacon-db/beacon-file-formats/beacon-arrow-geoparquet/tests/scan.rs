@@ -75,6 +75,7 @@ fn write_fixture(path: &std::path::Path, groups: usize) {
 
     let properties = WriterProperties::builder()
         .set_max_row_group_size(ROW_GROUP_ROWS)
+        .set_bloom_filter_enabled(true)
         .build();
     let file = std::fs::File::create(path).unwrap();
     let mut writer = ArrowWriter::try_new(file, encoder.target_schema(), Some(properties)).unwrap();
@@ -382,6 +383,107 @@ async fn an_unprunable_predicate_reads_every_row_group() {
     // for pruning and none was dropped.
     assert_eq!(counter(&plan, "geoparquet_row_groups_considered"), Some(0));
     assert_eq!(counter(&plan, "geoparquet_row_groups_pruned"), Some(0));
+}
+
+/// The value of the single `count(*)` a query returns.
+async fn count_of(ctx: &SessionContext, plan: &Arc<dyn ExecutionPlan>) -> i64 {
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.expect("run");
+    one_batch(batches)
+        .column(0)
+        .as_primitive::<Int64Type>()
+        .value(0)
+}
+
+async fn physical_plan(ctx: &SessionContext, sql: &str) -> Arc<dyn ExecutionPlan> {
+    ctx.sql(sql)
+        .await
+        .expect("plan")
+        .create_physical_plan()
+        .await
+        .expect("physical plan")
+}
+
+/// A filter on a plain column drops the row groups whose min/max statistics
+/// cannot match, as the plain Parquet reader does.
+#[tokio::test]
+async fn a_plain_column_filter_prunes_row_groups_by_statistics() {
+    let (ctx, _dir) = table(4).await;
+    // `time` is 10 * i, so the row groups hold 0..=30, 40..=70, 80..=110 and
+    // 120..=150. Only the second one can match.
+    let plan = physical_plan(
+        &ctx,
+        "SELECT count(*) FROM t WHERE time >= 40 AND time < 80",
+    )
+    .await;
+
+    assert_eq!(count_of(&ctx, &plan).await, 4);
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_statistics"),
+        Some(3)
+    );
+}
+
+/// A spatial box and a plain column filter both prune, and the scan reads only
+/// the row groups that pass both.
+#[tokio::test]
+async fn a_box_and_a_plain_column_filter_prune_together() {
+    let (ctx, _dir) = table(4).await;
+    // The box covers i = 0..=6 (row groups 0 and 1). `time >= 40` excludes
+    // row group 0. Rows 4, 5 and 6 match.
+    let plan = physical_plan(
+        &ctx,
+        "SELECT count(*) FROM t \
+         WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((0 0, 6 0, 6 6, 0 6, 0 0))')) \
+         AND time >= 40",
+    )
+    .await;
+
+    assert_eq!(count_of(&ctx, &plan).await, 3);
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_statistics"),
+        Some(1)
+    );
+    assert_eq!(counter(&plan, "geoparquet_row_groups_pruned"), Some(2));
+}
+
+/// A filter that statistics cannot decide reads every row group and still
+/// answers correctly.
+#[tokio::test]
+async fn a_filter_statistics_cannot_decide_prunes_nothing() {
+    let (ctx, _dir) = table(4).await;
+    let plan = physical_plan(&ctx, "SELECT count(*) FROM t WHERE time % 20 = 0").await;
+
+    assert_eq!(count_of(&ctx, &plan).await, 8);
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_statistics"),
+        Some(0)
+    );
+}
+
+/// An equality filter drops a row group whose min/max range holds the value
+/// but whose bloom filter does not.
+#[tokio::test]
+async fn an_equality_filter_prunes_row_groups_by_bloom_filters() {
+    let (ctx, _dir) = table(4).await;
+    // `time` is 10 * i. Row group 1 spans 40..=70, so its statistics keep 45.
+    let plan = physical_plan(&ctx, "SELECT count(*) FROM t WHERE time = 45").await;
+    assert_eq!(count_of(&ctx, &plan).await, 0);
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_statistics"),
+        Some(3)
+    );
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_bloom_filter"),
+        Some(1)
+    );
+
+    // A value in the file keeps its row group.
+    let plan = physical_plan(&ctx, "SELECT count(*) FROM t WHERE time = 50").await;
+    assert_eq!(count_of(&ctx, &plan).await, 1);
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_bloom_filter"),
+        Some(0)
+    );
 }
 
 // ── statistics ──────────────────────────────────────────────────────────────
