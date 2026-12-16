@@ -22,6 +22,7 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 futures = { workspace = true }
+moka = { workspace = true }
 tracing = { workspace = true }
 
 beacon-common = { path = "../../beacon-common" }

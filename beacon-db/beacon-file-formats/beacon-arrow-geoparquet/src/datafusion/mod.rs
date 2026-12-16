@@ -25,6 +25,7 @@ use object_store::{ObjectMeta, ObjectStore};
 use crate::datafusion::source::GeoParquetSource;
 
 pub use geometry::WriteGeometry;
+pub use reader::GeoParquetFileCache;
 
 mod bbox;
 mod geometry;
@@ -228,10 +229,12 @@ impl FileFormat for GeoParquetFormat {
     ) -> datafusion::error::Result<SchemaRef> {
         // Read the GeoArrow schema of each file at the same time. Then merge the
         // schemas into one. The plain Parquet format does the same.
+        let file_cache = GeoParquetFileCache::of_session(state.config());
         let schemas = stream::iter(objects.iter().cloned())
             .map(|object| {
                 let store = Arc::clone(store);
-                async move { reader::fetch_schema(store, object).await }
+                let file_cache = Arc::clone(&file_cache);
+                async move { file_cache.fetch_schema(store, object).await }
             })
             .buffered(file_open_parallelism())
             .try_collect::<Vec<_>>()
@@ -290,7 +293,8 @@ impl FileFormat for GeoParquetFormat {
         let projection = conf.file_source().projection().cloned();
         let source = GeoParquetSource::new(table_schema)
             .with_projection(projection)
-            .with_type_widening(Arc::clone(&session_widening(state).strategy));
+            .with_type_widening(Arc::clone(&session_widening(state).strategy))
+            .with_file_cache(GeoParquetFileCache::of_session(state.config()));
 
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
@@ -508,7 +512,8 @@ mod tests {
         let path = Path::from("test.geoparquet");
         let object = put_fixture(&store, &path).await;
 
-        let table_schema = reader::fetch_schema(object_store.clone(), object.clone())
+        let table_schema = GeoParquetFileCache::new()
+            .fetch_schema(object_store.clone(), object.clone())
             .await
             .expect("schema");
         let ts = TableSchema::from_file_schema(table_schema);
@@ -565,7 +570,9 @@ mod tests {
         let path = Path::from("test.geoparquet");
         let object = put_fixture(&store, &path).await;
 
-        let file_schema = reader::fetch_schema(object_store.clone(), object.clone())
+        let file_cache = Arc::new(GeoParquetFileCache::new());
+        let file_schema = file_cache
+            .fetch_schema(object_store.clone(), object.clone())
             .await
             .expect("schema");
         // Project to the `id` column only — geometry should be dropped.
@@ -581,6 +588,7 @@ mod tests {
             file_schema.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
+            file_cache,
         );
         let stream = opener
             .open(PartitionedFile::from(object))
@@ -838,7 +846,9 @@ mod tests {
             .unwrap();
         let object = store.head(&path).await.unwrap();
 
-        let inferred = reader::fetch_schema(object_store.clone(), object.clone())
+        let file_cache = Arc::new(GeoParquetFileCache::new());
+        let inferred = file_cache
+            .fetch_schema(object_store.clone(), object.clone())
             .await
             .expect("plain parquet should infer a schema");
         assert!(inferred.field_with_name("id").is_ok());
@@ -853,6 +863,7 @@ mod tests {
             inferred.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
+            file_cache,
         );
         let stream = opener
             .open(PartitionedFile::from(object))
