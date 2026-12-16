@@ -125,10 +125,13 @@ impl GeoParquetOpener {
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
     ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
-        let mut builder = reader::stream_builder(object_store, &object).await?;
+        // The file's footer, decoded once and shared by every partition of the scan.
+        let file = reader::open_file(Arc::clone(&object_store), object.clone()).await?;
+        let mut builder = file.stream_builder(object_store, &object);
         // Full GeoArrow schema of this file (geometry decoded to native types),
         // and the `geo` metadata it came from. A plain Parquet file has none.
-        let (file_schema, geo_meta) = reader::geo_schema(&builder)?;
+        let file_schema = Arc::clone(file.schema());
+        let geo_meta = file.geo().cloned();
 
         // Select only the columns the scan asked for, so the reader never
         // decodes a column nobody reads. A column this file lacks is skipped
