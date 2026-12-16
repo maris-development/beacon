@@ -4,7 +4,7 @@
 //! each plan line. Beacon shows the nearest names in the error, and the first names
 //! of a column list in a plan.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

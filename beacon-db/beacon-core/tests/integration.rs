@@ -65,3 +65,4 @@ mod table_name_case;
 mod table_statistics;
 mod tables_store_lock_release;
 mod wide_scan_planning;
+mod wide_table_output;
