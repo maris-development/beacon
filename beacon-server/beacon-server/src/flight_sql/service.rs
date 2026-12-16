@@ -447,10 +447,10 @@ impl FlightSqlService for BeaconFlightSqlService {
         let auth = self.authenticator.authorize_request(&request).await?;
         let empty_schema = encode_schema(&Schema::empty())?;
 
-        // A statement with a side effect does not run here. The update call runs it one time.
-        let has_side_effect =
-            is_ddl(&query.query) || is_write(&query.query) || is_user_statement(&query.query);
-        let dataset_schema = if has_side_effect {
+        // DDL statements have no result schema and must not be executed here — executing to
+        // infer the schema would cause a double-execution when do_put_prepared_statement_update
+        // runs the statement for real (e.g. CREATE EXTERNAL TABLE would be created twice).
+        let dataset_schema = if is_ddl(&query.query) || is_user_statement(&query.query) {
             empty_schema.clone()
         } else {
             let stream = self
@@ -493,17 +493,6 @@ fn is_ddl(sql: &str) -> bool {
         || upper.starts_with("DROP ")
         || upper.starts_with("ALTER ")
         || upper.starts_with("TRUNCATE ")
-}
-
-/// Whether `sql` is a statement that writes data or changes the plugins.
-fn is_write(sql: &str) -> bool {
-    let upper = sql.trim_start().to_ascii_uppercase();
-    upper.starts_with("INSERT ")
-        || upper.starts_with("UPDATE ")
-        || upper.starts_with("DELETE ")
-        || upper.starts_with("COPY ")
-        || upper.starts_with("INSTALL ")
-        || upper.starts_with("UNINSTALL ")
 }
 
 /// Whether `sql` is a statement that manages users or roles, such as `GRANT`.
