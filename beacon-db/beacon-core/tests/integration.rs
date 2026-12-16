@@ -55,6 +55,7 @@ mod redb_tables;
 mod resource_limits;
 mod runtime_config;
 mod schema_functions;
+mod spatial_join;
 mod sql_functions;
 mod storage_configurability;
 mod system_schema;
