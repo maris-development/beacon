@@ -6,7 +6,7 @@
 //! renders the full definition (options as JSON), so this is API surface the
 //! admin endpoints translate straight to JSON.
 
-mod common;
+use crate::common;
 
 use common::{column_strings, runtime, scalar_i64, total_rows, write_file};
 use datafusion::arrow::array::UInt64Array;

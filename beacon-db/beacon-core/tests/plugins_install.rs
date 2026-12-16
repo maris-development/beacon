@@ -1,6 +1,6 @@
 //! `INSTALL` and `UNINSTALL` of function plugins from `file://` sources.
 
-mod common;
+use crate::common;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

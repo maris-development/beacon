@@ -4,7 +4,7 @@
 //! Each test deserializes a JSON value exactly as an HTTP client would post it,
 //! so the serde surface (untagged variants, aliases) is under test too.
 
-mod common;
+use crate::common;
 
 use arrow::array::Int64Array;
 use arrow::record_batch::RecordBatch;

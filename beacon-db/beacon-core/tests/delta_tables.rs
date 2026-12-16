@@ -2,7 +2,7 @@
 //! (`Runtime::run_query`): the `read_delta()` table function, `CREATE EXTERNAL
 //! TABLE ... STORED AS DELTA`, `INSERT INTO`, time travel, and `DROP TABLE`.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -6,7 +6,7 @@
 //! server to its half of that contract: the app root ends in a slash, and every
 //! file below it answers under the configured prefix.
 
-mod common;
+use crate::common;
 
 use ::axum::{
     body::{to_bytes, Body},

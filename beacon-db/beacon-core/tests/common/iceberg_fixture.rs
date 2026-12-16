@@ -9,7 +9,7 @@
 //! reading it from the datasets directory exercises the path rebasing that makes
 //! a relocated (or S3-hosted) table readable at all.
 
-#![allow(dead_code)] // each test binary uses a different subset of these helpers.
+#![allow(dead_code)] // each test module uses a different subset of these helpers.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

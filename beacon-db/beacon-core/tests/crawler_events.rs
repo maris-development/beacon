@@ -14,7 +14,7 @@
 //! It is deliberately distinct from `crawler_scheduled.rs`, which exercises an
 //! explicit SQL `'schedule'` rather than the event-driven fallback path.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

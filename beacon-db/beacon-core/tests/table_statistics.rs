@@ -4,7 +4,7 @@
 //! fills its statistics, a scan prunes on them, `table_statistics()` shows them,
 //! and `DROP TABLE` deletes them. `ANALYZE FILES` starts a refresh in the background.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -5,7 +5,7 @@
 //! The NetCDF variant has its own test (`explain_analyze_external_netcdf`); this
 //! file covers the listing-based formats and the drop/re-register lifecycle.
 
-mod common;
+use crate::common;
 
 use common::{runtime, scalar_i64, total_rows, write_file};
 

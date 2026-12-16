@@ -1,7 +1,7 @@
 //! Native function plugins: load through datafusion-ffi, survive a restart, and
 //! refuse a wrong ABI, a panic and an alias collision.
 
-mod common;
+use crate::common;
 
 use arrow::array::{Array, Float64Array, StringArray};
 use arrow::record_batch::RecordBatch;

@@ -1,6 +1,6 @@
 //! The schema merge rule of an external table: its own `type_widening` keys, or the rule of the runtime.
 
-mod common;
+use crate::common;
 
 use beacon_type_widening::TypeConflict;
 use common::{column_strings, runtime, runtime_with, write_file, TestRuntime};

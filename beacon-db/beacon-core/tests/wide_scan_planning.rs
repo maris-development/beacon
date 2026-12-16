@@ -7,7 +7,7 @@
 //! that reason, and this test pins the order: the query below repeats `abs(c0)`
 //! after simplification and has to plan in well under a minute.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;

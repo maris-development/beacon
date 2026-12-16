@@ -4,7 +4,7 @@
 //! This drives `run_query_to_file` -> `Output::parse` -> `QueryOutputFile` end to
 //! end — the temp-output-file path — which no other test currently exercises.
 
-mod common;
+use crate::common;
 
 use beacon_core::query::Query;
 use beacon_core::query_result::QueryOutput;

@@ -5,7 +5,7 @@
 //! dataset listing endpoints are built on, so this file is what guarantees the
 //! listing (and its pagination contract) keeps working.
 
-mod common;
+use crate::common;
 
 use common::{column_strings, runtime, scalar_i64, total_rows, write_file, TestRuntime};
 

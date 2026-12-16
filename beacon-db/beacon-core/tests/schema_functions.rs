@@ -2,7 +2,7 @@
 //! per column) without scanning its data. One is registered for every `read_*`
 //! file-format reader (`read_parquet` -> `read_parquet_schema`, etc.).
 
-mod common;
+use crate::common;
 
 use common::{column_strings, runtime, scalar_i64, total_rows, write_file, TestRuntime};
 
