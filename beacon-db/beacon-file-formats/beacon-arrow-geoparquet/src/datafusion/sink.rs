@@ -621,7 +621,11 @@ mod tests {
             .await
             .expect("output object should exist");
         let read_schema = crate::datafusion::GeoParquetFileCache::new()
-            .fetch_schema(object_store.clone(), meta)
+            .fetch_schema(
+                object_store.clone(),
+                meta,
+                crate::datafusion::ViewTypes::default(),
+            )
             .await
             .expect("written file should be readable as GeoParquet");
         let geometry = read_schema

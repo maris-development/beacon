@@ -24,7 +24,7 @@ use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use crate::datafusion::{
     bbox::{self, QueryBox},
     opener::GeoParquetOpener,
-    reader::GeoParquetFileCache,
+    reader::{GeoParquetFileCache, ViewTypes},
 };
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::apply_expression_roots;
@@ -62,6 +62,8 @@ pub struct GeoParquetSource {
     /// The decoded footers of the engine. The format sets it from the session
     /// when it plans.
     file_cache: Arc<GeoParquetFileCache>,
+    /// The string and binary columns that read as view types.
+    view_types: ViewTypes,
 }
 
 impl GeoParquetSource {
@@ -75,7 +77,14 @@ impl GeoParquetSource {
             predicate: None,
             type_widening: Arc::new(DefaultArrowTypeWidening::new()),
             file_cache: Arc::new(GeoParquetFileCache::new()),
+            view_types: ViewTypes::default(),
         }
+    }
+
+    /// The same source, with the view mode of the table.
+    pub fn with_view_types(mut self, view_types: ViewTypes) -> Self {
+        self.view_types = view_types;
+        self
     }
 
     /// The same source, with the footer cache of the engine.
@@ -136,6 +145,7 @@ impl FileSource for GeoParquetSource {
             &self.execution_plan_metrics,
             scan_adapter_factory(base_config, self.type_widening.as_ref()),
             Arc::clone(&self.file_cache),
+            self.view_types,
         )) as Arc<dyn FileOpener>;
 
         ProjectionOpener::try_new(self.projection.clone(), opener, file_schema)

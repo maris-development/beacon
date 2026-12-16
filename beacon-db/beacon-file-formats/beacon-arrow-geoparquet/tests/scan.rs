@@ -721,6 +721,120 @@ async fn infer_stats_reports_a_range_per_plain_column() {
     assert_eq!(range("geometry"), (None, None));
 }
 
+// ── view types ──────────────────────────────────────────────────────────────
+
+/// A file with a `large_string`, a `string` and a `binary` column, and WKB points.
+fn write_string_fixture(path: &std::path::Path) {
+    let mut wkb = arrow::array::BinaryBuilder::new();
+    for i in 0..3 {
+        let mut point = vec![1u8];
+        point.extend_from_slice(&1u32.to_le_bytes());
+        point.extend_from_slice(&(i as f64).to_le_bytes());
+        point.extend_from_slice(&(i as f64).to_le_bytes());
+        wkb.append_value(point);
+    }
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("platform", DataType::LargeUtf8, true),
+        Field::new("kind", DataType::Utf8, true),
+        Field::new("blob", DataType::Binary, true),
+        Field::new("geometry", DataType::Binary, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(arrow::array::LargeStringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+            Arc::new(arrow::array::StringArray::from(vec!["x", "y", "z"])),
+            Arc::new(arrow::array::BinaryArray::from(vec![
+                b"1".as_ref(),
+                b"2".as_ref(),
+                b"3".as_ref(),
+            ])),
+            Arc::new(wkb.finish()),
+        ],
+    )
+    .unwrap();
+    let geo = serde_json::json!({
+        "version": "1.1.0",
+        "primary_column": "geometry",
+        "columns": {"geometry": {"encoding": "WKB", "geometry_types": ["Point"]}}
+    });
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.append_key_value_metadata(parquet::file::metadata::KeyValue::new(
+        "geo".to_string(),
+        geo.to_string(),
+    ));
+    writer.finish().unwrap();
+}
+
+/// The column types and the `kind` of row `platform = 'b'` under `force_view_types`.
+async fn read_with_view_types(force: Option<bool>) -> (Vec<DataType>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    write_string_fixture(&dir.path().join("part-0.geoparquet"));
+    let ctx = SessionContext::new();
+    let format = Arc::new(GeoParquetFormat::new(GeoParquetOptions {
+        force_view_types: force,
+        ..Default::default()
+    }));
+    let options = ListingOptions::new(format).with_file_extension(".geoparquet");
+    let url = ListingTableUrl::parse(dir.path().to_str().unwrap()).unwrap();
+    let schema = options.infer_schema(&ctx.state(), &url).await.unwrap();
+    let config = ListingTableConfig::new(url)
+        .with_listing_options(options)
+        .with_schema(schema);
+    ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+        .unwrap();
+
+    let batch = one_batch(
+        query(
+            &ctx,
+            "SELECT platform, kind, blob, geometry FROM t WHERE platform = 'b'",
+        )
+        .await,
+    );
+    assert_eq!(batch.num_rows(), 1);
+    let mut types = Vec::new();
+    for field in batch.schema().fields() {
+        types.push(field.data_type().clone());
+    }
+    let kind = arrow::util::display::array_value_to_string(batch.column(1), 0).unwrap();
+    (types, kind)
+}
+
+/// Without the option, only the `large_string` column reads as a view.
+#[tokio::test]
+async fn the_default_reads_large_strings_as_views() {
+    let (types, kind) = read_with_view_types(None).await;
+    assert_eq!(types[0], DataType::Utf8View);
+    assert_eq!(types[1], DataType::Utf8);
+    assert_eq!(types[2], DataType::Binary);
+    assert!(matches!(types[3], DataType::Struct(_)), "{:?}", types[3]);
+    assert_eq!(kind, "y");
+}
+
+/// `force_view_types = true` reads strings and binaries as views. Geometry still decodes.
+#[tokio::test]
+async fn force_view_types_reads_every_string_and_binary_as_a_view() {
+    let (types, kind) = read_with_view_types(Some(true)).await;
+    assert_eq!(types[0], DataType::Utf8View);
+    assert_eq!(types[1], DataType::Utf8View);
+    assert_eq!(types[2], DataType::BinaryView);
+    assert!(matches!(types[3], DataType::Struct(_)), "{:?}", types[3]);
+    assert_eq!(kind, "y");
+}
+
+/// `force_view_types = false` keeps each file type.
+#[tokio::test]
+async fn force_view_types_false_keeps_the_file_types() {
+    let (types, kind) = read_with_view_types(Some(false)).await;
+    assert_eq!(types[0], DataType::LargeUtf8);
+    assert_eq!(types[1], DataType::Utf8);
+    assert_eq!(types[2], DataType::Binary);
+    assert!(matches!(types[3], DataType::Struct(_)), "{:?}", types[3]);
+    assert_eq!(kind, "y");
+}
+
 // ── plan metrics ────────────────────────────────────────────────────────────
 
 /// The value of a named counter anywhere in `plan`, or `None` if no node has one.

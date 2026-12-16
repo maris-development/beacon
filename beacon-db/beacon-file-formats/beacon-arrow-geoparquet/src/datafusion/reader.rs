@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow::datatypes::SchemaRef;
+use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionConfig;
 use datafusion_datasource_parquet::metadata::DFParquetMetadata;
@@ -37,6 +37,32 @@ const FILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A file that no query opened for this long leaves the cache.
 const FILE_CACHE_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// The string and binary columns of a file that read as view types.
+///
+/// The modes and the default are the same as for the Parquet format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ViewTypes {
+    /// `LargeUtf8` reads as `Utf8View`. Every other column keeps its type.
+    #[default]
+    LargeStrings,
+    /// Each string column reads as `Utf8View`, and each binary column that is
+    /// not a geometry column as `BinaryView`.
+    All,
+    /// Each column keeps its file type.
+    Off,
+}
+
+impl ViewTypes {
+    /// The name of this mode in the schema cache key.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            ViewTypes::LargeStrings => "large_strings",
+            ViewTypes::All => "all",
+            ViewTypes::Off => "off",
+        }
+    }
+}
 
 /// One file's decoded footer, with the GeoArrow schema and `geo` metadata derived from it.
 #[derive(Debug)]
@@ -69,7 +95,7 @@ impl OpenedFile {
     }
 }
 
-/// Identifies one version of one file in one store.
+/// Identifies one version of one file in one store, read with one view mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FileKey {
     /// The store's display name, so equal paths in two stores do not collide.
@@ -78,16 +104,19 @@ struct FileKey {
     size: u64,
     modified_micros: i64,
     e_tag: Option<String>,
+    /// The view mode changes the decoded schema, so each mode has its own entry.
+    view_types: ViewTypes,
 }
 
 impl FileKey {
-    fn new(object_store: &dyn ObjectStore, object: &ObjectMeta) -> Self {
+    fn new(object_store: &dyn ObjectStore, object: &ObjectMeta, view_types: ViewTypes) -> Self {
         Self {
             store: object_store.to_string(),
             location: object.location.clone(),
             size: object.size,
             modified_micros: object.last_modified.timestamp_micros(),
             e_tag: object.e_tag.clone(),
+            view_types,
         }
     }
 }
@@ -144,9 +173,10 @@ impl GeoParquetFileCache {
         &self,
         object_store: Arc<dyn ObjectStore>,
         object: ObjectMeta,
+        view_types: ViewTypes,
     ) -> Result<Arc<OpenedFile>> {
-        let key = FileKey::new(object_store.as_ref(), &object);
-        let decode = decode_file(object_store, object);
+        let key = FileKey::new(object_store.as_ref(), &object, view_types);
+        let decode = decode_file(object_store, object, view_types);
         match self.files.try_get_with(key, decode).await {
             Ok(file) => Ok(file),
             Err(e) => Err(DataFusionError::Shared(e)),
@@ -160,8 +190,9 @@ impl GeoParquetFileCache {
         &self,
         object_store: Arc<dyn ObjectStore>,
         object: ObjectMeta,
+        view_types: ViewTypes,
     ) -> Result<SchemaRef> {
-        let file = self.open_file(object_store, object).await?;
+        let file = self.open_file(object_store, object, view_types).await?;
         Ok(Arc::clone(file.schema()))
     }
 }
@@ -169,25 +200,106 @@ impl GeoParquetFileCache {
 async fn decode_file(
     object_store: Arc<dyn ObjectStore>,
     object: ObjectMeta,
+    view_types: ViewTypes,
 ) -> Result<Arc<OpenedFile>> {
-    let metadata = DFParquetMetadata::new(object_store.as_ref(), &object)
+    let footer = DFParquetMetadata::new(object_store.as_ref(), &object)
         .with_page_index_policy(Some(PageIndexPolicy::Skip))
         .fetch_metadata()
         .await?;
-    let metadata = match ArrowReaderMetadata::try_new(metadata, ArrowReaderOptions::new()) {
-        Ok(metadata) => metadata,
-        Err(e) => return Err(DataFusionError::External(Box::new(e))),
-    };
+    let metadata = arrow_metadata(Arc::clone(&footer), ArrowReaderOptions::new())?;
+    let builder = builder_over(Arc::clone(&object_store), &object, &metadata);
+    let (schema, geo) = geo_schema(&builder)?;
 
-    let reader =
-        ParquetObjectReader::new(object_store, object.location.clone()).with_file_size(object.size);
-    let builder = ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone());
+    // The reader decodes straight into the view types, so no cast follows the read.
+    let Some(views) = view_schema(metadata.schema(), view_types, geo.as_ref()) else {
+        return Ok(Arc::new(OpenedFile {
+            metadata,
+            schema,
+            geo,
+        }));
+    };
+    let metadata = arrow_metadata(footer, ArrowReaderOptions::new().with_schema(views))?;
+    let builder = builder_over(object_store, &object, &metadata);
     let (schema, geo) = geo_schema(&builder)?;
     Ok(Arc::new(OpenedFile {
         metadata,
         schema,
         geo,
     }))
+}
+
+fn arrow_metadata(
+    footer: Arc<parquet::file::metadata::ParquetMetaData>,
+    options: ArrowReaderOptions,
+) -> Result<ArrowReaderMetadata> {
+    match ArrowReaderMetadata::try_new(footer, options) {
+        Ok(metadata) => Ok(metadata),
+        Err(e) => Err(DataFusionError::External(Box::new(e))),
+    }
+}
+
+fn builder_over(
+    object_store: Arc<dyn ObjectStore>,
+    object: &ObjectMeta,
+    metadata: &ArrowReaderMetadata,
+) -> GeoStreamBuilder {
+    let reader =
+        ParquetObjectReader::new(object_store, object.location.clone()).with_file_size(object.size);
+    ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone())
+}
+
+/// `schema` with the top-level columns that `view_types` selects read as view
+/// types, or `None` when no column changes.
+fn view_schema(
+    schema: &SchemaRef,
+    view_types: ViewTypes,
+    geo: Option<&GeoParquetMetadata>,
+) -> Option<SchemaRef> {
+    let mut changed = false;
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    for field in schema.fields() {
+        match view_type(field, view_types, geo) {
+            Some(data_type) => {
+                changed = true;
+                fields.push(Arc::new(field.as_ref().clone().with_data_type(data_type)));
+            }
+            None => fields.push(Arc::clone(field)),
+        }
+    }
+    if !changed {
+        return None;
+    }
+    Some(Arc::new(Schema::new_with_metadata(
+        fields,
+        schema.metadata().clone(),
+    )))
+}
+
+/// The view type `field` reads as under `view_types`, or `None` when it keeps its type.
+///
+/// A geometry column keeps `Binary`, because WKB geometry decodes from it.
+fn view_type(
+    field: &Field,
+    view_types: ViewTypes,
+    geo: Option<&GeoParquetMetadata>,
+) -> Option<DataType> {
+    match (view_types, field.data_type()) {
+        (ViewTypes::Off, _) => None,
+        (_, DataType::LargeUtf8) => Some(DataType::Utf8View),
+        (ViewTypes::All, DataType::Utf8) => Some(DataType::Utf8View),
+        (ViewTypes::All, DataType::Binary | DataType::LargeBinary) => {
+            let geometry = match geo {
+                Some(geo) => geo.columns.contains_key(field.name()),
+                None => false,
+            };
+            if geometry {
+                None
+            } else {
+                Some(DataType::BinaryView)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The output schema together with the `geo` metadata it was derived from.
@@ -237,7 +349,7 @@ mod tests {
         store: Arc<dyn ObjectStore>,
         object: ObjectMeta,
     ) -> Result<Arc<OpenedFile>> {
-        cache.open_file(store, object).await
+        cache.open_file(store, object, ViewTypes::default()).await
     }
 
     /// Scan partitions open the same file at the same time. They must share one decode.
@@ -281,7 +393,10 @@ mod tests {
         let object = store.head(&Path::from("c.parquet")).await.unwrap();
 
         let cache = GeoParquetFileCache::new();
-        let file = cache.open_file(Arc::clone(&store), object).await.unwrap();
+        let file = cache
+            .open_file(Arc::clone(&store), object, ViewTypes::default())
+            .await
+            .unwrap();
         assert!(file.metadata.metadata().offset_index().is_none());
     }
 
@@ -297,10 +412,13 @@ mod tests {
         let first = GeoParquetFileCache::new();
         let second = GeoParquetFileCache::new();
         let a = first
-            .open_file(Arc::clone(&store), object.clone())
+            .open_file(Arc::clone(&store), object.clone(), ViewTypes::default())
             .await
             .unwrap();
-        let b = second.open_file(Arc::clone(&store), object).await.unwrap();
+        let b = second
+            .open_file(Arc::clone(&store), object, ViewTypes::default())
+            .await
+            .unwrap();
         assert!(!Arc::ptr_eq(&a, &b), "each cache decodes on its own");
     }
 
@@ -333,12 +451,12 @@ mod tests {
         let first = store.head(&location).await.unwrap();
         let cache = GeoParquetFileCache::new();
         let before = cache
-            .open_file(Arc::clone(&store), first.clone())
+            .open_file(Arc::clone(&store), first.clone(), ViewTypes::default())
             .await
             .unwrap();
 
         let again = cache
-            .open_file(Arc::clone(&store), first.clone())
+            .open_file(Arc::clone(&store), first.clone(), ViewTypes::default())
             .await
             .unwrap();
         assert!(
@@ -351,7 +469,111 @@ mod tests {
         let mut changed = store.head(&location).await.unwrap();
         // A rewrite in the same microsecond keeps the time, so force a new tag.
         changed.e_tag = Some(format!("{:?}-new", changed.e_tag));
-        let after = cache.open_file(Arc::clone(&store), changed).await.unwrap();
+        let after = cache
+            .open_file(Arc::clone(&store), changed, ViewTypes::default())
+            .await
+            .unwrap();
         assert!(!Arc::ptr_eq(&before, &after), "a new version decodes again");
+    }
+
+    /// A schema with each string and binary type, and a WKB geometry column.
+    fn mixed_schema() -> SchemaRef {
+        Arc::new(Schema::new(vec![
+            Field::new("large", DataType::LargeUtf8, true),
+            Field::new("small", DataType::Utf8, false),
+            Field::new("blob", DataType::Binary, true),
+            Field::new("geometry", DataType::Binary, true),
+            Field::new("n", DataType::Int64, false),
+        ]))
+    }
+
+    /// `geo` metadata that names `geometry` as a WKB column.
+    fn geo_with_geometry() -> GeoParquetMetadata {
+        serde_json::from_str(
+            r#"{"version":"1.1.0","primary_column":"geometry",
+                "columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#,
+        )
+        .unwrap()
+    }
+
+    /// The data types of `schema`, in order.
+    fn types_of(schema: &SchemaRef) -> Vec<DataType> {
+        let mut types = Vec::new();
+        for field in schema.fields() {
+            types.push(field.data_type().clone());
+        }
+        types
+    }
+
+    #[test]
+    fn the_default_reads_only_large_strings_as_views() {
+        let geo = geo_with_geometry();
+        let views = view_schema(&mixed_schema(), ViewTypes::LargeStrings, Some(&geo))
+            .expect("the large string changes");
+        assert_eq!(
+            types_of(&views),
+            vec![
+                DataType::Utf8View,
+                DataType::Utf8,
+                DataType::Binary,
+                DataType::Binary,
+                DataType::Int64,
+            ]
+        );
+        assert!(views.field(0).is_nullable());
+    }
+
+    #[test]
+    fn all_reads_strings_and_binaries_as_views_but_not_geometry() {
+        let geo = geo_with_geometry();
+        let views = view_schema(&mixed_schema(), ViewTypes::All, Some(&geo))
+            .expect("the string and binary columns change");
+        assert_eq!(
+            types_of(&views),
+            vec![
+                DataType::Utf8View,
+                DataType::Utf8View,
+                DataType::BinaryView,
+                DataType::Binary,
+                DataType::Int64,
+            ]
+        );
+    }
+
+    #[test]
+    fn off_keeps_every_type() {
+        let geo = geo_with_geometry();
+        assert!(view_schema(&mixed_schema(), ViewTypes::Off, Some(&geo)).is_none());
+    }
+
+    /// Each view mode has its own cache entry, with its own schema.
+    #[tokio::test]
+    async fn each_view_mode_has_its_own_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow::array::StringArray::from(vec!["a", "b"]))],
+        )
+        .unwrap();
+        let file = std::fs::File::create(dir.path().join("e.parquet")).unwrap();
+        let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+        let object = store.head(&Path::from("e.parquet")).await.unwrap();
+
+        let cache = GeoParquetFileCache::new();
+        let plain = cache
+            .fetch_schema(Arc::clone(&store), object.clone(), ViewTypes::LargeStrings)
+            .await
+            .unwrap();
+        let views = cache
+            .fetch_schema(Arc::clone(&store), object, ViewTypes::All)
+            .await
+            .unwrap();
+        assert_eq!(plain.field(0).data_type(), &DataType::Utf8);
+        assert_eq!(views.field(0).data_type(), &DataType::Utf8View);
     }
 }
