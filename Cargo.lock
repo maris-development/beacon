@@ -4147,7 +4147,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "datafusion",
  "datafusion-spatial-kernels",
@@ -4160,7 +4160,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial-kernels"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -4181,7 +4181,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial-udf"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",

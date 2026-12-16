@@ -38,6 +38,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Changed
 
+- **Short errors and plans for wide tables.** An unknown column in a query on an input with more
+  than 20 columns gives a short error. The error shows the unknown name, at most 5 near names and
+  the column count. Before, the error showed each column name. `EXPLAIN`, `EXPLAIN ANALYZE`,
+  `/api/explain-query`, `/api/explain-analyze-query` and the stored query metrics show the first
+  20 items of a long column list in a plan, then `… (N more)`. The column lists are the
+  projection of a scan and the expressions of a projection. All other lists stay complete.
+  `EXPLAIN VERBOSE` shows the full plans.
 - **`DESCRIBE` is a read for each caller.** `DESCRIBE <table>` and `DESCRIBE <query>` need the
   grants that a `SELECT` of the table or the query needs. With grant enforcement on, `DESCRIBE`
   was for the super-user only. The result columns and values do not change. A `DESCRIBE` inside
