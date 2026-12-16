@@ -24,6 +24,7 @@ use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 use crate::datafusion::{
     bbox::{self, QueryBox},
     opener::GeoParquetOpener,
+    reader::GeoParquetFileCache,
 };
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::apply_expression_roots;
@@ -58,6 +59,9 @@ pub struct GeoParquetSource {
     /// null when the scan config holds no adapter. The format sets it from the
     /// session when it plans.
     type_widening: Arc<dyn ArrowTypeWideningStrategy>,
+    /// The decoded footers of the engine. The format sets it from the session
+    /// when it plans.
+    file_cache: Arc<GeoParquetFileCache>,
 }
 
 impl GeoParquetSource {
@@ -70,7 +74,14 @@ impl GeoParquetSource {
             query_box: None,
             predicate: None,
             type_widening: Arc::new(DefaultArrowTypeWidening::new()),
+            file_cache: Arc::new(GeoParquetFileCache::new()),
         }
+    }
+
+    /// The same source, with the footer cache of the engine.
+    pub fn with_file_cache(mut self, file_cache: Arc<GeoParquetFileCache>) -> Self {
+        self.file_cache = file_cache;
+        self
     }
 
     /// The same source, with the merge rule of the session.
@@ -124,6 +135,7 @@ impl FileSource for GeoParquetSource {
             Arc::clone(file_schema),
             &self.execution_plan_metrics,
             scan_adapter_factory(base_config, self.type_widening.as_ref()),
+            Arc::clone(&self.file_cache),
         )) as Arc<dyn FileOpener>;
 
         ProjectionOpener::try_new(self.projection.clone(), opener, file_schema)

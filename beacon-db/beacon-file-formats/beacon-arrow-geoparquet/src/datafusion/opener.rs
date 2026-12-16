@@ -22,11 +22,12 @@ use object_store::{ObjectMeta, ObjectStore};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowPredicate, RowFilter};
 
+use crate::datafusion::bbox::QueryBox;
 use crate::datafusion::pruning::{
     prune_by_bloom_filters, prune_by_statistics, statistics_predicate,
 };
+use crate::datafusion::reader::GeoParquetFileCache;
 use crate::datafusion::row_filter::{BoxPredicate, column_filter_steps};
-use crate::datafusion::{bbox::QueryBox, reader};
 
 /// What the bounding box pruning did, for `EXPLAIN ANALYZE`.
 #[derive(Debug, Clone)]
@@ -86,6 +87,8 @@ pub struct GeoParquetOpener {
     bbox_metrics: BboxMetrics,
     /// The expression adapter of the scan config. It maps each file.
     adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
+    /// The decoded footers of the engine that runs the scan.
+    file_cache: Arc<GeoParquetFileCache>,
 }
 
 impl GeoParquetOpener {
@@ -99,6 +102,7 @@ impl GeoParquetOpener {
         logical_file_schema: SchemaRef,
         metrics: &ExecutionPlanMetricsSet,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
+        file_cache: Arc<GeoParquetFileCache>,
     ) -> Self {
         Self {
             object_store,
@@ -109,6 +113,7 @@ impl GeoParquetOpener {
             logical_file_schema,
             bbox_metrics: BboxMetrics::new(metrics),
             adapter_factory,
+            file_cache,
         }
     }
 
@@ -124,9 +129,12 @@ impl GeoParquetOpener {
         logical_file_schema: SchemaRef,
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
+        file_cache: Arc<GeoParquetFileCache>,
     ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
         // The file's footer, decoded once and shared by every partition of the scan.
-        let file = reader::open_file(Arc::clone(&object_store), object.clone()).await?;
+        let file = file_cache
+            .open_file(Arc::clone(&object_store), object.clone())
+            .await?;
         let mut builder = file.stream_builder(object_store, &object);
         // Full GeoArrow schema of this file (geometry decoded to native types),
         // and the `geo` metadata it came from. A plain Parquet file has none.
@@ -308,6 +316,7 @@ impl FileOpener for GeoParquetOpener {
             Arc::clone(&self.logical_file_schema),
             self.bbox_metrics.clone(),
             Arc::clone(&self.adapter_factory),
+            Arc::clone(&self.file_cache),
         )
         .boxed();
 

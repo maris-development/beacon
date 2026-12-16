@@ -5,11 +5,12 @@
 //! crate's [`GeoParquetReaderBuilder`] extension so geometry columns described
 //! in the file's `geo` metadata are decoded to their native GeoArrow type.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::datatypes::SchemaRef;
 use datafusion::error::{DataFusionError, Result};
+use datafusion::prelude::SessionConfig;
 use datafusion_datasource_parquet::metadata::DFParquetMetadata;
 use geoarrow_schema::CoordType;
 use geoparquet::metadata::GeoParquetMetadata;
@@ -31,7 +32,7 @@ pub(crate) const COORD_TYPE: CoordType = CoordType::Separated;
 /// The concrete async Parquet reader builder used throughout this crate.
 pub(crate) type GeoStreamBuilder = ParquetRecordBatchStreamBuilder<ParquetObjectReader>;
 
-/// Upper bound for the decoded file metadata the process keeps.
+/// Upper bound for the decoded file metadata one cache keeps.
 const FILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A file that no query opened for this long leaves the cache.
@@ -97,33 +98,71 @@ fn file_weight(_key: &FileKey, file: &Arc<OpenedFile>) -> u32 {
     u32::try_from(bytes).unwrap_or(u32::MAX)
 }
 
-fn file_cache() -> &'static Cache<FileKey, Arc<OpenedFile>> {
-    static CACHE: OnceLock<Cache<FileKey, Arc<OpenedFile>>> = OnceLock::new();
-    CACHE.get_or_init(build_file_cache)
-}
-
-fn build_file_cache() -> Cache<FileKey, Arc<OpenedFile>> {
-    Cache::builder()
-        .max_capacity(FILE_CACHE_BYTES)
-        .weigher(file_weight)
-        .time_to_idle(FILE_CACHE_IDLE)
-        .build()
-}
-
-/// Open a file's metadata, decoded once per file version for the whole process.
+/// The decoded footers of the GeoParquet files that one engine reads.
 ///
-/// Concurrent callers for the same file wait for one decode, so the partitions
-/// of a scan read and parse the footer once. The page index is not read: on
-/// scans split over many partitions it made the reads slower.
-pub(crate) async fn open_file(
-    object_store: Arc<dyn ObjectStore>,
-    object: ObjectMeta,
-) -> Result<Arc<OpenedFile>> {
-    let key = FileKey::new(object_store.as_ref(), &object);
-    let decode = decode_file(object_store, object);
-    match file_cache().try_get_with(key, decode).await {
-        Ok(file) => Ok(file),
-        Err(e) => Err(DataFusionError::Shared(e)),
+/// An engine registers one cache in its session config, so engines in one
+/// process do not share entries or memory. A session without a registered
+/// cache gets an empty cache for each scan.
+#[derive(Debug)]
+pub struct GeoParquetFileCache {
+    files: Cache<FileKey, Arc<OpenedFile>>,
+}
+
+impl Default for GeoParquetFileCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GeoParquetFileCache {
+    /// A cache of at most 256 MiB of decoded metadata. An entry leaves after
+    /// 10 minutes without use.
+    pub fn new() -> Self {
+        Self {
+            files: Cache::builder()
+                .max_capacity(FILE_CACHE_BYTES)
+                .weigher(file_weight)
+                .time_to_idle(FILE_CACHE_IDLE)
+                .build(),
+        }
+    }
+
+    /// The cache registered in `config`, or a new empty cache when there is none.
+    pub fn of_session(config: &SessionConfig) -> Arc<Self> {
+        match config.get_extension::<Self>() {
+            Some(cache) => cache,
+            None => Arc::new(Self::new()),
+        }
+    }
+
+    /// Open a file's metadata, decoded once per file version.
+    ///
+    /// Concurrent callers for the same file wait for one decode, so the partitions
+    /// of a scan read and parse the footer once. The page index is not read: on
+    /// scans split over many partitions it made the reads slower.
+    pub(crate) async fn open_file(
+        &self,
+        object_store: Arc<dyn ObjectStore>,
+        object: ObjectMeta,
+    ) -> Result<Arc<OpenedFile>> {
+        let key = FileKey::new(object_store.as_ref(), &object);
+        let decode = decode_file(object_store, object);
+        match self.files.try_get_with(key, decode).await {
+            Ok(file) => Ok(file),
+            Err(e) => Err(DataFusionError::Shared(e)),
+        }
+    }
+
+    /// Fetch the GeoArrow output schema for a single object, used for schema
+    /// inference. It reads the file metadata through the cache, so a later scan
+    /// of the same file decodes nothing.
+    pub(crate) async fn fetch_schema(
+        &self,
+        object_store: Arc<dyn ObjectStore>,
+        object: ObjectMeta,
+    ) -> Result<SchemaRef> {
+        let file = self.open_file(object_store, object).await?;
+        Ok(Arc::clone(file.schema()))
     }
 }
 
@@ -169,17 +208,6 @@ fn geo_schema(builder: &GeoStreamBuilder) -> Result<(SchemaRef, Option<GeoParque
     }
 }
 
-/// Fetch the GeoArrow output schema for a single object, used for schema
-/// inference. It reads the file metadata through the cache, so a later scan
-/// of the same file decodes nothing.
-pub(crate) async fn fetch_schema(
-    object_store: Arc<dyn ObjectStore>,
-    object: ObjectMeta,
-) -> Result<SchemaRef> {
-    let file = open_file(object_store, object).await?;
-    Ok(Arc::clone(file.schema()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +231,15 @@ mod tests {
         writer.close().unwrap();
     }
 
+    /// Open `object` through `cache`, as a task can own it.
+    async fn open_in(
+        cache: Arc<GeoParquetFileCache>,
+        store: Arc<dyn ObjectStore>,
+        object: ObjectMeta,
+    ) -> Result<Arc<OpenedFile>> {
+        cache.open_file(store, object).await
+    }
+
     /// Scan partitions open the same file at the same time. They must share one decode.
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_opens_of_one_file_share_one_decode() {
@@ -211,10 +248,15 @@ mod tests {
         let store: Arc<dyn ObjectStore> =
             Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
         let object = store.head(&Path::from("a.parquet")).await.unwrap();
+        let cache = Arc::new(GeoParquetFileCache::new());
 
         let mut opens = Vec::new();
         for _ in 0..24 {
-            opens.push(tokio::spawn(open_file(Arc::clone(&store), object.clone())));
+            opens.push(tokio::spawn(open_in(
+                Arc::clone(&cache),
+                Arc::clone(&store),
+                object.clone(),
+            )));
         }
         let mut files = Vec::new();
         for open in opens {
@@ -238,8 +280,45 @@ mod tests {
             Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
         let object = store.head(&Path::from("c.parquet")).await.unwrap();
 
-        let file = open_file(Arc::clone(&store), object).await.unwrap();
+        let cache = GeoParquetFileCache::new();
+        let file = cache.open_file(Arc::clone(&store), object).await.unwrap();
         assert!(file.metadata.metadata().offset_index().is_none());
+    }
+
+    /// Two engines in one process keep their own entries.
+    #[tokio::test]
+    async fn two_caches_do_not_share_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(&dir.path().join("d.parquet"));
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+        let object = store.head(&Path::from("d.parquet")).await.unwrap();
+
+        let first = GeoParquetFileCache::new();
+        let second = GeoParquetFileCache::new();
+        let a = first
+            .open_file(Arc::clone(&store), object.clone())
+            .await
+            .unwrap();
+        let b = second.open_file(Arc::clone(&store), object).await.unwrap();
+        assert!(!Arc::ptr_eq(&a, &b), "each cache decodes on its own");
+    }
+
+    /// A session returns its registered cache, and a new one when it has none.
+    #[test]
+    fn a_session_returns_its_registered_cache() {
+        let cache = Arc::new(GeoParquetFileCache::new());
+        let config = SessionConfig::new().with_extension(Arc::clone(&cache));
+        assert!(Arc::ptr_eq(
+            &GeoParquetFileCache::of_session(&config),
+            &cache
+        ));
+
+        let bare = SessionConfig::new();
+        assert!(!Arc::ptr_eq(
+            &GeoParquetFileCache::of_session(&bare),
+            &cache
+        ));
     }
 
     /// A file that changes on disk is decoded again, not served from the cache.
@@ -252,9 +331,16 @@ mod tests {
             Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
         let location = Path::from("b.parquet");
         let first = store.head(&location).await.unwrap();
-        let before = open_file(Arc::clone(&store), first.clone()).await.unwrap();
+        let cache = GeoParquetFileCache::new();
+        let before = cache
+            .open_file(Arc::clone(&store), first.clone())
+            .await
+            .unwrap();
 
-        let again = open_file(Arc::clone(&store), first.clone()).await.unwrap();
+        let again = cache
+            .open_file(Arc::clone(&store), first.clone())
+            .await
+            .unwrap();
         assert!(
             Arc::ptr_eq(&before, &again),
             "the same version hits the cache"
@@ -265,7 +351,7 @@ mod tests {
         let mut changed = store.head(&location).await.unwrap();
         // A rewrite in the same microsecond keeps the time, so force a new tag.
         changed.e_tag = Some(format!("{:?}-new", changed.e_tag));
-        let after = open_file(Arc::clone(&store), changed).await.unwrap();
+        let after = cache.open_file(Arc::clone(&store), changed).await.unwrap();
         assert!(!Arc::ptr_eq(&before, &after), "a new version decodes again");
     }
 }
