@@ -70,6 +70,7 @@ Set a read option in `CREATE EXTERNAL TABLE ... OPTIONS (...)`. Parquet has no w
 | Option | Use | Values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `force_view_types` | Read | `true`, `false` | Not set | Read string and binary columns as view types. |
+| `pushdown_filters` | Read | `true`, `false` | `true` | Apply the filters of a query while Beacon decodes the file. |
 
 A view type points to the data in the file and does not copy each value:
 
@@ -84,6 +85,17 @@ CREATE EXTERNAL TABLE obs
 STORED AS PARQUET
 LOCATION 'obs/**/*.parquet'
 OPTIONS ('force_view_types' 'true');
+```
+
+With `pushdown_filters`, Beacon decodes the filter columns first. It decodes the other columns
+only for the rows that pass. This makes a selective filter faster. A filter that keeps most rows
+can become slower, so turn it off for such a table:
+
+```sql
+CREATE EXTERNAL TABLE obs
+STORED AS PARQUET
+LOCATION 'obs/**/*.parquet'
+OPTIONS ('pushdown_filters' 'false');
 ```
 
 The [table keys](/docs/2.1.0/formats/#table-keys) also work on a Parquet table, for example
