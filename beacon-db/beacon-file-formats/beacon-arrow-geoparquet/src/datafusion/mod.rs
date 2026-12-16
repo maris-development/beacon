@@ -28,6 +28,7 @@ pub use geometry::WriteGeometry;
 pub use reader::{GeoParquetFileCache, ViewTypes};
 
 mod bbox;
+mod decode;
 mod geometry;
 pub mod opener;
 mod pruning;
