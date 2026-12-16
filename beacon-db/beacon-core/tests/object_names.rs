@@ -4,7 +4,7 @@
 //! Beacon puts names into object-store paths and URIs. A space, `#`, `?`, `/` or
 //! `.` changes the meaning of that path, so every `CREATE` refuses such a name.
 
-mod common;
+use crate::common;
 
 const BAD_NAMES: [&str; 6] = ["odd name", "x#a", "x?a", "x/a", "x.a", "café"];
 

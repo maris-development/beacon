@@ -10,7 +10,7 @@
 //! Every one of these is super-user-only; the gate is spot-checked here and
 //! exhaustively in `auth_http`/`rbac_http`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

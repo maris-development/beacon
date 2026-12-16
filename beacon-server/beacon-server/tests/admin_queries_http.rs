@@ -1,7 +1,7 @@
 //! HTTP tests for the admin routes that list and cancel live queries
 //! (`/api/admin/queries`), driven through the real router.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

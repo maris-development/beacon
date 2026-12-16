@@ -7,7 +7,7 @@
 //! that safe behaviour: a Zarr store under the crawled prefix is ignored without
 //! breaking the crawl, while a co-located CSV is still registered.
 
-mod common;
+use crate::common;
 
 use common::{scalar_i64, write_file, TestRuntime};
 

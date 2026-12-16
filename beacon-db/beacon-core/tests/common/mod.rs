@@ -11,7 +11,7 @@
 //! datasets directory the test wrote its files into — no dependence on the
 //! process cwd, so tests stay isolated under parallelism.
 
-#![allow(dead_code)] // each test binary uses a different subset of these helpers.
+#![allow(dead_code)] // each test module uses a different subset of these helpers.
 
 /// Builds Iceberg tables for the tests that read them.
 pub mod iceberg_fixture;

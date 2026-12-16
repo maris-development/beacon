@@ -5,7 +5,7 @@
 //! megabyte count through unconverted produces a kilobyte-scale pool, and the
 //! first real sort fails — exactly the symptom this asserts.
 
-mod common;
+use crate::common;
 
 use common::{runtime, runtime_with, scalar_i64, total_rows, write_file, TestRuntime};
 

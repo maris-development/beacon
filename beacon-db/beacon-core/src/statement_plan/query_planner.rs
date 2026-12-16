@@ -3,9 +3,11 @@
 
 use std::{fmt, sync::Arc};
 
+use arrow::array::{RecordBatch, StringArray};
 use async_trait::async_trait;
 use datafusion::{
     catalog::Session,
+    datasource::memory::MemorySourceConfig,
     error::Result,
     execution::context::QueryPlanner,
     logical_expr::physical_planning_context::PhysicalPlanningContext,
@@ -122,11 +124,41 @@ impl QueryPlanner for BeaconQueryPlanner {
                 )))
             }
 
+            // The default planner plans the input first, which lists the files of the read.
+            LogicalPlan::Extension(extension)
+                if extension.node.as_any().is::<logical::DescribeNode>() =>
+            {
+                let describe = extension
+                    .node
+                    .as_any()
+                    .downcast_ref::<logical::DescribeNode>()
+                    .expect("guarded by the match arm");
+                describe_exec(describe)
+            }
+
             // SELECT, COPY, beacon extension nodes (MV/REFRESH/ALTER/replace), and
             // the planned inputs above are all handled by the default planner.
             other => default.create_physical_plan(other, session_state).await,
         }
     }
+}
+
+/// The result of `DESCRIBE`: one row for each column, with the values that
+/// DataFusion gives. The described read does not run.
+fn describe_exec(describe: &logical::DescribeNode) -> Result<Arc<dyn ExecutionPlan>> {
+    let columns = &describe.columns;
+    let names: StringArray = columns.iter().map(|c| Some(c.name.as_str())).collect();
+    let types: StringArray = columns.iter().map(|c| Some(c.data_type.as_str())).collect();
+    let nullable: StringArray = columns
+        .iter()
+        .map(|c| Some(if c.nullable { "YES" } else { "NO" }))
+        .collect();
+    let schema = logical::describe_arrow_schema();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![Arc::new(names), Arc::new(types), Arc::new(nullable)],
+    )?;
+    Ok(MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None)?)
 }
 
 /// Lowers beacon's custom statement logical nodes to physical execution plans.
@@ -322,6 +354,11 @@ impl ExtensionPlanner for BeaconExtensionPlanner {
                 show.table.clone(),
                 session,
             ))));
+        }
+
+        // Reached below a `COPY TO`; the planned input is not used.
+        if let Some(describe) = any.downcast_ref::<logical::DescribeNode>() {
+            return describe_exec(describe).map(Some);
         }
 
         if let Some(create) = any.downcast_ref::<logical::CreateFunctionNode>() {

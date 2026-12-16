@@ -4,7 +4,7 @@
 //! The table itself is a passive provider (it holds no session, so it cannot form a
 //! cycle back into the catalog); `REFRESH` re-lists it from a session the runtime owns.
 
-mod common;
+use crate::common;
 
 use common::{runtime_with, scalar_i64, write_file};
 

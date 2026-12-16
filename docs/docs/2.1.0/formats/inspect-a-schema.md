@@ -1,23 +1,60 @@
 ---
-description: Read the columns and types of a file before you query it. read_<format>_schema, SUMMARIZE, DESCRIBE and LIMIT 0 each answer a different question.
+description: Read the columns and types of a table or a file before you query it. DESCRIBE is the first choice. read_<format>_schema, SUMMARIZE and LIMIT 0 answer other questions.
 ---
 
 # Inspect a schema
 
-Check the columns of a file before you write a query. Also check their types. Four statements do
-this. They differ in cost and in what they tell you.
+Check the columns of a table or a file before you write a query. Also check their types. Use
+`DESCRIBE` for this. Three other statements answer other questions.
 
 | Statement | Reads | Gives |
 |---|---|---|
-| `read_<format>_schema` | File metadata only | Column names, types, nullability |
+| `DESCRIBE` | Catalog or file metadata only | Column names, types, nullability of a table, a file read or a query |
+| `read_<format>_schema` | File metadata only | The same rows as a table, for a filter or a join |
 | `SUMMARIZE` | Every row | Names, types, min, max, distinct count, null share |
-| `DESCRIBE` | Catalog only | Column names and types of a registered table |
-| `SELECT … LIMIT 0` | File metadata only | The result schema of a query, before you run it |
+| `SELECT … LIMIT 0` | File metadata only | The Arrow schema of a result, as a client object |
 
-## `read_<format>_schema`: names and types
+## `DESCRIBE`: the columns of a table, a file or a query
+
+`DESCRIBE` gives one row for each column. It reads no rows.
+
+For a table, `DESCRIBE` answers from the catalog. It touches no file:
+
+```sql
+DESCRIBE ctd;
+```
+
+For files, put the read function in a query. Beacon opens only the file metadata:
+
+```sql
+DESCRIBE SELECT * FROM read_netcdf('ctd/**/*.nc');
+```
+
+| column_name | data_type | is_nullable |
+|---|---|---|
+| time | Timestamp(Microsecond) | YES |
+| depth | Float64 | YES |
+| temperature | Float64 | YES |
+| temperature.units | Utf8 | YES |
+
+Each read function works this way, with the same arguments as in a `SELECT`.
+
+`DESCRIBE` also gives the columns of a query that changes the shape, for example with a `JOIN` or
+a computed column:
+
+```sql
+DESCRIBE
+SELECT cast_id, temperature * 1.8 + 32 AS temp_f
+FROM read_netcdf('ctd/**/*.nc');
+```
+
+`DESCRIBE` needs the same grants as a `SELECT` of the table or the query. See
+[Access control](/docs/2.1.0/security/access-control).
+
+## `read_<format>_schema`: the schema as a table
 
 Every reader has a `_schema` counterpart. It opens the file metadata and returns one row per
-column. It reads no data.
+column. It reads no data. Use it when you want to filter the rows or join them.
 
 ```sql
 SELECT * FROM read_netcdf_schema('ctd/**/*.nc');
@@ -62,26 +99,11 @@ SUMMARIZE (SELECT * FROM read_netcdf('ctd/**/*.nc'));
 `SUMMARIZE` reads every row. On a large collection, use it on a subset first, such as
 `ctd/2024/01/*.nc`.
 
-## `DESCRIBE`: a registered table
+## `LIMIT 0`: the schema as a client object
 
-If the files already have a table name, `DESCRIBE` answers from the catalog. It touches no file:
-
-```sql
-DESCRIBE ctd;
-```
-
-## `LIMIT 0`: the schema of a result
-
-`LIMIT 0` returns the columns of a query without any rows. Use it when the query changes the shape,
-for example with a `JOIN` or a computed column:
-
-```sql
-SELECT cast_id, temperature * 1.8 + 32 AS temp_f
-FROM read_netcdf('ctd/**/*.nc')
-LIMIT 0;
-```
-
-Every client returns the schema of that empty result. In Python:
+`LIMIT 0` returns the columns of a query without any rows. Use it when a program needs the schema
+as an Arrow object and not as rows. Every client returns the schema of that empty result. In
+Python:
 
 ```python
 from beacon_api import Client
@@ -91,6 +113,8 @@ schema = client.sql_query(
     "SELECT * FROM read_netcdf('ctd/**/*.nc') LIMIT 0"
 ).to_pandas_dataframe().dtypes
 ```
+
+To read the columns yourself, use `DESCRIBE`.
 
 ## Next
 

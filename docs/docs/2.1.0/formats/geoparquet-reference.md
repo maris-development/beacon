@@ -23,11 +23,12 @@ SELECT * FROM read_geoparquet('spatial/**/*.geoparquet') LIMIT 100
 Check the columns and the types before you write a query:
 
 ```sql
-SELECT * FROM read_geoparquet('spatial/**/*.geoparquet') LIMIT 0;
+DESCRIBE SELECT * FROM read_geoparquet('spatial/**/*.geoparquet');
 ```
 
-[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares the `_schema` functions,
-`SUMMARIZE`, `DESCRIBE` and `LIMIT 0`, and says what each one costs.
+`DESCRIBE` gives one row for each column and reads no rows.
+[Inspect a schema](/docs/2.1.0/formats/inspect-a-schema) compares `DESCRIBE`, the `_schema`
+functions, `SUMMARIZE` and `LIMIT 0`, and says what each one costs.
 
 ## Format details
 

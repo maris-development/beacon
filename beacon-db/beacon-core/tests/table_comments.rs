@@ -5,7 +5,7 @@
 //! SQL surface, the schema metadata, the lifecycle (`ALTER`, `DROP`, restart)
 //! and the `beacon.system.comments` listing.
 
-mod common;
+use crate::common;
 
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::SchemaRef;

@@ -8,7 +8,7 @@
 //! An Atlas collection is one write-once file, `data.atlas`, holding many
 //! datasets. These tests write real ones with the real writer.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

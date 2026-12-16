@@ -7,7 +7,7 @@
 //! may not be allowed to see. There is no plan to validate, so the check is
 //! `PlanValidator::check_table`, and it is asserted against the SQL path.
 
-mod common;
+use crate::common;
 
 use beacon_core::plan_validator::AllowAll;
 use common::{restartable_runtime, Unprivileged};
