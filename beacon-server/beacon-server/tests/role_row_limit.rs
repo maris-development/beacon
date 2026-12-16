@@ -2,7 +2,7 @@
 //! server fails a query of the role's users that outputs more rows, for a
 //! streamed result and for a file output. Without it, there is no row limit.
 
-mod common;
+use crate::common;
 
 use beacon_auth::AuthIdentity;
 use beacon_core::query::Query;

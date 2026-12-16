@@ -2,7 +2,7 @@
 //! (CSV files in a local folder), `expanic` (panics in `create`), `exstore` (a text
 //! file in a Beacon object store) and `exnd` (`beacon.nd` columns).
 
-mod common;
+use crate::common;
 
 use bytes::Bytes;
 use common::plugins::example_plugin;

@@ -3,7 +3,7 @@
 //! The netCDF format does not support partitioned tables. A query on one fails
 //! with an error that names the partition columns.
 
-mod common;
+use crate::common;
 
 use common::runtime;
 

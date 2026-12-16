@@ -9,7 +9,7 @@
 //! These tests pin both halves: the case-sensitive rule itself, and each
 //! statement that used to break it.
 
-mod common;
+use crate::common;
 
 use common::{
     TestRuntime, column_strings, restartable_runtime, runtime, scalar_i64, total_rows, write_file,

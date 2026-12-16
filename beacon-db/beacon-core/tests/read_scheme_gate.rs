@@ -2,9 +2,7 @@
 //!
 //! The refusal comes before planning opens a store, so the store at `s3://probe` sees no call.
 
-mod common;
-// The `DESCRIBE` read checks share this binary to save disk in CI.
-mod describe_as_read;
+use crate::common;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};

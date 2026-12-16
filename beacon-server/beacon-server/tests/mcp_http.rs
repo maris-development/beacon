@@ -4,7 +4,7 @@
 //! - the fixed tool list, and the table and column comments that `list_tables`
 //!   and `describe_table` show to a caller who is not the super-user.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

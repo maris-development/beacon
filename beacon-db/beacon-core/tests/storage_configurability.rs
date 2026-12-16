@@ -7,7 +7,7 @@
 //! round-tripping data through it via SQL (and, where persistence is involved, across
 //! a restart — which also proves the redb tables store releases its file lock on drop).
 
-mod common;
+use crate::common;
 
 use beacon_core::query::Query;
 use beacon_core::query_result::QueryOutput;

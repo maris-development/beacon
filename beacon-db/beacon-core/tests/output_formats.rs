@@ -2,7 +2,7 @@
 //! result-file path for Parquet and Arrow IPC, verified down to the file magic
 //! so a mislabeled writer cannot pass.
 
-mod common;
+use crate::common;
 
 use beacon_arrow_netcdf::attributes::CombineAttrs;
 use beacon_arrow_netcdf::oxcdf;

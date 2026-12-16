@@ -3,7 +3,7 @@
 //! `tower::ServiceExt::oneshot`. Storage is rooted at a temp directory so the
 //! tests never touch the developer's `./data`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

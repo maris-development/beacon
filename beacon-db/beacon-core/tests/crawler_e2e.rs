@@ -2,7 +2,7 @@
 //! `CREATE CRAWLER` -> `RUN CRAWLER` discovers a partitioned Parquet tree and
 //! registers it as a queryable external table; `SHOW CRAWLERS` lists it.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

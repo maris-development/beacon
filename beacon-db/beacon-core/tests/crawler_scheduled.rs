@@ -1,7 +1,7 @@
 //! Verifies the crawler's **scheduled** trigger: a crawler defined with a short
 //! interval re-crawls on its own (no `RUN CRAWLER`) and picks up newly added data.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

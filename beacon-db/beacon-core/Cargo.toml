@@ -4,6 +4,18 @@ version.workspace = true
 edition = "2021"
 
 rust-version.workspace = true
+# Each test binary links the full stack, so the integration tests share one binary.
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# These tests change the process working directory, so they keep a process of their own.
+[[test]]
+name = "default_store_cwd"
+path = "tests/default_store_cwd.rs"
+
 [features]
 # Enable the ODBC external-table engine (`STORED AS ODBC`), reaching SQL Server and any ODBC
 # source. Off by default: it needs a system ODBC driver manager (unixODBC) at build time and a

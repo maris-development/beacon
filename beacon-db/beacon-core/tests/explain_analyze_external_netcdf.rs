@@ -9,7 +9,7 @@
 //! response body was dropped). This drives the same path through the runtime to
 //! ensure it now completes and returns the annotated plan.
 
-mod common;
+use crate::common;
 
 use common::{runtime, total_rows};
 use datafusion::arrow::array::{Array, StringArray};

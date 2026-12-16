@@ -1,7 +1,7 @@
 //! File format plugins through the real loader: the fixture library exports `exflat`
 //! (flat) and `exgrid` (nd).
 
-mod common;
+use crate::common;
 
 use arrow::record_batch::RecordBatch;
 use arrow::util::pretty::pretty_format_batches;

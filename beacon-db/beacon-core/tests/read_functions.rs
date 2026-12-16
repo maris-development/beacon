@@ -1,7 +1,7 @@
 //! The `read_*` table functions: ad-hoc scans over datasets-store files
 //! addressed by relative path or glob, without any registered table.
 
-mod common;
+use crate::common;
 
 use common::{runtime, scalar_i64, total_rows, write_file, TestRuntime};
 

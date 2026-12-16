@@ -12,7 +12,7 @@
 //! That asymmetry is why this uses HDF5: a CSV fixture passes either way and
 //! proves nothing.
 
-mod common;
+use crate::common;
 
 use beacon_core::query::Query;
 use beacon_core::query_result::QueryOutput;

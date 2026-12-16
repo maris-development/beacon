@@ -4,7 +4,7 @@
 //! it reads. Each test here spells a read so that its text passes the old text check while the
 //! files it reaches must not be read.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
