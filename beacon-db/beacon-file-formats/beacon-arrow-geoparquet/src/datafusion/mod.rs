@@ -29,7 +29,9 @@ pub use geometry::WriteGeometry;
 mod bbox;
 mod geometry;
 pub mod opener;
+mod pruning;
 mod reader;
+mod row_filter;
 pub mod sink;
 pub mod source;
 
