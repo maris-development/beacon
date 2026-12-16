@@ -166,6 +166,8 @@ smol_str = {version = "0.3.4", features = ["serde"]}
 strsim = "0.11.1"
 sysinfo = {version = "0.35.2", features = ["serde"]}
 tikv-jemallocator = "0.6.0"
+mimalloc = { version = "0.1.52", default-features = false }
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
 tower-http = {version = "0.6.1", features = ["cors", "fs", "trace"]}
 tracing-panic = "0.1"
 url = "2.5.4"
