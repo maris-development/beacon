@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
+use arrow::datatypes::{DataType, Schema, SchemaRef, TimeUnit};
 use beacon_datafusion_ext::format_ext::DatasetMetadata;
 use datafusion::{
     catalog::Session,
@@ -34,27 +34,39 @@ impl FileFormatFactory for ParquetFormatFactory {
     fn create(
         &self,
         _state: &dyn Session,
-        _format_options: &std::collections::HashMap<String, String>,
+        format_options: &std::collections::HashMap<String, String>,
     ) -> datafusion::error::Result<Arc<dyn FileFormat>> {
-        Ok(Arc::new(ParquetFormat::new()))
+        let view_types = match bool_option(format_options, "force_view_types")? {
+            None => ViewTypes::LargeStrings,
+            Some(true) => ViewTypes::All,
+            Some(false) => ViewTypes::Off,
+        };
+        let pushdown = bool_option(format_options, "pushdown_filters")?.unwrap_or(true);
+        Ok(Arc::new(
+            ParquetFormat::new()
+                .with_view_types(view_types)
+                .with_filter_pushdown(pushdown),
+        ))
     }
 
     fn default(&self) -> Arc<dyn FileFormat> {
         Arc::new(ParquetFormat::new())
     }
-
 }
 
 impl FileFormatFactoryExt for ParquetFormatFactory {
-    /// Parquet opts into the schema cache on its name alone.
+    /// Parquet keys the schema cache on its name and its view types.
     ///
     /// A Parquet file carries its schema in its footer, and
-    /// [`ParquetFormat::new`] pins the three settings that could re-read it —
-    /// metadata skipping, view types, pruning. Nothing varies per table, so
-    /// nothing but the format itself belongs in the key.
+    /// [`ParquetFormat::new`] pins metadata skipping and pruning. The view
+    /// types are the only part that varies per table.
     fn schema_options_fingerprint(&self, format: &dyn FileFormat) -> Option<u64> {
-        format.downcast_ref::<ParquetFormat>()?;
-        Some(SchemaOptions::new("parquet").finish())
+        let format = format.downcast_ref::<ParquetFormat>()?;
+        Some(
+            SchemaOptions::new("parquet")
+                .str(format.view_types.key())
+                .finish(),
+        )
     }
 
     fn discover_datasets(
@@ -79,9 +91,57 @@ impl FileFormatFactoryExt for ParquetFormatFactory {
     }
 }
 
+/// `Some(true)` or `Some(false)` for the table option `key`, or `None` when the table does not set it.
+///
+/// DataFusion prefixes bare OPTIONS keys with `format.`, so this looks up both
+/// spellings. A value other than `true` or `false` is an error.
+fn bool_option(
+    options: &std::collections::HashMap<String, String>,
+    key: &str,
+) -> datafusion::error::Result<Option<bool>> {
+    let value = match options.get(key) {
+        Some(value) => value,
+        None => match options.get(&format!("format.{key}")) {
+            Some(value) => value,
+            None => return Ok(None),
+        },
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        other => Err(datafusion::error::DataFusionError::Configuration(format!(
+            "{key} must be true or false, not '{other}'"
+        ))),
+    }
+}
+
+/// The string and binary columns of a file that read as view types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewTypes {
+    /// `LargeUtf8` reads as `Utf8View`. Every other column keeps its type.
+    #[default]
+    LargeStrings,
+    /// Each string column reads as `Utf8View` and each binary column as `BinaryView`.
+    All,
+    /// Each column keeps its file type.
+    Off,
+}
+
+impl ViewTypes {
+    /// The name of this choice in the schema cache key.
+    fn key(self) -> &'static str {
+        match self {
+            ViewTypes::LargeStrings => "large_strings",
+            ViewTypes::All => "all",
+            ViewTypes::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ParquetFormat {
     inner: datafusion::datasource::file_format::parquet::ParquetFormat,
+    view_types: ViewTypes,
 }
 
 impl ParquetFormat {
@@ -91,7 +151,39 @@ impl ParquetFormat {
                 .with_enable_pruning(true)
                 .with_skip_metadata(true)
                 .with_force_view_types(false),
+            view_types: ViewTypes::default(),
         }
+        .with_filter_pushdown(true)
+    }
+
+    /// Read the columns that `view_types` selects as view types.
+    ///
+    /// Views make a scan or a filter on strings faster, because the reader does
+    /// not copy each string. On ClickBench with DataFusion 53, a group by on a
+    /// `Utf8View` column with many values was up to 50 times slower than on
+    /// `Utf8`. So the default keeps `Utf8` and changes only `LargeUtf8`.
+    pub fn with_view_types(mut self, view_types: ViewTypes) -> Self {
+        self.inner = self
+            .inner
+            .with_force_view_types(view_types == ViewTypes::All);
+        self.view_types = view_types;
+        self
+    }
+
+    /// Evaluate the scan's filters while the file decodes, or after it.
+    ///
+    /// With pushdown, the reader decodes the filter columns first and decodes
+    /// the other columns only for the rows that pass. It also orders the filters
+    /// by the cost of their columns. On 59M ocean rows this was 1.1 to 2.9 times
+    /// faster for selective filters, and down to 0.78 times for filters that
+    /// keep most rows. Session setting `datafusion.execution.parquet.pushdown_filters`
+    /// cannot turn it off, because DataFusion pushes down when either is on.
+    pub fn with_filter_pushdown(mut self, pushdown: bool) -> Self {
+        let mut options = self.inner.options().clone();
+        options.global.pushdown_filters = pushdown;
+        options.global.reorder_filters = pushdown;
+        self.inner = self.inner.with_options(options);
+        self
     }
 }
 
@@ -133,6 +225,15 @@ impl FileFormat for ParquetFormat {
             .buffered(file_open_parallelism())
             .try_collect::<Vec<_>>()
             .await?;
+        let schemas = if self.view_types == ViewTypes::LargeStrings {
+            let mut narrowed = Vec::with_capacity(schemas.len());
+            for schema in &schemas {
+                narrowed.push(large_strings_as_views(schema));
+            }
+            narrowed
+        } else {
+            schemas
+        };
 
         // The rule of the session decides the result for a column that two
         // files describe differently. Each schema names its file, so a refused
@@ -192,6 +293,33 @@ impl FileFormat for ParquetFormat {
     ) -> Arc<dyn FileSource> {
         self.inner.file_source(table_schema)
     }
+}
+
+/// `schema` with each top-level `LargeUtf8` column as `Utf8View`.
+///
+/// pandas writes its strings as `large_string`, and the Arrow schema in the
+/// file keeps that type. Copying each string into a `LargeUtf8` array is the
+/// slow part of a scan that groups on such a column. For a `Utf8View` table
+/// column, DataFusion decodes the file column straight into views, with no
+/// copy and no cast. A `Utf8` column keeps its type: see
+/// `infer_schema_keeps_utf8_instead_of_utf8_view`.
+fn large_strings_as_views(schema: &SchemaRef) -> SchemaRef {
+    let mut changed = false;
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    for field in schema.fields() {
+        if field.data_type() == &DataType::LargeUtf8 {
+            changed = true;
+            fields.push(Arc::new(
+                field.as_ref().clone().with_data_type(DataType::Utf8View),
+            ));
+        } else {
+            fields.push(Arc::clone(field));
+        }
+    }
+    if !changed {
+        return Arc::clone(schema);
+    }
+    Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()))
 }
 
 fn cast_ts_seconds_to_ms(
@@ -386,6 +514,240 @@ mod tests {
             .await
             .expect("parquet file should be inferable");
         assert_eq!(schema.field(0).data_type(), &DataType::Utf8);
+    }
+
+    /// A `large_string` column, as pandas writes it, reads as `Utf8View`, and a
+    /// scan returns its values as views.
+    #[tokio::test]
+    async fn large_strings_read_as_views() {
+        use arrow::array::{Array, AsArray};
+        use datafusion::datasource::listing::{
+            ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+        };
+
+        let store = Arc::new(InMemory::new());
+        put_parquet(
+            &store,
+            &Path::from("large.parquet"),
+            Field::new("name", DataType::LargeUtf8, true),
+            Arc::new(arrow::array::LargeStringArray::from(vec![
+                Some("a"),
+                None,
+                Some("bb"),
+            ])),
+        )
+        .await;
+
+        let ctx = SessionContext::new();
+        let url = datafusion::execution::object_store::ObjectStoreUrl::parse("memory://").unwrap();
+        ctx.register_object_store(url.as_ref(), store);
+        let options =
+            ListingOptions::new(Arc::new(ParquetFormat::default())).with_file_extension(".parquet");
+        let table_url = ListingTableUrl::parse("memory:///").unwrap();
+        let schema = options
+            .infer_schema(&ctx.state(), &table_url)
+            .await
+            .unwrap();
+        assert_eq!(schema.field(0).data_type(), &DataType::Utf8View);
+
+        let config = ListingTableConfig::new(table_url)
+            .with_listing_options(options)
+            .with_schema(schema);
+        ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+            .unwrap();
+        let batches = ctx
+            .sql("SELECT name FROM t")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let mut values = Vec::new();
+        for batch in &batches {
+            assert_eq!(batch.column(0).data_type(), &DataType::Utf8View);
+            let names = batch.column(0).as_string_view();
+            for row in 0..names.len() {
+                if names.is_valid(row) {
+                    values.push(Some(names.value(row).to_string()));
+                } else {
+                    values.push(None);
+                }
+            }
+        }
+        assert_eq!(
+            values,
+            vec![Some("a".to_string()), None, Some("bb".to_string())]
+        );
+    }
+
+    /// The types of a `Utf8`, a `LargeUtf8` and a `Binary` file column under the table `options`.
+    async fn inferred_types(options: &[(&str, &str)]) -> Vec<DataType> {
+        let store = Arc::new(InMemory::new());
+        let object_store: Arc<dyn ObjectStore> = store.clone();
+        let objects = [
+            put_parquet(
+                &store,
+                &Path::from("utf8.parquet"),
+                Field::new("v", DataType::Utf8, true),
+                Arc::new(arrow::array::StringArray::from(vec!["a"])),
+            )
+            .await,
+            put_parquet(
+                &store,
+                &Path::from("large.parquet"),
+                Field::new("v", DataType::LargeUtf8, true),
+                Arc::new(arrow::array::LargeStringArray::from(vec!["a"])),
+            )
+            .await,
+            put_parquet(
+                &store,
+                &Path::from("binary.parquet"),
+                Field::new("v", DataType::Binary, true),
+                Arc::new(arrow::array::BinaryArray::from(vec![b"a".as_slice()])),
+            )
+            .await,
+        ];
+
+        let ctx = SessionContext::new();
+        let mut format_options = std::collections::HashMap::new();
+        for (key, value) in options {
+            format_options.insert(key.to_string(), value.to_string());
+        }
+        let format = ParquetFormatFactory
+            .create(&ctx.state(), &format_options)
+            .unwrap();
+        let mut types = Vec::new();
+        for object in objects {
+            let schema = format
+                .infer_schema(&ctx.state(), &object_store, &[object])
+                .await
+                .unwrap();
+            types.push(schema.field(0).data_type().clone());
+        }
+        types
+    }
+
+    #[tokio::test]
+    async fn the_view_option_picks_the_view_columns() {
+        use DataType::*;
+        assert_eq!(inferred_types(&[]).await, [Utf8, Utf8View, Binary]);
+        for key in ["force_view_types", "format.force_view_types"] {
+            assert_eq!(
+                inferred_types(&[(key, "true")]).await,
+                [Utf8View, Utf8View, BinaryView],
+                "{key}"
+            );
+            assert_eq!(
+                inferred_types(&[(key, "false")]).await,
+                [Utf8, LargeUtf8, Binary],
+                "{key}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_view_option_is_an_error() {
+        let ctx = SessionContext::new();
+        let mut options = std::collections::HashMap::new();
+        options.insert("force_view_types".to_string(), "maybe".to_string());
+        let error = ParquetFormatFactory
+            .create(&ctx.state(), &options)
+            .unwrap_err();
+        assert!(error.to_string().contains("force_view_types"), "{error}");
+    }
+
+    /// Each view choice gives a different schema, so each gets its own cache key.
+    #[test]
+    fn view_choices_give_different_fingerprints() {
+        let mut fingerprints = Vec::new();
+        for view_types in [ViewTypes::LargeStrings, ViewTypes::All, ViewTypes::Off] {
+            let format = ParquetFormat::new().with_view_types(view_types);
+            fingerprints.push(ParquetFormatFactory.schema_options_fingerprint(&format));
+        }
+        assert_ne!(fingerprints[0], fingerprints[1]);
+        assert_ne!(fingerprints[0], fingerprints[2]);
+        assert_ne!(fingerprints[1], fingerprints[2]);
+    }
+
+    /// The plan and the result of `SELECT v FROM t WHERE v > 2` over a format from `options`.
+    async fn filtered_scan(options: &[(&str, &str)]) -> (String, Vec<i64>) {
+        use arrow::array::AsArray;
+        use arrow::datatypes::Int64Type;
+        use datafusion::datasource::listing::{
+            ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+        };
+
+        let store = Arc::new(InMemory::new());
+        put_parquet(
+            &store,
+            &Path::from("values.parquet"),
+            Field::new("v", DataType::Int64, false),
+            Arc::new(arrow::array::Int64Array::from(vec![1, 2, 3, 4])),
+        )
+        .await;
+
+        let ctx = SessionContext::new();
+        let url = datafusion::execution::object_store::ObjectStoreUrl::parse("memory://").unwrap();
+        ctx.register_object_store(url.as_ref(), store);
+        let mut format_options = std::collections::HashMap::new();
+        for (key, value) in options {
+            format_options.insert(key.to_string(), value.to_string());
+        }
+        let format = ParquetFormatFactory
+            .create(&ctx.state(), &format_options)
+            .unwrap();
+        let listing = ListingOptions::new(format).with_file_extension(".parquet");
+        let table_url = ListingTableUrl::parse("memory:///").unwrap();
+        let schema = listing
+            .infer_schema(&ctx.state(), &table_url)
+            .await
+            .unwrap();
+        let config = ListingTableConfig::new(table_url)
+            .with_listing_options(listing)
+            .with_schema(schema);
+        ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+            .unwrap();
+
+        let frame = ctx.sql("SELECT v FROM t WHERE v > 2").await.unwrap();
+        let plan = frame.clone().create_physical_plan().await.unwrap();
+        let plan = datafusion::physical_plan::displayable(plan.as_ref())
+            .indent(true)
+            .to_string();
+        let mut values = Vec::new();
+        for batch in frame.collect().await.unwrap() {
+            for value in batch.column(0).as_primitive::<Int64Type>().values() {
+                values.push(*value);
+            }
+        }
+        (plan, values)
+    }
+
+    /// The scan evaluates the filter, so the plan holds no separate filter step.
+    #[tokio::test]
+    async fn filters_are_pushed_into_the_scan_by_default() {
+        let (plan, values) = filtered_scan(&[]).await;
+        assert!(!plan.contains("FilterExec"), "{plan}");
+        assert_eq!(values, vec![3, 4]);
+    }
+
+    #[tokio::test]
+    async fn a_table_option_turns_filter_pushdown_off() {
+        for key in ["pushdown_filters", "format.pushdown_filters"] {
+            let (plan, values) = filtered_scan(&[(key, "false")]).await;
+            assert!(plan.contains("FilterExec"), "{key}: {plan}");
+            assert_eq!(values, vec![3, 4]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_pushdown_option_is_an_error() {
+        let ctx = SessionContext::new();
+        let mut options = std::collections::HashMap::new();
+        options.insert("pushdown_filters".to_string(), "maybe".to_string());
+        let error = ParquetFormatFactory
+            .create(&ctx.state(), &options)
+            .unwrap_err();
+        assert!(error.to_string().contains("pushdown_filters"), "{error}");
     }
 
     /// Parquet is internally compressed, so the format reports no container-level

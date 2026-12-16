@@ -1572,7 +1572,9 @@ dependencies = [
  "beacon-core",
  "datafusion",
  "futures",
+ "libmimalloc-sys",
  "libsqlite3-sys",
+ "mimalloc",
  "openssl",
  "pyo3",
  "serde_json",
@@ -3292,6 +3294,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4147,7 +4155,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "datafusion",
  "datafusion-spatial-kernels",
@@ -4160,7 +4168,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial-kernels"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -4181,7 +4189,7 @@ dependencies = [
 [[package]]
 name = "datafusion-spatial-udf"
 version = "0.3.0"
-source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=3f6e6dd7838f40a91243dc3282eefd492f0988bc#3f6e6dd7838f40a91243dc3282eefd492f0988bc"
+source = "git+https://github.com/robinskil/datafusion-spatial.git?rev=eb55c279a3f552eede68d89b30f075b6fdf19836#eb55c279a3f552eede68d89b30f075b6fdf19836"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
@@ -7266,6 +7274,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+ "cty",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7557,6 +7575,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]

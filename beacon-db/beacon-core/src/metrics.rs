@@ -228,14 +228,14 @@ impl MetricsTracker {
             .parsed_logical_plan
             .lock()
             .as_ref()
-            .map(|plan| serde_json::from_str(&format!("{}", plan.display_pg_json())).unwrap())
+            .map(short_pg_json)
             .unwrap_or_default();
 
         let optimized_logical_plan_json = self
             .optimized_logical_plan
             .lock()
             .as_ref()
-            .map(|plan| serde_json::from_str(&format!("{}", plan.display_pg_json())).unwrap())
+            .map(short_pg_json)
             .unwrap_or_default();
 
         ConsolidatedMetrics {
@@ -265,6 +265,14 @@ impl MetricsTracker {
                 .map(|meter| meter.used().as_millis() as u64),
         }
     }
+}
+
+/// The pgjson form of `plan`, with each long list cut as `EXPLAIN` cuts it.
+fn short_pg_json(plan: &LogicalPlan) -> serde_json::Value {
+    let mut json: serde_json::Value =
+        serde_json::from_str(&format!("{}", plan.display_pg_json())).unwrap();
+    crate::short_lists::shorten_plan_json(&mut json);
+    json
 }
 
 /// Metrics for a node in the physical execution plan.
@@ -385,7 +393,7 @@ fn node_to_pg_json(plan: &dyn ExecutionPlan) -> serde_json::Value {
     let mut node = serde_json::json!({
         "Node Type": plan.name(),
         // `one_line` renders with a trailing newline; trim it for a clean detail.
-        "Details": details.trim_end(),
+        "Details": crate::short_lists::shorten_plan_text(details.trim_end()),
     });
 
     if let Some(metrics_set) = plan.metrics() {
