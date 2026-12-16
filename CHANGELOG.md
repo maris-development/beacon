@@ -51,6 +51,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A prepared write in Flight SQL runs one time.** The prepare step of an `INSERT`, `UPDATE`,
+  `DELETE`, `COPY`, `INSTALL` or `UNINSTALL` statement could run the statement. The rows of an
+  `INSERT` were then written two times. The prepare step now does not run such a statement.
 - **A client that disconnects stops its query.** A query with an output format ran to its end after
   the client left. A heavy join also ran to its end. Both now stop.
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS

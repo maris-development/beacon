@@ -1160,3 +1160,39 @@ async fn prepared_update_inserts_rows() {
     run_sql_rows(runtime, &format!("DROP TABLE {table}")).await;
     server.handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_does_not_run_an_insert() {
+    let server = spawn_server(false).await;
+    let runtime = &server.harness.server;
+
+    let table = format!("prep_{}", uuid::Uuid::new_v4().simple());
+    run_sql_rows(runtime, &format!("CREATE TABLE {table} (a BIGINT)")).await;
+
+    let mut client = client(server.addr).await;
+    client
+        .handshake(common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await
+        .unwrap();
+
+    let prepared = client
+        .prepare(format!("INSERT INTO {table} VALUES (7), (8)"), None)
+        .await
+        .unwrap();
+    // A run of the statement gives the schema of its row count.
+    let fields = prepared.dataset_schema().unwrap().fields().len();
+    assert_eq!(fields, 0, "a prepare must not run an INSERT");
+    prepared.close().await.unwrap();
+
+    let rows = run_sql_rows(runtime, &format!("SELECT count(*) FROM {table}")).await;
+    let count = rows[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow::array::Int64Array>()
+        .expect("count is Int64")
+        .value(0);
+    assert_eq!(count, 0, "a prepare must not write rows");
+
+    run_sql_rows(runtime, &format!("DROP TABLE {table}")).await;
+    server.handle.abort();
+}
