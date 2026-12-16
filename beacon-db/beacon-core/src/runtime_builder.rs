@@ -797,6 +797,11 @@ fn build_session_state(
         )))
         .with_query_planner(Arc::new(BeaconQueryPlanner::new(session_cell.clone())));
 
+    // Appended after the default rules, so the join it rewrites is already final.
+    for rule in beacon_functions::physical_optimizer_rules() {
+        state_builder = state_builder.with_physical_optimizer_rule(rule);
+    }
+
     // Opt-in nd-pipeline optimizers. Appended to (never replacing) the default
     // physical rules: they must see the planned `ProjectionExec`/`FilterExec`
     // above `NdBroadcastExec`, and dropping the defaults would remove

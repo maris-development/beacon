@@ -95,9 +95,9 @@ datafusion-federation = { version = "=0.5.10", features = ["sql"] }
 
 datafusion-table-providers = { version = "=0.15.1", default-features = false }
 
-datafusion-spatial = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "3f6e6dd7838f40a91243dc3282eefd492f0988bc", default-features = false, features = ["df55", "sql"] }
+datafusion-spatial = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "eb55c279a3f552eede68d89b30f075b6fdf19836", default-features = false, features = ["df55", "sql"] }
 
-datafusion-spatial-kernels = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "3f6e6dd7838f40a91243dc3282eefd492f0988bc" }
+datafusion-spatial-kernels = { git = "https://github.com/robinskil/datafusion-spatial.git", rev = "eb55c279a3f552eede68d89b30f075b6fdf19836" }
 object_store = { version = "0.13.1", features = ["aws", "gcp", "azure", "http"] }
 
 nd-arrow-array = { version = "0.6.0", default-features = false, features = ["arrow-59"] }
