@@ -91,24 +91,102 @@ fn format() -> Arc<GeoParquetFormat> {
     Arc::new(GeoParquetFormat::new(GeoParquetOptions::default()))
 }
 
+/// The fixture of [`write_fixture`], with WKB geometry and a GeoParquet 1.1
+/// bbox covering column named `bbox`.
+fn write_wkb_fixture(path: &std::path::Path, groups: usize) {
+    let rows = groups * ROW_GROUP_ROWS;
+    let mut wkb = arrow::array::BinaryBuilder::new();
+    let mut time = Vec::with_capacity(rows);
+    let mut temperature = Vec::with_capacity(rows);
+    let mut corner = Vec::with_capacity(rows);
+    for i in 0..rows {
+        // A little-endian WKB point at (i, i).
+        let mut point = vec![1u8];
+        point.extend_from_slice(&1u32.to_le_bytes());
+        point.extend_from_slice(&(i as f64).to_le_bytes());
+        point.extend_from_slice(&(i as f64).to_le_bytes());
+        wkb.append_value(point);
+        time.push(10 * i as i64);
+        temperature.push(100.0 + i as f64);
+        corner.push(i as f64);
+    }
+    let corner: ArrayRef = Arc::new(Float64Array::from(corner));
+    let bbox_fields = arrow::datatypes::Fields::from(vec![
+        Field::new("xmin", DataType::Float64, false),
+        Field::new("ymin", DataType::Float64, false),
+        Field::new("xmax", DataType::Float64, false),
+        Field::new("ymax", DataType::Float64, false),
+    ]);
+    let bbox = arrow::array::StructArray::new(
+        bbox_fields.clone(),
+        vec![corner.clone(), corner.clone(), corner.clone(), corner],
+        None,
+    );
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("time", DataType::Int64, false),
+        Field::new("temperature", DataType::Float64, true),
+        Field::new("geometry", DataType::Binary, true),
+        Field::new("bbox", DataType::Struct(bbox_fields), true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(time)) as ArrayRef,
+            Arc::new(Float64Array::from(temperature)),
+            Arc::new(wkb.finish()),
+            Arc::new(bbox),
+        ],
+    )
+    .unwrap();
+
+    let geo = serde_json::json!({
+        "version": "1.1.0",
+        "primary_column": "geometry",
+        "columns": {"geometry": {
+            "encoding": "WKB",
+            "geometry_types": ["Point"],
+            "covering": {"bbox": {
+                "xmin": ["bbox", "xmin"], "ymin": ["bbox", "ymin"],
+                "xmax": ["bbox", "xmax"], "ymax": ["bbox", "ymax"]
+            }}
+        }}
+    });
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
+        .build();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, Some(properties)).unwrap();
+    writer.write(&batch).unwrap();
+    writer.append_key_value_metadata(parquet::file::metadata::KeyValue::new(
+        "geo".to_string(),
+        geo.to_string(),
+    ));
+    writer.finish().unwrap();
+}
+
 /// A session over one GeoParquet file, with the spatial functions registered.
 async fn table(groups: usize) -> (SessionContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     write_fixture(&dir.path().join("part-0.geoparquet"), groups);
+    let ctx = session_over(dir.path()).await;
+    (ctx, dir)
+}
 
+/// A session with table `t` over the GeoParquet files of `dir`.
+async fn session_over(dir: &std::path::Path) -> SessionContext {
     // One partition, so the row group counters below read as one file's worth.
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     datafusion_spatial::register_all(&ctx);
 
     let options = ListingOptions::new(format()).with_file_extension(".geoparquet");
-    let url = ListingTableUrl::parse(dir.path().to_str().unwrap()).unwrap();
+    let url = ListingTableUrl::parse(dir.to_str().unwrap()).unwrap();
     let schema = options.infer_schema(&ctx.state(), &url).await.unwrap();
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
         .with_schema(schema);
     ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
         .unwrap();
-    (ctx, dir)
+    ctx
 }
 
 async fn query(ctx: &SessionContext, sql: &str) -> Vec<RecordBatch> {
@@ -444,6 +522,93 @@ async fn a_box_and_a_plain_column_filter_prune_together() {
         Some(1)
     );
     assert_eq!(counter(&plan, "geoparquet_row_groups_pruned"), Some(2));
+}
+
+/// The value of the single `sum` a query returns.
+async fn sum_of(ctx: &SessionContext, plan: &Arc<dyn ExecutionPlan>) -> f64 {
+    let batches = collect(plan.clone(), ctx.task_ctx()).await.expect("run");
+    one_batch(batches)
+        .column(0)
+        .as_primitive::<Float64Type>()
+        .value(0)
+}
+
+/// The box drops the rows of a kept row group that lie outside it, before the
+/// other columns are decoded.
+#[tokio::test]
+async fn a_box_filters_rows_inside_a_kept_row_group() {
+    let (ctx, _dir) = table(4).await;
+    // Row group 0 holds (0,0) to (3,3). The box keeps it and drops the other
+    // three. Inside it, the row filter drops (3,3).
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t \
+         WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))'))",
+    )
+    .await;
+
+    assert_eq!(
+        sum_of(&ctx, &plan).await,
+        303.0,
+        "temperatures 100, 101 and 102"
+    );
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(1));
+}
+
+/// A plain column filter drops the rows of a kept row group that fail it.
+#[tokio::test]
+async fn a_plain_column_filter_filters_rows_inside_a_kept_row_group() {
+    let (ctx, _dir) = table(4).await;
+    // Row group 1 holds time 40, 50, 60 and 70. Statistics keep only it, and
+    // the row filter drops 60 and 70.
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t WHERE time >= 40 AND time < 60",
+    )
+    .await;
+
+    assert_eq!(sum_of(&ctx, &plan).await, 209.0, "temperatures 104 and 105");
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(2));
+}
+
+/// A selective range filter runs as its own first row filter step, and the
+/// other filters follow on the rows it kept. The answer is the same.
+#[tokio::test]
+async fn a_selective_column_filter_runs_first_and_answers_the_same() {
+    let (ctx, _dir) = table(4).await;
+    // Statistics keep row group 3 (time 120 to 150). In it, `time >= 140`
+    // keeps an estimated third of the rows, so it becomes the first step.
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t WHERE temperature > 0 AND time >= 140",
+    )
+    .await;
+
+    assert_eq!(sum_of(&ctx, &plan).await, 229.0, "temperatures 114 and 115");
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(2));
+}
+
+/// A WKB file with a bbox covering column gets the same row filter as a
+/// native point column: the box test reads the covering, not the WKB.
+#[tokio::test]
+async fn a_box_filters_wkb_rows_through_the_bbox_covering() {
+    let dir = tempfile::tempdir().unwrap();
+    write_wkb_fixture(&dir.path().join("part-0.geoparquet"), 4);
+    let ctx = session_over(dir.path()).await;
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t \
+         WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))'))",
+    )
+    .await;
+
+    assert_eq!(
+        sum_of(&ctx, &plan).await,
+        303.0,
+        "temperatures 100, 101 and 102"
+    );
+    assert_eq!(counter(&plan, "geoparquet_row_groups_pruned"), Some(3));
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(1));
 }
 
 /// A filter that statistics cannot decide reads every row group and still
