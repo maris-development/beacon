@@ -59,6 +59,8 @@ pub struct GeoParquetSource {
     /// filters to every row. The plan applies the inexact filters again above
     /// the scan.
     filters: ScanFilters,
+    /// True when the reader loads the page index of each file.
+    page_index: bool,
     /// The rule that merged the table schema. It decides which casts read
     /// null when the scan config holds no adapter. The format sets it from the
     /// session when it plans.
@@ -79,6 +81,7 @@ impl GeoParquetSource {
             batch_size: 128 * 1024,
             query_box: None,
             filters: ScanFilters::new(true),
+            page_index: false,
             type_widening: Arc::new(DefaultArrowTypeWidening::new()),
             file_cache: Arc::new(GeoParquetFileCache::new()),
             view_types: ViewTypes::default(),
@@ -97,6 +100,15 @@ impl GeoParquetSource {
     /// reports each filter on plain file columns as exact.
     pub fn with_pushdown_filters(mut self, pushdown_filters: bool) -> Self {
         self.filters.row_filter = pushdown_filters;
+        self
+    }
+
+    /// The same source, with the page index on or off.
+    ///
+    /// When on, parquet-rs reads only the pages that hold the rows the row
+    /// filter keeps.
+    pub fn with_page_index(mut self, page_index: bool) -> Self {
+        self.page_index = page_index;
         self
     }
 
@@ -162,7 +174,7 @@ impl FileSource for GeoParquetSource {
         // derives its input schema the same way, so the two always agree.
         let read_schema = Arc::new(file_schema.project(&self.projection.file_indices)?);
 
-        let opener = Arc::new(GeoParquetOpener::new(
+        let opener = GeoParquetOpener::new(
             object_store,
             read_schema,
             self.batch_size,
@@ -173,7 +185,9 @@ impl FileSource for GeoParquetSource {
             scan_adapter_factory(base_config, self.type_widening.as_ref()),
             Arc::clone(&self.file_cache),
             self.view_types,
-        )) as Arc<dyn FileOpener>;
+        )
+        .with_page_index(self.page_index);
+        let opener = Arc::new(opener) as Arc<dyn FileOpener>;
 
         ProjectionOpener::try_new(self.projection.clone(), opener, file_schema)
     }

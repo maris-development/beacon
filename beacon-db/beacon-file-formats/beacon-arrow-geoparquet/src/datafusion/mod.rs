@@ -40,7 +40,8 @@ pub mod source;
 
 pub const GEOPARQUET_EXTENSION: &str = "geoparquet";
 
-/// The options of GeoParquet. `force_view_types` and `pushdown_filters` are read options. The other options are write options.
+/// The options of GeoParquet. `force_view_types`, `pushdown_filters` and `enable_page_index`
+/// are read options. The other options are write options.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GeoParquetOptions {
     /// The column with the longitude of the point column.
@@ -61,6 +62,10 @@ pub struct GeoParquetOptions {
     /// filters on plain columns in full. `None` is `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushdown_filters: Option<bool>,
+    /// True when the scan loads the page index of each file, so the row
+    /// filter reads only the pages it needs. `None` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_page_index: Option<bool>,
 }
 
 /// The encoding of the geometry columns in a GeoParquet file.
@@ -91,13 +96,14 @@ impl std::str::FromStr for GeometryEncoding {
 
 impl GeoParquetOptions {
     /// The option keys, without the `format.` prefix.
-    pub const KEYS: [&str; 6] = [
+    pub const KEYS: [&str; 7] = [
         "longitude_column",
         "latitude_column",
         "geometry_column",
         "geometry_encoding",
         "force_view_types",
         "pushdown_filters",
+        "enable_page_index",
     ];
 
     /// The string and binary columns that read as view types.
@@ -112,6 +118,11 @@ impl GeoParquetOptions {
     /// True when the scan filters rows while it decodes. On when not set.
     pub fn pushdown_filters(&self) -> bool {
         self.pushdown_filters.unwrap_or(true)
+    }
+
+    /// True when the scan loads the page index of each file. Off when not set.
+    pub fn enable_page_index(&self) -> bool {
+        self.enable_page_index.unwrap_or(false)
     }
 
     /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
@@ -130,7 +141,7 @@ impl GeoParquetOptions {
                 return Err(exec_datafusion_err!(
                     "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
                      'latitude_column', 'geometry_column', 'geometry_encoding', \
-                     'force_view_types' and 'pushdown_filters'."
+                     'force_view_types', 'pushdown_filters' and 'enable_page_index'."
                 ));
             }
         }
@@ -152,6 +163,9 @@ impl GeoParquetOptions {
         }
         if let Some(flag) = value("pushdown_filters") {
             self.pushdown_filters = Some(parse_bool("pushdown_filters", &flag)?);
+        }
+        if let Some(flag) = value("enable_page_index") {
+            self.enable_page_index = Some(parse_bool("enable_page_index", &flag)?);
         }
         Ok(())
     }
@@ -342,7 +356,8 @@ impl FileFormat for GeoParquetFormat {
             .with_type_widening(Arc::clone(&session_widening(state).strategy))
             .with_file_cache(GeoParquetFileCache::of_session(state.config()))
             .with_view_types(self.options.view_types())
-            .with_pushdown_filters(self.options.pushdown_filters());
+            .with_pushdown_filters(self.options.pushdown_filters())
+            .with_page_index(self.options.enable_page_index());
 
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
@@ -375,7 +390,8 @@ impl FileFormat for GeoParquetFormat {
         Arc::new(
             GeoParquetSource::new(table_schema)
                 .with_view_types(self.options.view_types())
-                .with_pushdown_filters(self.options.pushdown_filters()),
+                .with_pushdown_filters(self.options.pushdown_filters())
+                .with_page_index(self.options.enable_page_index()),
         )
     }
 }
@@ -1012,6 +1028,7 @@ mod tests {
             geometry_encoding: None,
             force_view_types: None,
             pushdown_filters: None,
+            enable_page_index: None,
         };
         assert_eq!(
             WriteGeometry::plan(&schema, &options).unwrap(),
@@ -1128,6 +1145,31 @@ mod tests {
     }
 
     #[test]
+    fn the_enable_page_index_option_reads_a_flag() {
+        let mut options = GeoParquetOptions::default();
+        assert!(!options.enable_page_index(), "off when not set");
+        options
+            .apply_format_options(&HashMap::from([(
+                "format.enable_page_index".to_string(),
+                "True".to_string(),
+            )]))
+            .unwrap();
+        assert!(options.enable_page_index());
+
+        let error = options
+            .apply_format_options(&HashMap::from([(
+                "enable_page_index".to_string(),
+                "1".to_string(),
+            )]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("enable_page_index must be true or false"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_copy_option_wins_over_the_factory_option() {
         let factory = GeoParquetFormatFactory::new(GeoParquetOptions {
             longitude_column: Some("a".to_string()),
@@ -1136,6 +1178,7 @@ mod tests {
             geometry_encoding: None,
             force_view_types: None,
             pushdown_filters: None,
+            enable_page_index: None,
         });
         let ctx = datafusion::prelude::SessionContext::new();
         let format = factory

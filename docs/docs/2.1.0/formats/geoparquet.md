@@ -87,13 +87,15 @@ See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-The read reads two keys. The [table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet
-table, for example `use_statistics_pruning`.
+The read reads three keys. Set them on an external table. `read_geoparquet` takes no option. The
+[table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet table, for example
+`use_statistics_pruning`.
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `force_view_types` | Not set | Read string and binary columns as view types. The value is `true` or `false`. |
 | `pushdown_filters` | `true` | With `true`, the scan filters rows while it decodes. It decodes the other columns only for the rows that pass. A filter that reads only columns of the files is done in full in the scan. A spatial filter, or a filter on a partition column, still runs after the scan. With `false`, every filter runs after the scan. The scan still skips row groups. |
+| `enable_page_index` | `false` | With `true`, the scan reads the page index of each file. The row filter then reads only the pages that hold rows it keeps. A file without a page index still opens. |
 
 A view type points to the data in the file and does not copy each value. The modes are the same as
 for [Parquet](/docs/2.1.0/formats/parquet):
@@ -122,6 +124,17 @@ OPTIONS ('pushdown_filters' 'false');
 
 Set `pushdown_filters` to `false` when the filters keep almost every row. The row filter then
 drops few rows, and a filter column that the query also selects is decoded two times.
+
+Set `enable_page_index` to `true` for files in a remote store, such as S3, when the filters keep
+few rows. Each page that the scan does not read saves network time. On local files, keep the
+default: the page index makes scans with many partitions slower.
+
+```sql
+CREATE EXTERNAL TABLE argo
+STORED AS GEOPARQUET
+LOCATION 's3://bucket/argo/*.geoparquet'
+OPTIONS ('enable_page_index' 'true');
+```
 
 The write reads these keys. The HTTP API `geoparquet` output format takes the same keys. Beacon
 refuses an unknown key.

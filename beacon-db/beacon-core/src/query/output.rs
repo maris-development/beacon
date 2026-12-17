@@ -297,6 +297,7 @@ impl OutputFormat {
                     geometry_encoding: *geometry_encoding,
                     force_view_types: None,
                     pushdown_filters: None,
+                    enable_page_index: None,
                 },
             )))),
             OutputFormat::NetCDF(options) => {

@@ -740,6 +740,71 @@ async fn an_exact_filter_reads_a_missing_column_as_null() {
     );
 }
 
+/// A plain Parquet file of 1000 rows in one row group, with a page each 10 rows.
+fn write_paged_file(path: &std::path::Path) {
+    let mut time = Vec::with_capacity(1000);
+    let mut value = Vec::with_capacity(1000);
+    for i in 0..1000i64 {
+        time.push(i);
+        value.push(i as f64 * 0.5);
+    }
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("time", DataType::Int64, false),
+        Field::new("value", DataType::Float64, false),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(time)),
+        Arc::new(Float64Array::from(value)),
+    ];
+    let batch = RecordBatch::try_new(schema, columns).unwrap();
+    let props = WriterProperties::builder()
+        .set_data_page_row_count_limit(10)
+        .set_write_batch_size(10)
+        .build();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), Some(props)).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+/// The `(time, value)` pairs of `batches`, in order.
+fn time_value_rows(batches: &[RecordBatch]) -> Vec<(i64, f64)> {
+    let mut rows = Vec::new();
+    for batch in batches {
+        let time = batch.column(0).as_primitive::<Int64Type>();
+        let value = batch.column(1).as_primitive::<Float64Type>();
+        for i in 0..batch.num_rows() {
+            rows.push((time.value(i), value.value(i)));
+        }
+    }
+    rows
+}
+
+/// With `enable_page_index` on, the row filter reads only some pages. The
+/// rows are the same as with the option off.
+#[tokio::test]
+async fn the_page_index_returns_the_same_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    write_paged_file(&dir.path().join("paged.geoparquet"));
+    let sql = "SELECT time, value FROM t WHERE time >= 123 AND time < 177 ORDER BY time";
+
+    let off = session_with(dir.path(), GeoParquetOptions::default(), None).await;
+    let without_index = time_value_rows(&query(&off, sql).await);
+
+    let options = GeoParquetOptions {
+        enable_page_index: Some(true),
+        ..Default::default()
+    };
+    let on = session_with(dir.path(), options, None).await;
+    let plan = physical_plan(&on, sql).await;
+    let with_index = time_value_rows(&collect(Arc::clone(&plan), on.task_ctx()).await.unwrap());
+
+    assert_eq!(without_index.len(), 54);
+    assert_eq!(without_index.first(), Some(&(123, 61.5)));
+    assert_eq!(with_index, without_index);
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(946));
+}
+
 /// A filter that statistics cannot decide reads every row group and still
 /// answers correctly.
 #[tokio::test]
