@@ -25,7 +25,7 @@ use object_store::{ObjectMeta, ObjectStore};
 use crate::datafusion::source::GeoParquetSource;
 
 pub use geometry::WriteGeometry;
-pub use reader::GeoParquetFileCache;
+pub use reader::{GeoParquetFileCache, ViewTypes};
 
 mod bbox;
 mod geometry;
@@ -38,7 +38,7 @@ pub mod source;
 
 pub const GEOPARQUET_EXTENSION: &str = "geoparquet";
 
-/// The write options of GeoParquet. The read uses none of them.
+/// The options of GeoParquet. `force_view_types` is a read option. The other options are write options.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GeoParquetOptions {
     /// The column with the longitude of the point column.
@@ -51,6 +51,10 @@ pub struct GeoParquetOptions {
     /// The encoding of the geometry columns. `None` is [`GeometryEncoding::GeoArrow`].
     #[serde(default)]
     pub geometry_encoding: Option<GeometryEncoding>,
+    /// `Some(true)` reads each string and binary column as a view type, `Some(false)`
+    /// keeps the file types. `None` reads only `LargeUtf8` as `Utf8View`.
+    #[serde(default)]
+    pub force_view_types: Option<bool>,
 }
 
 /// The encoding of the geometry columns in a GeoParquet file.
@@ -81,12 +85,22 @@ impl std::str::FromStr for GeometryEncoding {
 
 impl GeoParquetOptions {
     /// The option keys, without the `format.` prefix.
-    pub const KEYS: [&str; 4] = [
+    pub const KEYS: [&str; 5] = [
         "longitude_column",
         "latitude_column",
         "geometry_column",
         "geometry_encoding",
+        "force_view_types",
     ];
+
+    /// The string and binary columns that read as view types.
+    pub fn view_types(&self) -> ViewTypes {
+        match self.force_view_types {
+            None => ViewTypes::LargeStrings,
+            Some(true) => ViewTypes::All,
+            Some(false) => ViewTypes::Off,
+        }
+    }
 
     /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
     /// wins over the value in `self`.
@@ -103,7 +117,8 @@ impl GeoParquetOptions {
             if !Self::KEYS.contains(&bare) {
                 return Err(exec_datafusion_err!(
                     "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
-                     'latitude_column', 'geometry_column' and 'geometry_encoding'."
+                     'latitude_column', 'geometry_column', 'geometry_encoding' and \
+                     'force_view_types'."
                 ));
             }
         }
@@ -120,7 +135,21 @@ impl GeoParquetOptions {
         if let Some(encoding) = value("geometry_encoding") {
             self.geometry_encoding = Some(encoding.parse()?);
         }
+        if let Some(force) = value("force_view_types") {
+            self.force_view_types = Some(parse_bool("force_view_types", &force)?);
+        }
         Ok(())
+    }
+}
+
+/// `true` or `false` for the option `key`, in any case. Another value is an error.
+fn parse_bool(key: &str, value: &str) -> datafusion::error::Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(datafusion::error::DataFusionError::Configuration(format!(
+            "{key} must be true or false, not '{other}'"
+        ))),
     }
 }
 
@@ -167,6 +196,7 @@ impl FileFormatFactoryExt for GeoParquetFormatFactory {
                 .opt_str(format.options.longitude_column.as_deref())
                 .opt_str(format.options.latitude_column.as_deref())
                 .opt_str(format.options.geometry_column.as_deref())
+                .str(format.options.view_types().key())
                 .finish(),
         )
     }
@@ -230,11 +260,12 @@ impl FileFormat for GeoParquetFormat {
         // Read the GeoArrow schema of each file at the same time. Then merge the
         // schemas into one. The plain Parquet format does the same.
         let file_cache = GeoParquetFileCache::of_session(state.config());
+        let view_types = self.options.view_types();
         let schemas = stream::iter(objects.iter().cloned())
             .map(|object| {
                 let store = Arc::clone(store);
                 let file_cache = Arc::clone(&file_cache);
-                async move { file_cache.fetch_schema(store, object).await }
+                async move { file_cache.fetch_schema(store, object, view_types).await }
             })
             .buffered(file_open_parallelism())
             .try_collect::<Vec<_>>()
@@ -294,7 +325,8 @@ impl FileFormat for GeoParquetFormat {
         let source = GeoParquetSource::new(table_schema)
             .with_projection(projection)
             .with_type_widening(Arc::clone(&session_widening(state).strategy))
-            .with_file_cache(GeoParquetFileCache::of_session(state.config()));
+            .with_file_cache(GeoParquetFileCache::of_session(state.config()))
+            .with_view_types(self.options.view_types());
 
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
@@ -324,7 +356,7 @@ impl FileFormat for GeoParquetFormat {
         &self,
         table_schema: datafusion::datasource::table_schema::TableSchema,
     ) -> Arc<dyn FileSource> {
-        Arc::new(GeoParquetSource::new(table_schema))
+        Arc::new(GeoParquetSource::new(table_schema).with_view_types(self.options.view_types()))
     }
 }
 
@@ -513,7 +545,7 @@ mod tests {
         let object = put_fixture(&store, &path).await;
 
         let table_schema = GeoParquetFileCache::new()
-            .fetch_schema(object_store.clone(), object.clone())
+            .fetch_schema(object_store.clone(), object.clone(), ViewTypes::default())
             .await
             .expect("schema");
         let ts = TableSchema::from_file_schema(table_schema);
@@ -572,7 +604,7 @@ mod tests {
 
         let file_cache = Arc::new(GeoParquetFileCache::new());
         let file_schema = file_cache
-            .fetch_schema(object_store.clone(), object.clone())
+            .fetch_schema(object_store.clone(), object.clone(), ViewTypes::default())
             .await
             .expect("schema");
         // Project to the `id` column only — geometry should be dropped.
@@ -589,6 +621,7 @@ mod tests {
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
             file_cache,
+            ViewTypes::default(),
         );
         let stream = opener
             .open(PartitionedFile::from(object))
@@ -848,7 +881,7 @@ mod tests {
 
         let file_cache = Arc::new(GeoParquetFileCache::new());
         let inferred = file_cache
-            .fetch_schema(object_store.clone(), object.clone())
+            .fetch_schema(object_store.clone(), object.clone(), ViewTypes::default())
             .await
             .expect("plain parquet should infer a schema");
         assert!(inferred.field_with_name("id").is_ok());
@@ -864,6 +897,7 @@ mod tests {
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
             file_cache,
+            ViewTypes::default(),
         );
         let stream = opener
             .open(PartitionedFile::from(object))
@@ -956,6 +990,7 @@ mod tests {
             latitude_column: Some("north".to_string()),
             geometry_column: None,
             geometry_encoding: None,
+            force_view_types: None,
         };
         assert_eq!(
             WriteGeometry::plan(&schema, &options).unwrap(),
@@ -1001,6 +1036,48 @@ mod tests {
         assert_eq!(options.geometry_encoding, Some(GeometryEncoding::Wkb));
     }
 
+    /// The option value of `force_view_types`, or the error it gives.
+    fn view_types_of(value: &str) -> datafusion::error::Result<ViewTypes> {
+        let mut options = GeoParquetOptions::default();
+        options.apply_format_options(&HashMap::from([(
+            "format.force_view_types".to_string(),
+            value.to_string(),
+        )]))?;
+        Ok(options.view_types())
+    }
+
+    #[test]
+    fn force_view_types_selects_the_view_mode() {
+        assert_eq!(
+            GeoParquetOptions::default().view_types(),
+            ViewTypes::LargeStrings
+        );
+        assert_eq!(view_types_of("true").unwrap(), ViewTypes::All);
+        assert_eq!(view_types_of("FALSE").unwrap(), ViewTypes::Off);
+        let error = view_types_of("yes").unwrap_err().to_string();
+        assert!(
+            error.contains("force_view_types") && error.contains("'yes'"),
+            "{error}"
+        );
+    }
+
+    /// Two tables with other view modes do not share a cached schema.
+    #[test]
+    fn each_view_mode_has_its_own_schema_fingerprint() {
+        let factory = GeoParquetFormatFactory::new(GeoParquetOptions::default());
+        let mut fingerprints = Vec::new();
+        for force in [None, Some(true), Some(false)] {
+            let format = GeoParquetFormat::new(GeoParquetOptions {
+                force_view_types: force,
+                ..Default::default()
+            });
+            fingerprints.push(factory.schema_options_fingerprint(&format).unwrap());
+        }
+        assert_ne!(fingerprints[0], fingerprints[1]);
+        assert_ne!(fingerprints[0], fingerprints[2]);
+        assert_ne!(fingerprints[1], fingerprints[2]);
+    }
+
     #[test]
     fn a_copy_option_wins_over_the_factory_option() {
         let factory = GeoParquetFormatFactory::new(GeoParquetOptions {
@@ -1008,6 +1085,7 @@ mod tests {
             latitude_column: Some("b".to_string()),
             geometry_column: None,
             geometry_encoding: None,
+            force_view_types: None,
         });
         let ctx = datafusion::prelude::SessionContext::new();
         let format = factory

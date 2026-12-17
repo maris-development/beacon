@@ -295,6 +295,7 @@ impl OutputFormat {
                     latitude_column: latitude_column.clone(),
                     geometry_column: geometry_column.clone(),
                     geometry_encoding: *geometry_encoding,
+                    force_view_types: None,
                 },
             )))),
             OutputFormat::NetCDF(options) => {

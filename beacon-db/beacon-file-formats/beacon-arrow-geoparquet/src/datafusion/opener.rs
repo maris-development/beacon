@@ -26,7 +26,7 @@ use crate::datafusion::bbox::QueryBox;
 use crate::datafusion::pruning::{
     prune_by_bloom_filters, prune_by_statistics, statistics_predicate,
 };
-use crate::datafusion::reader::GeoParquetFileCache;
+use crate::datafusion::reader::{GeoParquetFileCache, ViewTypes};
 use crate::datafusion::row_filter::{BoxPredicate, column_filter_steps};
 
 /// What the bounding box pruning did, for `EXPLAIN ANALYZE`.
@@ -89,6 +89,8 @@ pub struct GeoParquetOpener {
     adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
     /// The decoded footers of the engine that runs the scan.
     file_cache: Arc<GeoParquetFileCache>,
+    /// The string and binary columns that read as view types.
+    view_types: ViewTypes,
 }
 
 impl GeoParquetOpener {
@@ -103,6 +105,7 @@ impl GeoParquetOpener {
         metrics: &ExecutionPlanMetricsSet,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
         file_cache: Arc<GeoParquetFileCache>,
+        view_types: ViewTypes,
     ) -> Self {
         Self {
             object_store,
@@ -114,6 +117,7 @@ impl GeoParquetOpener {
             bbox_metrics: BboxMetrics::new(metrics),
             adapter_factory,
             file_cache,
+            view_types,
         }
     }
 
@@ -130,10 +134,11 @@ impl GeoParquetOpener {
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
         file_cache: Arc<GeoParquetFileCache>,
+        view_types: ViewTypes,
     ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
         // The file's footer, decoded once and shared by every partition of the scan.
         let file = file_cache
-            .open_file(Arc::clone(&object_store), object.clone())
+            .open_file(Arc::clone(&object_store), object.clone(), view_types)
             .await?;
         let mut builder = file.stream_builder(object_store, &object);
         // Full GeoArrow schema of this file (geometry decoded to native types),
@@ -317,6 +322,7 @@ impl FileOpener for GeoParquetOpener {
             self.bbox_metrics.clone(),
             Arc::clone(&self.adapter_factory),
             Arc::clone(&self.file_cache),
+            self.view_types,
         )
         .boxed();
 

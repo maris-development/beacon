@@ -87,9 +87,30 @@ See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-The read has no format option. The
-[table keys](/docs/2.1.0/formats/#table-keys) work on a GeoParquet table, for example
-`use_statistics_pruning`.
+The read reads one key. The [table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet
+table, for example `use_statistics_pruning`.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `force_view_types` | Not set | Read string and binary columns as view types. The value is `true` or `false`. |
+
+A view type points to the data in the file and does not copy each value. The modes are the same as
+for [Parquet](/docs/2.1.0/formats/parquet):
+
+- Not set: a `large_string` column reads as `Utf8View`. Each other column keeps its type.
+- `true`: each string column reads as `Utf8View`, and each binary column as `BinaryView`. A geometry
+  column stays a geometry column. A scan or a filter on strings gets faster. A group by on a string
+  column with many values can get slower.
+- `false`: each column keeps its type, also `LargeUtf8`.
+
+```sql
+CREATE EXTERNAL TABLE stations
+STORED AS GEOPARQUET
+LOCATION 'spatial/stations/*.geoparquet'
+OPTIONS ('force_view_types' 'true');
+```
+
+`read_geoparquet` takes no option, so it reads with the default.
 
 The write reads these keys. The HTTP API `geoparquet` output format takes the same keys. Beacon
 refuses an unknown key.
