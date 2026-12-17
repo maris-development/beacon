@@ -1544,6 +1544,7 @@ dependencies = [
  "beacon-object-store",
  "beacon-type-widening",
  "blake3",
+ "bytes",
  "chrono",
  "datafusion",
  "futures",

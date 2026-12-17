@@ -25,8 +25,9 @@ use crate::datafusion::bbox::QueryBox;
 use crate::datafusion::decode::GeoArrowBatches;
 use crate::datafusion::filters::{ScanFilters, file_filters};
 use crate::datafusion::pruning::{prune_by_bloom_filters, prune_by_statistics};
-use crate::datafusion::reader::{GeoParquetFileCache, ViewTypes};
+use crate::datafusion::reader::{GeoParquetFileCache, ReadAhead, ViewTypes};
 use crate::datafusion::row_filter::{BoxPredicate, column_filter_steps};
+use beacon_datafusion_ext::prefetch::{PrefetchOptions, PrefetchPlan, byte_range};
 
 /// What the bounding box pruning did, for `EXPLAIN ANALYZE`.
 #[derive(Debug, Clone)]
@@ -83,6 +84,8 @@ pub struct GeoParquetOpener {
     filters: ScanFilters,
     /// True when the opener loads the page index of each file.
     page_index: bool,
+    /// The read-ahead of each file, or `None` for no read-ahead.
+    read_ahead: Option<PrefetchOptions>,
     /// The table's file columns, without partition columns.
     logical_file_schema: SchemaRef,
     bbox_metrics: BboxMetrics,
@@ -115,6 +118,7 @@ impl GeoParquetOpener {
             query_box,
             filters,
             page_index: false,
+            read_ahead: None,
             logical_file_schema,
             bbox_metrics: BboxMetrics::new(metrics),
             adapter_factory,
@@ -129,6 +133,12 @@ impl GeoParquetOpener {
         self
     }
 
+    /// The same opener, with the read-ahead of the table.
+    pub(crate) fn with_read_ahead(mut self, read_ahead: Option<PrefetchOptions>) -> Self {
+        self.read_ahead = read_ahead;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn read_task(
         object: ObjectMeta,
@@ -139,6 +149,7 @@ impl GeoParquetOpener {
         query_box: Option<QueryBox>,
         filters: ScanFilters,
         page_index: bool,
+        read_ahead: Option<PrefetchOptions>,
         logical_file_schema: SchemaRef,
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
@@ -157,7 +168,17 @@ impl GeoParquetOpener {
                 .open_file(Arc::clone(&object_store), object.clone(), view_types)
                 .await?
         };
-        let mut builder = file.stream_builder(object_store, &object);
+        // The opener sets the row groups of the plan once it pruned them.
+        let plan = PrefetchPlan::new();
+        let mut file_read_ahead = None;
+        if let Some(options) = read_ahead {
+            file_read_ahead = Some(ReadAhead {
+                range: byte_range(range.as_ref()),
+                plan: plan.clone(),
+                options,
+            });
+        }
+        let mut builder = file.stream_builder(object_store, &object, file_read_ahead);
         // Full GeoArrow schema of this file (geometry decoded to native types),
         // and the `geo` metadata it came from. A plain Parquet file has none.
         let file_schema = Arc::clone(file.schema());
@@ -250,7 +271,8 @@ impl GeoParquetOpener {
             }
         }
 
-        // The row groups the scan reads, for the row filter's estimates.
+        // The row groups the scan reads, for the read-ahead and the row filter's estimates.
+        plan.set(keep.clone());
         let mut read_groups = Vec::with_capacity(keep.len());
         for index in &keep {
             read_groups.push(builder.metadata().row_group(*index).clone());
@@ -338,6 +360,7 @@ impl FileOpener for GeoParquetOpener {
             self.query_box.clone(),
             self.filters.clone(),
             self.page_index,
+            self.read_ahead,
             Arc::clone(&self.logical_file_schema),
             self.bbox_metrics.clone(),
             Arc::clone(&self.adapter_factory),

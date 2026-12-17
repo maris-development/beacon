@@ -18,6 +18,7 @@ use datafusion::{
 use datafusion_datasource::projection::{ProjectionOpener, SplitProjection};
 use object_store::ObjectStore;
 
+use beacon_datafusion_ext::prefetch::PrefetchOptions;
 use beacon_type_widening::expr_adapter::scan_adapter_factory;
 use beacon_type_widening::{ArrowTypeWideningStrategy, DefaultArrowTypeWidening};
 
@@ -61,6 +62,8 @@ pub struct GeoParquetSource {
     filters: ScanFilters,
     /// True when the reader loads the page index of each file.
     page_index: bool,
+    /// The read-ahead of each file, or `None` for no read-ahead.
+    read_ahead: Option<PrefetchOptions>,
     /// The rule that merged the table schema. It decides which casts read
     /// null when the scan config holds no adapter. The format sets it from the
     /// session when it plans.
@@ -82,6 +85,7 @@ impl GeoParquetSource {
             query_box: None,
             filters: ScanFilters::new(true),
             page_index: false,
+            read_ahead: None,
             type_widening: Arc::new(DefaultArrowTypeWidening::new()),
             file_cache: Arc::new(GeoParquetFileCache::new()),
             view_types: ViewTypes::default(),
@@ -110,6 +114,20 @@ impl GeoParquetSource {
     pub fn with_page_index(mut self, page_index: bool) -> Self {
         self.page_index = page_index;
         self
+    }
+
+    /// The same source, with the read-ahead of the table.
+    ///
+    /// With `Some`, the reader fetches the next row groups that the scan reads
+    /// while the current one decodes.
+    pub fn with_read_ahead(mut self, read_ahead: Option<PrefetchOptions>) -> Self {
+        self.read_ahead = read_ahead;
+        self
+    }
+
+    /// The read-ahead of each file, or `None` for no read-ahead.
+    pub fn read_ahead(&self) -> Option<PrefetchOptions> {
+        self.read_ahead
     }
 
     /// The same source, with the footer cache of the engine.
@@ -186,7 +204,8 @@ impl FileSource for GeoParquetSource {
             Arc::clone(&self.file_cache),
             self.view_types,
         )
-        .with_page_index(self.page_index);
+        .with_page_index(self.page_index)
+        .with_read_ahead(self.read_ahead);
         let opener = Arc::new(opener) as Arc<dyn FileOpener>;
 
         ProjectionOpener::try_new(self.projection.clone(), opener, file_schema)

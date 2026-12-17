@@ -5,10 +5,12 @@
 //! crate's [`GeoParquetReaderBuilder`] extension so geometry columns described
 //! in the file's `geo` metadata are decoded to their native GeoArrow type.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use beacon_datafusion_ext::prefetch::{PrefetchOptions, PrefetchPlan, PrefetchReader};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::prelude::SessionConfig;
 use datafusion_datasource_parquet::metadata::DFParquetMetadata;
@@ -20,7 +22,7 @@ use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore};
 use parquet::arrow::ParquetRecordBatchStreamBuilder;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
-use parquet::arrow::async_reader::ParquetObjectReader;
+use parquet::arrow::async_reader::{AsyncFileReader, ParquetObjectReader};
 use parquet::file::metadata::PageIndexPolicy;
 
 /// Coordinate layout used when decoding geometry columns to native GeoArrow.
@@ -30,7 +32,7 @@ use parquet::file::metadata::PageIndexPolicy;
 pub(crate) const COORD_TYPE: CoordType = CoordType::Separated;
 
 /// The concrete async Parquet reader builder used throughout this crate.
-pub(crate) type GeoStreamBuilder = ParquetRecordBatchStreamBuilder<ParquetObjectReader>;
+pub(crate) type GeoStreamBuilder = ParquetRecordBatchStreamBuilder<Box<dyn AsyncFileReader>>;
 
 /// Upper bound for the decoded file metadata one cache keeps.
 const FILE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -84,15 +86,43 @@ impl OpenedFile {
     }
 
     /// A streaming reader builder over the decoded footer. It does no I/O.
+    ///
+    /// With `read_ahead`, the reader requests the next row groups of the plan
+    /// while the current one decodes.
     pub(crate) fn stream_builder(
         &self,
         object_store: Arc<dyn ObjectStore>,
         object: &ObjectMeta,
+        read_ahead: Option<ReadAhead>,
     ) -> GeoStreamBuilder {
-        let reader = ParquetObjectReader::new(object_store, object.location.clone())
+        let plain = ParquetObjectReader::new(Arc::clone(&object_store), object.location.clone())
             .with_file_size(object.size);
+        let reader: Box<dyn AsyncFileReader> = match read_ahead {
+            None => Box::new(plain),
+            Some(read_ahead) => Box::new(
+                PrefetchReader::new(
+                    Box::new(plain),
+                    object_store,
+                    object.location.clone(),
+                    read_ahead.range,
+                    read_ahead.options,
+                )
+                .with_metadata(Arc::clone(self.metadata.metadata()))
+                .with_plan(read_ahead.plan),
+            ),
+        };
         ParquetRecordBatchStreamBuilder::new_with_metadata(reader, self.metadata.clone())
     }
+}
+
+/// The read-ahead of one file of a scan.
+pub(crate) struct ReadAhead {
+    /// The byte range of the scan partition.
+    pub(crate) range: Option<Range<u64>>,
+    /// The row groups the scan reads, set once the opener pruned them.
+    pub(crate) plan: PrefetchPlan,
+    /// How far the reader reads ahead.
+    pub(crate) options: PrefetchOptions,
 }
 
 /// Identifies one version of one file in one store, read with one view mode.
@@ -280,8 +310,9 @@ fn builder_over(
     object: &ObjectMeta,
     metadata: &ArrowReaderMetadata,
 ) -> GeoStreamBuilder {
-    let reader =
-        ParquetObjectReader::new(object_store, object.location.clone()).with_file_size(object.size);
+    let reader: Box<dyn AsyncFileReader> = Box::new(
+        ParquetObjectReader::new(object_store, object.location.clone()).with_file_size(object.size),
+    );
     ParquetRecordBatchStreamBuilder::new_with_metadata(reader, metadata.clone())
 }
 

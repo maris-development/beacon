@@ -4,6 +4,7 @@ use arrow::datatypes::SchemaRef;
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{DatasetMetadata, FileFormatFactoryExt, SchemaOptions};
 use beacon_datafusion_ext::format_options::format_option;
+use beacon_datafusion_ext::prefetch::PrefetchOptions;
 use beacon_type_widening::{label_by_object, session_widening};
 use datafusion::{
     catalog::{Session, memory::DataSourceExec},
@@ -66,6 +67,15 @@ pub struct GeoParquetOptions {
     /// filter reads only the pages it needs. `None` is `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_page_index: Option<bool>,
+    /// True when the scan fetches the next row groups while the current one
+    /// decodes. `None` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_group_read_ahead: Option<bool>,
+    /// True when the read-ahead fetches the output columns after a row filter
+    /// only while the filter keeps rows in at least half of the row groups.
+    /// False reads every column ahead. `None` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_column_read_ahead: Option<bool>,
 }
 
 /// The encoding of the geometry columns in a GeoParquet file.
@@ -96,7 +106,7 @@ impl std::str::FromStr for GeometryEncoding {
 
 impl GeoParquetOptions {
     /// The option keys, without the `format.` prefix.
-    pub const KEYS: [&str; 7] = [
+    pub const KEYS: [&str; 9] = [
         "longitude_column",
         "latitude_column",
         "geometry_column",
@@ -104,6 +114,8 @@ impl GeoParquetOptions {
         "force_view_types",
         "pushdown_filters",
         "enable_page_index",
+        "row_group_read_ahead",
+        "lead_column_read_ahead",
     ];
 
     /// The string and binary columns that read as view types.
@@ -125,6 +137,16 @@ impl GeoParquetOptions {
         self.enable_page_index.unwrap_or(false)
     }
 
+    /// The read-ahead of the scan, or `None` when `row_group_read_ahead` is off.
+    /// Off when not set. The lead column rule is on when not set.
+    pub fn read_ahead(&self) -> Option<PrefetchOptions> {
+        if !self.row_group_read_ahead.unwrap_or(false) {
+            return None;
+        }
+        let lead_columns = self.lead_column_read_ahead.unwrap_or(true);
+        Some(PrefetchOptions::REMOTE.with_lead_columns(lead_columns))
+    }
+
     /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
     /// wins over the value in `self`.
     pub fn apply_format_options(
@@ -141,7 +163,8 @@ impl GeoParquetOptions {
                 return Err(exec_datafusion_err!(
                     "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
                      'latitude_column', 'geometry_column', 'geometry_encoding', \
-                     'force_view_types', 'pushdown_filters' and 'enable_page_index'."
+                     'force_view_types', 'pushdown_filters', 'enable_page_index', \
+                     'row_group_read_ahead' and 'lead_column_read_ahead'."
                 ));
             }
         }
@@ -166,6 +189,12 @@ impl GeoParquetOptions {
         }
         if let Some(flag) = value("enable_page_index") {
             self.enable_page_index = Some(parse_bool("enable_page_index", &flag)?);
+        }
+        if let Some(flag) = value("row_group_read_ahead") {
+            self.row_group_read_ahead = Some(parse_bool("row_group_read_ahead", &flag)?);
+        }
+        if let Some(flag) = value("lead_column_read_ahead") {
+            self.lead_column_read_ahead = Some(parse_bool("lead_column_read_ahead", &flag)?);
         }
         Ok(())
     }
@@ -357,7 +386,8 @@ impl FileFormat for GeoParquetFormat {
             .with_file_cache(GeoParquetFileCache::of_session(state.config()))
             .with_view_types(self.options.view_types())
             .with_pushdown_filters(self.options.pushdown_filters())
-            .with_page_index(self.options.enable_page_index());
+            .with_page_index(self.options.enable_page_index())
+            .with_read_ahead(self.options.read_ahead());
 
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
@@ -391,7 +421,8 @@ impl FileFormat for GeoParquetFormat {
             GeoParquetSource::new(table_schema)
                 .with_view_types(self.options.view_types())
                 .with_pushdown_filters(self.options.pushdown_filters())
-                .with_page_index(self.options.enable_page_index()),
+                .with_page_index(self.options.enable_page_index())
+                .with_read_ahead(self.options.read_ahead()),
         )
     }
 }
@@ -1029,6 +1060,8 @@ mod tests {
             force_view_types: None,
             pushdown_filters: None,
             enable_page_index: None,
+            row_group_read_ahead: None,
+            lead_column_read_ahead: None,
         };
         assert_eq!(
             WriteGeometry::plan(&schema, &options).unwrap(),
@@ -1170,6 +1203,40 @@ mod tests {
     }
 
     #[test]
+    fn the_read_ahead_options_read_a_flag() {
+        let mut options = GeoParquetOptions::default();
+        assert_eq!(options.read_ahead(), None, "off when not set");
+        options
+            .apply_format_options(&HashMap::from([(
+                "format.row_group_read_ahead".to_string(),
+                "true".to_string(),
+            )]))
+            .unwrap();
+        assert_eq!(options.read_ahead(), Some(PrefetchOptions::REMOTE));
+        options
+            .apply_format_options(&HashMap::from([(
+                "lead_column_read_ahead".to_string(),
+                "FALSE".to_string(),
+            )]))
+            .unwrap();
+        assert_eq!(
+            options.read_ahead(),
+            Some(PrefetchOptions::REMOTE.with_lead_columns(false))
+        );
+
+        for key in ["row_group_read_ahead", "lead_column_read_ahead"] {
+            let error = options
+                .apply_format_options(&HashMap::from([(key.to_string(), "yes".to_string())]))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{key} must be true or false")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_copy_option_wins_over_the_factory_option() {
         let factory = GeoParquetFormatFactory::new(GeoParquetOptions {
             longitude_column: Some("a".to_string()),
@@ -1179,6 +1246,8 @@ mod tests {
             force_view_types: None,
             pushdown_filters: None,
             enable_page_index: None,
+            row_group_read_ahead: None,
+            lead_column_read_ahead: None,
         });
         let ctx = datafusion::prelude::SessionContext::new();
         let format = factory
