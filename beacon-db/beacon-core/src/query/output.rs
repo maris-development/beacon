@@ -296,6 +296,7 @@ impl OutputFormat {
                     geometry_column: geometry_column.clone(),
                     geometry_encoding: *geometry_encoding,
                     force_view_types: None,
+                    pushdown_filters: None,
                 },
             )))),
             OutputFormat::NetCDF(options) => {

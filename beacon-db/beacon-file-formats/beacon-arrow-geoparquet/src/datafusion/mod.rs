@@ -29,6 +29,7 @@ pub use reader::{GeoParquetFileCache, ViewTypes};
 
 mod bbox;
 mod decode;
+mod filters;
 mod geometry;
 pub mod opener;
 mod pruning;
@@ -39,7 +40,7 @@ pub mod source;
 
 pub const GEOPARQUET_EXTENSION: &str = "geoparquet";
 
-/// The options of GeoParquet. `force_view_types` is a read option. The other options are write options.
+/// The options of GeoParquet. `force_view_types` and `pushdown_filters` are read options. The other options are write options.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GeoParquetOptions {
     /// The column with the longitude of the point column.
@@ -56,6 +57,10 @@ pub struct GeoParquetOptions {
     /// keeps the file types. `None` reads only `LargeUtf8` as `Utf8View`.
     #[serde(default)]
     pub force_view_types: Option<bool>,
+    /// True when the scan filters rows while it decodes, and applies the
+    /// filters on plain columns in full. `None` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushdown_filters: Option<bool>,
 }
 
 /// The encoding of the geometry columns in a GeoParquet file.
@@ -86,12 +91,13 @@ impl std::str::FromStr for GeometryEncoding {
 
 impl GeoParquetOptions {
     /// The option keys, without the `format.` prefix.
-    pub const KEYS: [&str; 5] = [
+    pub const KEYS: [&str; 6] = [
         "longitude_column",
         "latitude_column",
         "geometry_column",
         "geometry_encoding",
         "force_view_types",
+        "pushdown_filters",
     ];
 
     /// The string and binary columns that read as view types.
@@ -101,6 +107,11 @@ impl GeoParquetOptions {
             Some(true) => ViewTypes::All,
             Some(false) => ViewTypes::Off,
         }
+    }
+
+    /// True when the scan filters rows while it decodes. On when not set.
+    pub fn pushdown_filters(&self) -> bool {
+        self.pushdown_filters.unwrap_or(true)
     }
 
     /// Apply the `OPTIONS` of a `COPY` or a table. A key in `format_options`
@@ -118,8 +129,8 @@ impl GeoParquetOptions {
             if !Self::KEYS.contains(&bare) {
                 return Err(exec_datafusion_err!(
                     "GeoParquet has no option '{bare}'. The options are 'longitude_column', \
-                     'latitude_column', 'geometry_column', 'geometry_encoding' and \
-                     'force_view_types'."
+                     'latitude_column', 'geometry_column', 'geometry_encoding', \
+                     'force_view_types' and 'pushdown_filters'."
                 ));
             }
         }
@@ -138,6 +149,9 @@ impl GeoParquetOptions {
         }
         if let Some(force) = value("force_view_types") {
             self.force_view_types = Some(parse_bool("force_view_types", &force)?);
+        }
+        if let Some(flag) = value("pushdown_filters") {
+            self.pushdown_filters = Some(parse_bool("pushdown_filters", &flag)?);
         }
         Ok(())
     }
@@ -327,7 +341,8 @@ impl FileFormat for GeoParquetFormat {
             .with_projection(projection)
             .with_type_widening(Arc::clone(&session_widening(state).strategy))
             .with_file_cache(GeoParquetFileCache::of_session(state.config()))
-            .with_view_types(self.options.view_types());
+            .with_view_types(self.options.view_types())
+            .with_pushdown_filters(self.options.pushdown_filters());
 
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
@@ -357,7 +372,11 @@ impl FileFormat for GeoParquetFormat {
         &self,
         table_schema: datafusion::datasource::table_schema::TableSchema,
     ) -> Arc<dyn FileSource> {
-        Arc::new(GeoParquetSource::new(table_schema).with_view_types(self.options.view_types()))
+        Arc::new(
+            GeoParquetSource::new(table_schema)
+                .with_view_types(self.options.view_types())
+                .with_pushdown_filters(self.options.pushdown_filters()),
+        )
     }
 }
 
@@ -617,7 +636,7 @@ mod tests {
             projected,
             128 * 1024,
             None,
-            None,
+            filters::ScanFilters::new(true),
             file_schema.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
@@ -893,7 +912,7 @@ mod tests {
             inferred.clone(),
             128 * 1024,
             None,
-            None,
+            filters::ScanFilters::new(true),
             inferred.clone(),
             &Default::default(),
             DefaultArrowTypeWidening::new().physical_expr_adapter_factory(),
@@ -992,6 +1011,7 @@ mod tests {
             geometry_column: None,
             geometry_encoding: None,
             force_view_types: None,
+            pushdown_filters: None,
         };
         assert_eq!(
             WriteGeometry::plan(&schema, &options).unwrap(),
@@ -1035,6 +1055,34 @@ mod tests {
         assert_eq!(options.latitude_column.as_deref(), Some("North"));
         assert_eq!(options.geometry_column.as_deref(), Some("Geom"));
         assert_eq!(options.geometry_encoding, Some(GeometryEncoding::Wkb));
+        assert!(
+            options.pushdown_filters(),
+            "the row filter is on when not set"
+        );
+    }
+
+    #[test]
+    fn the_pushdown_filters_option_reads_a_flag() {
+        let mut options = GeoParquetOptions::default();
+        options
+            .apply_format_options(&HashMap::from([(
+                "format.pushdown_filters".to_string(),
+                " FALSE ".to_string(),
+            )]))
+            .unwrap();
+        assert!(!options.pushdown_filters());
+
+        let error = options
+            .apply_format_options(&HashMap::from([(
+                "pushdown_filters".to_string(),
+                "maybe".to_string(),
+            )]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("pushdown_filters must be true or false"),
+            "{error}"
+        );
     }
 
     /// The option value of `force_view_types`, or the error it gives.
@@ -1087,6 +1135,7 @@ mod tests {
             geometry_column: None,
             geometry_encoding: None,
             force_view_types: None,
+            pushdown_filters: None,
         });
         let ctx = datafusion::prelude::SessionContext::new();
         let format = factory

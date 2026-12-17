@@ -87,12 +87,13 @@ See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-The read reads one key. The [table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet
+The read reads two keys. The [table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet
 table, for example `use_statistics_pruning`.
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `force_view_types` | Not set | Read string and binary columns as view types. The value is `true` or `false`. |
+| `pushdown_filters` | `true` | With `true`, the scan filters rows while it decodes. It decodes the other columns only for the rows that pass. A filter that reads only columns of the files is done in full in the scan. A spatial filter, or a filter on a partition column, still runs after the scan. With `false`, every filter runs after the scan. The scan still skips row groups. |
 
 A view type points to the data in the file and does not copy each value. The modes are the same as
 for [Parquet](/docs/2.1.0/formats/parquet):
@@ -110,7 +111,17 @@ LOCATION 'spatial/stations/*.geoparquet'
 OPTIONS ('force_view_types' 'true');
 ```
 
-`read_geoparquet` takes no option, so it reads with the default.
+To turn off the row filter of a table, set `pushdown_filters` to `false`:
+
+```sql
+CREATE EXTERNAL TABLE stations
+STORED AS GEOPARQUET
+LOCATION 'spatial/stations/*.geoparquet'
+OPTIONS ('pushdown_filters' 'false');
+```
+
+Set `pushdown_filters` to `false` when the filters keep almost every row. The row filter then
+drops few rows, and a filter column that the query also selects is decoded two times.
 
 The write reads these keys. The HTTP API `geoparquet` output format takes the same keys. Beacon
 refuses an unknown key.

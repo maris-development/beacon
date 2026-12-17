@@ -144,6 +144,6 @@ full read model.
 
 ### `OPTIONS`
 
-`STORED AS GEOPARQUET` reads one format key, `force_view_types`. See
+`STORED AS GEOPARQUET` reads two format keys, `force_view_types` and `pushdown_filters`. See
 [Options](/docs/2.1.0/formats/geoparquet#options). The [keys of each table](/docs/2.1.0/sql/create-external-table#keys-of-each-table) work on it,
 for example `skip_invalid_files_on_scan` and `use_statistics_pruning`.

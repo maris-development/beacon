@@ -17,7 +17,9 @@ use datafusion::datasource::file_format::FileFormat;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
-use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanVisitor, accept, collect};
+use datafusion::physical_plan::{
+    ExecutionPlan, ExecutionPlanVisitor, accept, collect, displayable,
+};
 use datafusion::prelude::{SessionConfig, SessionContext};
 use geoarrow::array::PointBuilder;
 use geoarrow::datatypes::{Dimension, Metadata, PointType};
@@ -174,13 +176,27 @@ async fn table(groups: usize) -> (SessionContext, tempfile::TempDir) {
 
 /// A session with table `t` over the GeoParquet files of `dir`.
 async fn session_over(dir: &std::path::Path) -> SessionContext {
+    session_with(dir, GeoParquetOptions::default(), None).await
+}
+
+/// A session with table `t` over the files of `dir`, read with `options`.
+/// Without `schema`, the table infers its schema from the files.
+async fn session_with(
+    dir: &std::path::Path,
+    options: GeoParquetOptions,
+    schema: Option<Arc<Schema>>,
+) -> SessionContext {
     // One partition, so the row group counters below read as one file's worth.
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     datafusion_spatial::register_all(&ctx);
 
-    let options = ListingOptions::new(format()).with_file_extension(".geoparquet");
+    let options = ListingOptions::new(Arc::new(GeoParquetFormat::new(options)))
+        .with_file_extension(".geoparquet");
     let url = ListingTableUrl::parse(dir.to_str().unwrap()).unwrap();
-    let schema = options.infer_schema(&ctx.state(), &url).await.unwrap();
+    let schema = match schema {
+        Some(schema) => schema,
+        None => options.infer_schema(&ctx.state(), &url).await.unwrap(),
+    };
     let config = ListingTableConfig::new(url)
         .with_listing_options(options)
         .with_schema(schema);
@@ -609,6 +625,119 @@ async fn a_box_filters_wkb_rows_through_the_bbox_covering() {
     );
     assert_eq!(counter(&plan, "geoparquet_row_groups_pruned"), Some(3));
     assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(1));
+}
+
+/// True when `plan` holds a `FilterExec`, so a filter runs above the scan.
+fn has_filter_exec(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    displayable(plan.as_ref())
+        .indent(true)
+        .to_string()
+        .contains("FilterExec")
+}
+
+/// With `pushdown_filters` on, the default, the scan applies a plain column
+/// filter in full, and no filter runs above it.
+#[tokio::test]
+async fn a_plain_column_filter_is_applied_in_the_scan() {
+    let (ctx, _dir) = table(4).await;
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t WHERE time >= 40 AND time < 60",
+    )
+    .await;
+
+    assert!(!has_filter_exec(&plan), "the scan applies the filter");
+    assert_eq!(sum_of(&ctx, &plan).await, 209.0, "temperatures 104 and 105");
+}
+
+/// A spatial filter only prunes in the scan, so it still runs above it.
+#[tokio::test]
+async fn a_spatial_filter_stays_above_the_scan() {
+    let (ctx, _dir) = table(4).await;
+    let plan = physical_plan(
+        &ctx,
+        "SELECT count(*) FROM t \
+         WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((0 0, 6 0, 6 6, 0 6, 0 0))')) \
+         AND time >= 40",
+    )
+    .await;
+
+    assert!(
+        has_filter_exec(&plan),
+        "the spatial filter runs above the scan"
+    );
+    assert_eq!(count_of(&ctx, &plan).await, 3);
+}
+
+/// With `pushdown_filters` off, the scan builds no row filter, and every
+/// filter runs above it. Row group pruning still works.
+#[tokio::test]
+async fn pushdown_filters_off_keeps_every_filter_above_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    write_fixture(&dir.path().join("part-0.geoparquet"), 4);
+    let options = GeoParquetOptions {
+        pushdown_filters: Some(false),
+        ..Default::default()
+    };
+    let ctx = session_with(dir.path(), options, None).await;
+    let plan = physical_plan(
+        &ctx,
+        "SELECT sum(temperature) FROM t WHERE time >= 40 AND time < 60",
+    )
+    .await;
+
+    assert!(has_filter_exec(&plan), "the filter runs above the scan");
+    assert_eq!(sum_of(&ctx, &plan).await, 209.0, "temperatures 104 and 105");
+    assert_eq!(counter(&plan, "geoparquet_rows_pruned_filter"), Some(0));
+    assert_eq!(
+        counter(&plan, "geoparquet_row_groups_pruned_statistics"),
+        Some(3)
+    );
+}
+
+/// A plain Parquet file with an Int64 `time` column and, if given, an `extra` column.
+fn write_plain_file(path: &std::path::Path, time: Vec<i64>, extra: Option<Vec<Option<i64>>>) {
+    let mut fields = vec![Field::new("time", DataType::Int64, false)];
+    let mut columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(time))];
+    if let Some(extra) = extra {
+        fields.push(Field::new("extra", DataType::Int64, true));
+        columns.push(Arc::new(Int64Array::from(extra)));
+    }
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+/// An exact filter on a column one file lacks reads that column as null in
+/// that file, as the filter above the scan would.
+#[tokio::test]
+async fn an_exact_filter_reads_a_missing_column_as_null() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plain_file(
+        &dir.path().join("a.geoparquet"),
+        vec![1, 2, 3],
+        Some(vec![Some(10), Some(1), None]),
+    );
+    write_plain_file(&dir.path().join("b.geoparquet"), vec![4, 5], None);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("time", DataType::Int64, false),
+        Field::new("extra", DataType::Int64, true),
+    ]));
+    let ctx = session_with(dir.path(), GeoParquetOptions::default(), Some(schema)).await;
+
+    let plan = physical_plan(&ctx, "SELECT count(*) FROM t WHERE extra > 5").await;
+    assert!(!has_filter_exec(&plan), "the scan applies the filter");
+    assert_eq!(count_of(&ctx, &plan).await, 1, "only extra = 10");
+
+    let plan = physical_plan(&ctx, "SELECT count(*) FROM t WHERE extra IS NULL").await;
+    assert!(!has_filter_exec(&plan), "the scan applies the filter");
+    assert_eq!(
+        count_of(&ctx, &plan).await,
+        3,
+        "one null in a, every row of b"
+    );
 }
 
 /// A filter that statistics cannot decide reads every row group and still
