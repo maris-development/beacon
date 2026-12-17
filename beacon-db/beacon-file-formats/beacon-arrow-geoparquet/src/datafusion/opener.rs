@@ -81,6 +81,8 @@ pub struct GeoParquetOpener {
     /// The pushed-down filters. The opener prunes row groups with all of
     /// them, and filters rows with them when the row filter is on.
     filters: ScanFilters,
+    /// True when the opener loads the page index of each file.
+    page_index: bool,
     /// The table's file columns, without partition columns.
     logical_file_schema: SchemaRef,
     bbox_metrics: BboxMetrics,
@@ -112,12 +114,19 @@ impl GeoParquetOpener {
             batch_size,
             query_box,
             filters,
+            page_index: false,
             logical_file_schema,
             bbox_metrics: BboxMetrics::new(metrics),
             adapter_factory,
             file_cache,
             view_types,
         }
+    }
+
+    /// The same opener, with the page index on or off.
+    pub(crate) fn with_page_index(mut self, page_index: bool) -> Self {
+        self.page_index = page_index;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -129,16 +138,25 @@ impl GeoParquetOpener {
         batch_size: usize,
         query_box: Option<QueryBox>,
         filters: ScanFilters,
+        page_index: bool,
         logical_file_schema: SchemaRef,
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
         file_cache: Arc<GeoParquetFileCache>,
         view_types: ViewTypes,
     ) -> Result<BoxStream<'static, Result<RecordBatch>>> {
-        // The file's footer, decoded once and shared by every partition of the scan.
-        let file = file_cache
-            .open_file(Arc::clone(&object_store), object.clone(), view_types)
-            .await?;
+        // The file's footer, decoded once and shared by every partition of the
+        // scan. With the page index, parquet-rs reads only the pages that hold
+        // the rows the row filter keeps.
+        let file = if page_index {
+            file_cache
+                .open_file_with_page_index(Arc::clone(&object_store), object.clone(), view_types)
+                .await?
+        } else {
+            file_cache
+                .open_file(Arc::clone(&object_store), object.clone(), view_types)
+                .await?
+        };
         let mut builder = file.stream_builder(object_store, &object);
         // Full GeoArrow schema of this file (geometry decoded to native types),
         // and the `geo` metadata it came from. A plain Parquet file has none.
@@ -319,6 +337,7 @@ impl FileOpener for GeoParquetOpener {
             self.batch_size,
             self.query_box.clone(),
             self.filters.clone(),
+            self.page_index,
             Arc::clone(&self.logical_file_schema),
             self.bbox_metrics.clone(),
             Arc::clone(&self.adapter_factory),

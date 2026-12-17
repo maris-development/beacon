@@ -106,10 +106,17 @@ struct FileKey {
     e_tag: Option<String>,
     /// The view mode changes the decoded schema, so each mode has its own entry.
     view_types: ViewTypes,
+    /// True when the entry holds the page index.
+    page_index: bool,
 }
 
 impl FileKey {
-    fn new(object_store: &dyn ObjectStore, object: &ObjectMeta, view_types: ViewTypes) -> Self {
+    fn new(
+        object_store: &dyn ObjectStore,
+        object: &ObjectMeta,
+        view_types: ViewTypes,
+        page_index: bool,
+    ) -> Self {
         Self {
             store: object_store.to_string(),
             location: object.location.clone(),
@@ -117,6 +124,7 @@ impl FileKey {
             modified_micros: object.last_modified.timestamp_micros(),
             e_tag: object.e_tag.clone(),
             view_types,
+            page_index,
         }
     }
 }
@@ -175,8 +183,31 @@ impl GeoParquetFileCache {
         object: ObjectMeta,
         view_types: ViewTypes,
     ) -> Result<Arc<OpenedFile>> {
-        let key = FileKey::new(object_store.as_ref(), &object, view_types);
-        let decode = decode_file(object_store, object, view_types);
+        self.open(object_store, object, view_types, false).await
+    }
+
+    /// Open a file's metadata with its page index, when the table sets `enable_page_index`.
+    ///
+    /// The offset index lets a row filter fetch only the pages of the other columns
+    /// that hold selected rows. A file without a page index still opens.
+    pub(crate) async fn open_file_with_page_index(
+        &self,
+        object_store: Arc<dyn ObjectStore>,
+        object: ObjectMeta,
+        view_types: ViewTypes,
+    ) -> Result<Arc<OpenedFile>> {
+        self.open(object_store, object, view_types, true).await
+    }
+
+    async fn open(
+        &self,
+        object_store: Arc<dyn ObjectStore>,
+        object: ObjectMeta,
+        view_types: ViewTypes,
+        page_index: bool,
+    ) -> Result<Arc<OpenedFile>> {
+        let key = FileKey::new(object_store.as_ref(), &object, view_types, page_index);
+        let decode = decode_file(object_store, object, view_types, page_index);
         match self.files.try_get_with(key, decode).await {
             Ok(file) => Ok(file),
             Err(e) => Err(DataFusionError::Shared(e)),
@@ -201,9 +232,15 @@ async fn decode_file(
     object_store: Arc<dyn ObjectStore>,
     object: ObjectMeta,
     view_types: ViewTypes,
+    page_index: bool,
 ) -> Result<Arc<OpenedFile>> {
+    let policy = if page_index {
+        PageIndexPolicy::Optional
+    } else {
+        PageIndexPolicy::Skip
+    };
     let footer = DFParquetMetadata::new(object_store.as_ref(), &object)
-        .with_page_index_policy(Some(PageIndexPolicy::Skip))
+        .with_page_index_policy(Some(policy))
         .fetch_metadata()
         .await?;
     let metadata = arrow_metadata(Arc::clone(&footer), ArrowReaderOptions::new())?;
@@ -383,9 +420,9 @@ mod tests {
         assert_eq!(files[0].schema().fields().len(), 1);
     }
 
-    /// The cache holds no page index.
+    /// The plain entry and the page index entry of one file are kept apart.
     #[tokio::test]
-    async fn an_opened_file_holds_no_page_index() {
+    async fn only_the_page_index_variant_holds_the_offset_index() {
         let dir = tempfile::tempdir().unwrap();
         write_file(&dir.path().join("c.parquet"));
         let store: Arc<dyn ObjectStore> =
@@ -393,11 +430,16 @@ mod tests {
         let object = store.head(&Path::from("c.parquet")).await.unwrap();
 
         let cache = GeoParquetFileCache::new();
-        let file = cache
-            .open_file(Arc::clone(&store), object, ViewTypes::default())
+        let plain = cache
+            .open_file(Arc::clone(&store), object.clone(), ViewTypes::default())
             .await
             .unwrap();
-        assert!(file.metadata.metadata().offset_index().is_none());
+        let indexed = cache
+            .open_file_with_page_index(Arc::clone(&store), object, ViewTypes::default())
+            .await
+            .unwrap();
+        assert!(plain.metadata.metadata().offset_index().is_none());
+        assert!(indexed.metadata.metadata().offset_index().is_some());
     }
 
     /// Two engines in one process keep their own entries.
