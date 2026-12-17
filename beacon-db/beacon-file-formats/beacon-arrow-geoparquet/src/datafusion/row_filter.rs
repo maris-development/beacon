@@ -220,13 +220,17 @@ impl ArrowPredicate for BoxPredicate {
 /// decodes gets its own first step, when it keeps at most
 /// [`MAX_FIRST_STEP_KEEP`] of the rows. All other filters run together in one
 /// step after it.
+///
+/// With `strict`, a step that fails to build is an error, because the scan
+/// reported its filters as exact. Without it, the step is left out.
 pub(super) fn column_filter_steps(
     file_predicate: &Arc<dyn PhysicalExpr>,
     arrow_schema: &Schema,
     parquet_schema: &SchemaDescriptor,
     row_groups: &[RowGroupMetaData],
     pruned: &Count,
-) -> Vec<ExprPredicate> {
+    strict: bool,
+) -> Result<Vec<ExprPredicate>> {
     let conjuncts = split_conjunction(file_predicate);
     let mut rows = 0u64;
     for row_group in row_groups {
@@ -286,10 +290,11 @@ pub(super) fn column_filter_steps(
     for expr in exprs {
         match ExprPredicate::try_new(expr, arrow_schema, parquet_schema, pruned.clone()) {
             Ok(step) => steps.push(step),
+            Err(e) if strict => return Err(e),
             Err(e) => tracing::debug!("GeoParquet row filter skips column filters: {e}"),
         }
     }
-    steps
+    Ok(steps)
 }
 
 /// A filter gets its own first step only when it keeps at most this share of
@@ -426,7 +431,7 @@ pub(super) struct ExprPredicate {
 
 impl ExprPredicate {
     /// `expr` reads the file's own Arrow schema, as
-    /// [`statistics_predicate`](super::pruning::statistics_predicate) returns it.
+    /// [`file_filters`](super::filters::file_filters) returns it.
     fn try_new(
         expr: Arc<dyn PhysicalExpr>,
         arrow_schema: &Schema,
@@ -566,7 +571,9 @@ mod tests {
             meta.parquet_schema(),
             meta.metadata().row_groups(),
             &Count::new(),
+            true,
         )
+        .unwrap()
     }
 
     #[test]

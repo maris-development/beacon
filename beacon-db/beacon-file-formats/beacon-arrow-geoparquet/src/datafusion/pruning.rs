@@ -7,9 +7,8 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, BooleanArray, UInt64Array};
 use arrow::datatypes::{Schema, SchemaRef};
 use datafusion::common::{Column, ScalarValue};
-use datafusion::physical_expr::utils::{collect_columns, split_conjunction};
-use datafusion::physical_expr::{PhysicalExpr, conjunction};
-use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
+use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_optimizer::pruning::{PruningPredicateBuilder, PruningStatistics};
 use datafusion_datasource_parquet::BloomFilterStatistics;
 use geoparquet::metadata::GeoParquetMetadata;
@@ -20,55 +19,8 @@ use parquet::schema::types::SchemaDescriptor;
 
 use crate::datafusion::reader::GeoStreamBuilder;
 
-/// The conjuncts of `predicate` that row group statistics can test in this file,
-/// rewritten onto the file's own Parquet schema.
-///
-/// A conjunct is left out when it reads a geometry column, whose Parquet values
-/// are encoded geometry and not coordinates, or a column the file schema lacks,
-/// such as a partition column. A conjunct left out only keeps more row groups.
-pub(super) fn statistics_predicate(
-    predicate: &Arc<dyn PhysicalExpr>,
-    logical_file_schema: &SchemaRef,
-    physical_file_schema: &SchemaRef,
-    geo_meta: Option<&GeoParquetMetadata>,
-    adapter_factory: &dyn PhysicalExprAdapterFactory,
-) -> Option<Arc<dyn PhysicalExpr>> {
-    let mut testable = Vec::new();
-    for conjunct in split_conjunction(predicate) {
-        if reads_only_plain_columns(conjunct, logical_file_schema, geo_meta) {
-            testable.push(Arc::clone(conjunct));
-        }
-    }
-    if testable.is_empty() {
-        return None;
-    }
-
-    let rewriter = match adapter_factory.create(
-        Arc::clone(logical_file_schema),
-        Arc::clone(physical_file_schema),
-    ) {
-        Ok(rewriter) => rewriter,
-        Err(e) => {
-            tracing::debug!("GeoParquet statistics pruning skipped: {e}");
-            return None;
-        }
-    };
-    let mut rewritten = Vec::with_capacity(testable.len());
-    for conjunct in testable {
-        match rewriter.rewrite(conjunct) {
-            Ok(expr) => rewritten.push(expr),
-            Err(e) => tracing::debug!("GeoParquet statistics pruning skips a filter: {e}"),
-        }
-    }
-    if rewritten.is_empty() {
-        None
-    } else {
-        Some(conjunction(rewritten))
-    }
-}
-
 /// True when every column `expr` reads is a non-geometry column of the file schema.
-fn reads_only_plain_columns(
+pub(super) fn reads_only_plain_columns(
     expr: &Arc<dyn PhysicalExpr>,
     logical_file_schema: &Schema,
     geo_meta: Option<&GeoParquetMetadata>,

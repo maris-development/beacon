@@ -6,7 +6,6 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use beacon_type_widening::expr_adapter::BatchAdapter;
-use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr_adapter::PhysicalExprAdapterFactory;
 use datafusion::{
     datasource::{
@@ -24,9 +23,8 @@ use parquet::arrow::arrow_reader::{ArrowPredicate, RowFilter};
 
 use crate::datafusion::bbox::QueryBox;
 use crate::datafusion::decode::GeoArrowBatches;
-use crate::datafusion::pruning::{
-    prune_by_bloom_filters, prune_by_statistics, statistics_predicate,
-};
+use crate::datafusion::filters::{ScanFilters, file_filters};
+use crate::datafusion::pruning::{prune_by_bloom_filters, prune_by_statistics};
 use crate::datafusion::reader::{GeoParquetFileCache, ViewTypes};
 use crate::datafusion::row_filter::{BoxPredicate, column_filter_steps};
 
@@ -80,9 +78,9 @@ pub struct GeoParquetOpener {
     batch_size: usize,
     /// The box a pushed-down spatial predicate. If present, the opener drops row groups whose own box misses it.
     query_box: Option<QueryBox>,
-    /// The pushed-down filters over the table schema. The opener tests the
-    /// row group statistics against it.
-    predicate: Option<Arc<dyn PhysicalExpr>>,
+    /// The pushed-down filters. The opener prunes row groups with all of
+    /// them, and filters rows with them when the row filter is on.
+    filters: ScanFilters,
     /// The table's file columns, without partition columns.
     logical_file_schema: SchemaRef,
     bbox_metrics: BboxMetrics,
@@ -101,7 +99,7 @@ impl GeoParquetOpener {
         read_schema: SchemaRef,
         batch_size: usize,
         query_box: Option<QueryBox>,
-        predicate: Option<Arc<dyn PhysicalExpr>>,
+        filters: ScanFilters,
         logical_file_schema: SchemaRef,
         metrics: &ExecutionPlanMetricsSet,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
@@ -113,7 +111,7 @@ impl GeoParquetOpener {
             read_schema,
             batch_size,
             query_box,
-            predicate,
+            filters,
             logical_file_schema,
             bbox_metrics: BboxMetrics::new(metrics),
             adapter_factory,
@@ -130,7 +128,7 @@ impl GeoParquetOpener {
         read_schema: SchemaRef,
         batch_size: usize,
         query_box: Option<QueryBox>,
-        predicate: Option<Arc<dyn PhysicalExpr>>,
+        filters: ScanFilters,
         logical_file_schema: SchemaRef,
         bbox_metrics: BboxMetrics,
         adapter_factory: Arc<dyn PhysicalExprAdapterFactory>,
@@ -181,18 +179,22 @@ impl GeoParquetOpener {
             });
         }
 
+        // The plain column filters, rewritten onto this file. An exact filter
+        // that cannot apply to this file fails the scan.
+        let file_filters = file_filters(
+            &filters,
+            &logical_file_schema,
+            builder.schema(),
+            geo_meta.as_ref(),
+            adapter_factory.as_ref(),
+        )?;
+        if file_filters.matches_nothing {
+            keep.clear();
+        }
+        let file_predicate = file_filters.predicate;
+
         // Drop the row groups whose min/max statistics cannot match the plain
         // column filters, as the plain Parquet reader does.
-        let file_predicate = match &predicate {
-            Some(predicate) => statistics_predicate(
-                predicate,
-                &logical_file_schema,
-                builder.schema(),
-                geo_meta.as_ref(),
-                adapter_factory.as_ref(),
-            ),
-            None => None,
-        };
         if let Some(file_predicate) = &file_predicate {
             let before = keep.len();
             keep = prune_by_statistics(
@@ -242,7 +244,8 @@ impl GeoParquetOpener {
         // Drop the rows that fail the box or a plain column filter, before the
         // other columns of those rows are decoded.
         let mut row_predicates: Vec<Box<dyn ArrowPredicate>> = Vec::new();
-        if let Some(query_box) = &query_box
+        if filters.row_filter
+            && let Some(query_box) = &query_box
             && let Some(predicate) = BoxPredicate::try_new(
                 query_box,
                 geo_meta.as_ref(),
@@ -253,14 +256,17 @@ impl GeoParquetOpener {
         {
             row_predicates.push(Box::new(predicate));
         }
-        if let Some(file_predicate) = file_predicate {
+        if filters.row_filter
+            && let Some(file_predicate) = file_predicate
+        {
             for step in column_filter_steps(
                 &file_predicate,
                 builder.schema(),
                 builder.parquet_schema(),
                 &read_groups,
                 &bbox_metrics.rows_pruned_filter,
-            ) {
+                file_filters.strict,
+            )? {
                 row_predicates.push(Box::new(step));
             }
         }
@@ -312,7 +318,7 @@ impl FileOpener for GeoParquetOpener {
             self.read_schema.clone(),
             self.batch_size,
             self.query_box.clone(),
-            self.predicate.clone(),
+            self.filters.clone(),
             Arc::clone(&self.logical_file_schema),
             self.bbox_metrics.clone(),
             Arc::clone(&self.adapter_factory),
