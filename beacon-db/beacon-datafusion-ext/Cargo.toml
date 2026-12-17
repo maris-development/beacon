@@ -8,6 +8,7 @@ rust-version.workspace = true
 # Fingerprints a format's options for the schema cache. A fixed algorithm, so a
 # stored entry keeps its meaning across releases.
 blake3 = { workspace = true }
+bytes = { workspace = true }
 datafusion = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }
