@@ -12,11 +12,19 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema};
 use arrow::record_batch::RecordBatch;
-use beacon_arrow_geoparquet::datafusion::{GeoParquetFormat, GeoParquetOptions};
-use datafusion::datasource::file_format::FileFormat;
+use std::collections::HashMap;
+
+use beacon_arrow_geoparquet::datafusion::source::GeoParquetSource;
+use beacon_arrow_geoparquet::datafusion::{
+    GeoParquetFormat, GeoParquetFormatFactory, GeoParquetOptions,
+};
+use beacon_datafusion_ext::prefetch::PrefetchOptions;
+use datafusion::datasource::file_format::{FileFormat, FileFormatFactory};
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
 };
+use datafusion::datasource::physical_plan::FileScanConfig;
+use datafusion::datasource::source::DataSourceExec;
 use datafusion::physical_plan::{
     ExecutionPlan, ExecutionPlanVisitor, accept, collect, displayable,
 };
@@ -1027,6 +1035,139 @@ async fn force_view_types_false_keeps_the_file_types() {
     assert_eq!(types[2], DataType::Binary);
     assert!(matches!(types[3], DataType::Struct(_)), "{:?}", types[3]);
     assert_eq!(kind, "y");
+}
+
+// ── row group read-ahead ────────────────────────────────────────────────────
+
+/// A session with table `t` over the files of `dir`, with a format that the
+/// factory makes from the table options `keys`.
+async fn session_with_keys(dir: &std::path::Path, keys: &[(&str, &str)]) -> SessionContext {
+    let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    datafusion_spatial::register_all(&ctx);
+    let mut options = HashMap::new();
+    for (key, value) in keys {
+        options.insert(key.to_string(), value.to_string());
+    }
+    let format = GeoParquetFormatFactory::new(GeoParquetOptions::default())
+        .create(&ctx.state(), &options)
+        .unwrap();
+    let listing = ListingOptions::new(format).with_file_extension(".geoparquet");
+    let url = ListingTableUrl::parse(dir.to_str().unwrap()).unwrap();
+    let schema = listing.infer_schema(&ctx.state(), &url).await.unwrap();
+    let config = ListingTableConfig::new(url)
+        .with_listing_options(listing)
+        .with_schema(schema);
+    ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+        .unwrap();
+    ctx
+}
+
+/// The read-ahead of the first GeoParquet scan in `plan`.
+fn read_ahead_of(plan: &Arc<dyn ExecutionPlan>) -> Option<PrefetchOptions> {
+    let mut stack = vec![Arc::clone(plan)];
+    while let Some(node) = stack.pop() {
+        if let Some(exec) = node.downcast_ref::<DataSourceExec>()
+            && let Some(config) = exec.data_source().downcast_ref::<FileScanConfig>()
+            && let Some(source) = config.file_source().downcast_ref::<GeoParquetSource>()
+        {
+            return source.read_ahead();
+        }
+        for child in node.children() {
+            stack.push(Arc::clone(child));
+        }
+    }
+    panic!("no GeoParquet scan in the plan");
+}
+
+const READ_AHEAD_SQL: &str = "SELECT time, temperature FROM t WHERE time % 30 = 0 ORDER BY time";
+
+#[tokio::test]
+async fn row_group_read_ahead_is_off_by_default() {
+    let (_, dir) = table(2).await;
+    let ctx = session_with_keys(dir.path(), &[]).await;
+    let plan = physical_plan(&ctx, READ_AHEAD_SQL).await;
+    assert_eq!(read_ahead_of(&plan), None);
+}
+
+#[tokio::test]
+async fn a_table_option_turns_row_group_read_ahead_on() {
+    let (_, dir) = table(2).await;
+    for key in ["row_group_read_ahead", "format.row_group_read_ahead"] {
+        let ctx = session_with_keys(dir.path(), &[(key, "true")]).await;
+        let plan = physical_plan(&ctx, READ_AHEAD_SQL).await;
+        assert_eq!(read_ahead_of(&plan), Some(PrefetchOptions::REMOTE), "{key}");
+    }
+    let ctx = session_with_keys(
+        dir.path(),
+        &[
+            ("row_group_read_ahead", "true"),
+            ("lead_column_read_ahead", "false"),
+        ],
+    )
+    .await;
+    let plan = physical_plan(&ctx, READ_AHEAD_SQL).await;
+    assert_eq!(
+        read_ahead_of(&plan),
+        Some(PrefetchOptions::REMOTE.with_lead_columns(false))
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_read_ahead_option_is_an_error() {
+    let ctx = SessionContext::new();
+    for key in ["row_group_read_ahead", "lead_column_read_ahead"] {
+        let options = HashMap::from([(key.to_string(), "often".to_string())]);
+        let error = GeoParquetFormatFactory::new(GeoParquetOptions::default())
+            .create(&ctx.state(), &options)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(key), "{error}");
+    }
+}
+
+/// The `(time, temperature)` pairs of `batches`, in order.
+fn time_temperature_rows(batches: &[RecordBatch]) -> Vec<(i64, f64)> {
+    let mut rows = Vec::new();
+    for batch in batches {
+        let time = batch.column(0).as_primitive::<Int64Type>();
+        let temperature = batch.column(1).as_primitive::<Float64Type>();
+        for i in 0..batch.num_rows() {
+            rows.push((time.value(i), temperature.value(i)));
+        }
+    }
+    rows
+}
+
+/// With the read-ahead on, with and without the lead column rule, a scan
+/// returns the same rows as with it off. The second query prunes row groups
+/// by statistics, bloom filters and the box before the read-ahead starts.
+#[tokio::test]
+async fn row_group_read_ahead_returns_the_same_rows() {
+    let (_, dir) = table(16).await;
+    let queries = [
+        READ_AHEAD_SQL,
+        "SELECT time, temperature FROM t \
+         WHERE ST_Intersects(geometry, ST_GeomFromText('POLYGON((10 10, 50 10, 50 50, 10 50, 10 10))')) \
+         AND time >= 200 AND time <> 330 ORDER BY time",
+    ];
+    let settings: [&[(&str, &str)]; 3] = [
+        &[("row_group_read_ahead", "false")],
+        &[("row_group_read_ahead", "true")],
+        &[
+            ("row_group_read_ahead", "true"),
+            ("lead_column_read_ahead", "false"),
+        ],
+    ];
+    for sql in queries {
+        let mut results = Vec::new();
+        for keys in settings {
+            let ctx = session_with_keys(dir.path(), keys).await;
+            results.push(time_temperature_rows(&query(&ctx, sql).await));
+        }
+        assert!(!results[0].is_empty(), "{sql}");
+        assert_eq!(results[1], results[0], "{sql}");
+        assert_eq!(results[2], results[0], "{sql}");
+    }
 }
 
 // ── plan metrics ────────────────────────────────────────────────────────────

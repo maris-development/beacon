@@ -19,6 +19,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 
 use beacon_common::file_descriptors::file_open_parallelism;
 use beacon_datafusion_ext::format_ext::{FileFormatFactoryExt, SchemaOptions};
+use beacon_datafusion_ext::prefetch::{PrefetchOptions, parquet_scan_with_read_ahead};
 use beacon_type_widening::{label_by_object, session_widening};
 
 #[derive(Debug)]
@@ -42,10 +43,13 @@ impl FileFormatFactory for ParquetFormatFactory {
             Some(false) => ViewTypes::Off,
         };
         let pushdown = bool_option(format_options, "pushdown_filters")?.unwrap_or(true);
+        let read_ahead = bool_option(format_options, "row_group_read_ahead")?.unwrap_or(false);
+        let lead_columns = bool_option(format_options, "lead_column_read_ahead")?.unwrap_or(true);
         Ok(Arc::new(
             ParquetFormat::new()
                 .with_view_types(view_types)
-                .with_filter_pushdown(pushdown),
+                .with_filter_pushdown(pushdown)
+                .with_read_ahead(read_ahead, lead_columns),
         ))
     }
 
@@ -142,6 +146,8 @@ impl ViewTypes {
 pub struct ParquetFormat {
     inner: datafusion::datasource::file_format::parquet::ParquetFormat,
     view_types: ViewTypes,
+    /// The read-ahead of each scan partition, or `None` for no read-ahead.
+    read_ahead: Option<PrefetchOptions>,
 }
 
 impl ParquetFormat {
@@ -152,8 +158,24 @@ impl ParquetFormat {
                 .with_skip_metadata(true)
                 .with_force_view_types(false),
             view_types: ViewTypes::default(),
+            read_ahead: None,
         }
         .with_filter_pushdown(true)
+    }
+
+    /// Fetch the next row groups while the current one decodes.
+    ///
+    /// Each partition then has up to 8 row groups and 64 MiB in flight. This
+    /// helps a remote store, where each request waits one round trip. With
+    /// `lead_columns`, the output columns after a row filter are read ahead
+    /// only while the filter keeps rows in at least half of the row groups.
+    pub fn with_read_ahead(mut self, read_ahead: bool, lead_columns: bool) -> Self {
+        self.read_ahead = if read_ahead {
+            Some(PrefetchOptions::REMOTE.with_lead_columns(lead_columns))
+        } else {
+            None
+        };
+        self
     }
 
     /// Read the columns that `view_types` selects as view types.
@@ -267,7 +289,12 @@ impl FileFormat for ParquetFormat {
         state: &dyn Session,
         conf: FileScanConfig,
     ) -> datafusion::error::Result<Arc<dyn ExecutionPlan>> {
-        self.inner.create_physical_plan(state, conf).await
+        let Some(options) = self.read_ahead else {
+            return self.inner.create_physical_plan(state, conf).await;
+        };
+        let store = state.runtime_env().object_store(&conf.object_store_url)?;
+        let plan = self.inner.create_physical_plan(state, conf).await?;
+        Ok(parquet_scan_with_read_ahead(plan, store, options))
     }
 
     async fn create_writer_physical_plan(
@@ -748,6 +775,154 @@ mod tests {
             .create(&ctx.state(), &options)
             .unwrap_err();
         assert!(error.to_string().contains("pushdown_filters"), "{error}");
+    }
+
+    /// The reader factory of the first Parquet scan in `plan`, as debug text.
+    fn reader_factory_of(plan: &Arc<dyn ExecutionPlan>) -> Option<String> {
+        use datafusion::datasource::physical_plan::ParquetSource;
+        use datafusion::datasource::source::DataSourceExec;
+
+        let mut stack = vec![Arc::clone(plan)];
+        while let Some(node) = stack.pop() {
+            if let Some(exec) = node.downcast_ref::<DataSourceExec>()
+                && let Some(config) = exec.data_source().downcast_ref::<FileScanConfig>()
+                && let Some(source) = config.file_source().downcast_ref::<ParquetSource>()
+            {
+                return Some(format!("{:?}", source.parquet_file_reader_factory()));
+            }
+            for child in node.children() {
+                stack.push(Arc::clone(child));
+            }
+        }
+        None
+    }
+
+    /// The reader factory and the result of a filtered scan of a file with 10
+    /// row groups, over a format from `options`.
+    async fn read_ahead_scan(options: &[(&str, &str)]) -> (String, Vec<i64>) {
+        use arrow::array::AsArray;
+        use arrow::datatypes::Int64Type;
+        use datafusion::datasource::listing::{
+            ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+        };
+        use datafusion::parquet::file::properties::WriterProperties;
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("v", DataType::Int64, false),
+            Field::new("w", DataType::Int64, false),
+        ]));
+        let mut v = Vec::new();
+        let mut w = Vec::new();
+        for i in 0..1000 {
+            v.push(i);
+            w.push(i * 2);
+        }
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(v)), Arc::new(Int64Array::from(w))],
+        )
+        .unwrap();
+        let properties = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(100))
+            .build();
+        let mut buffer = Vec::new();
+        let mut writer =
+            datafusion::parquet::arrow::ArrowWriter::try_new(&mut buffer, schema, Some(properties))
+                .unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let store = Arc::new(InMemory::new());
+        store
+            .put(&Path::from("groups.parquet"), PutPayload::from(buffer))
+            .await
+            .unwrap();
+
+        let ctx = SessionContext::new();
+        let url = datafusion::execution::object_store::ObjectStoreUrl::parse("memory://").unwrap();
+        ctx.register_object_store(url.as_ref(), store);
+        let mut format_options = std::collections::HashMap::new();
+        for (key, value) in options {
+            format_options.insert(key.to_string(), value.to_string());
+        }
+        let format = ParquetFormatFactory
+            .create(&ctx.state(), &format_options)
+            .unwrap();
+        let listing = ListingOptions::new(format).with_file_extension(".parquet");
+        let table_url = ListingTableUrl::parse("memory:///").unwrap();
+        let schema = listing
+            .infer_schema(&ctx.state(), &table_url)
+            .await
+            .unwrap();
+        let config = ListingTableConfig::new(table_url)
+            .with_listing_options(listing)
+            .with_schema(schema);
+        ctx.register_table("t", Arc::new(ListingTable::try_new(config).unwrap()))
+            .unwrap();
+
+        let frame = ctx
+            .sql("SELECT w FROM t WHERE v % 7 = 0 ORDER BY w")
+            .await
+            .unwrap();
+        let plan = frame.clone().create_physical_plan().await.unwrap();
+        let factory = reader_factory_of(&plan).expect("a Parquet scan");
+        let mut values = Vec::new();
+        for batch in frame.collect().await.unwrap() {
+            for value in batch.column(0).as_primitive::<Int64Type>().values() {
+                values.push(*value);
+            }
+        }
+        (factory, values)
+    }
+
+    #[tokio::test]
+    async fn row_group_read_ahead_is_off_by_default() {
+        let (factory, _) = read_ahead_scan(&[]).await;
+        assert!(!factory.contains("PrefetchReaderFactory"), "{factory}");
+    }
+
+    #[tokio::test]
+    async fn a_table_option_turns_row_group_read_ahead_on() {
+        for key in ["row_group_read_ahead", "format.row_group_read_ahead"] {
+            let (factory, _) = read_ahead_scan(&[(key, "true")]).await;
+            assert!(
+                factory.contains("PrefetchReaderFactory"),
+                "{key}: {factory}"
+            );
+            assert!(factory.contains("lead_columns: true"), "{key}: {factory}");
+        }
+        let (factory, _) = read_ahead_scan(&[
+            ("row_group_read_ahead", "true"),
+            ("lead_column_read_ahead", "false"),
+        ])
+        .await;
+        assert!(factory.contains("lead_columns: false"), "{factory}");
+    }
+
+    #[tokio::test]
+    async fn row_group_read_ahead_returns_the_same_rows() {
+        let (_, off) = read_ahead_scan(&[("row_group_read_ahead", "false")]).await;
+        let (_, on) = read_ahead_scan(&[("row_group_read_ahead", "true")]).await;
+        let (_, all_columns) = read_ahead_scan(&[
+            ("row_group_read_ahead", "true"),
+            ("lead_column_read_ahead", "false"),
+        ])
+        .await;
+        assert_eq!(off.len(), 143);
+        assert_eq!(on, off);
+        assert_eq!(all_columns, off);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_read_ahead_option_is_an_error() {
+        let ctx = SessionContext::new();
+        for key in ["row_group_read_ahead", "lead_column_read_ahead"] {
+            let mut options = std::collections::HashMap::new();
+            options.insert(key.to_string(), "sometimes".to_string());
+            let error = ParquetFormatFactory
+                .create(&ctx.state(), &options)
+                .unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
     }
 
     /// Parquet is internally compressed, so the format reports no container-level
