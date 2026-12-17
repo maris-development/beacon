@@ -17,12 +17,13 @@ use datafusion::{
     physical_plan::metrics::{Count, ExecutionPlanMetricsSet, MetricBuilder},
 };
 use futures::{FutureExt, StreamExt, TryStreamExt, stream::BoxStream};
-use geoparquet::reader::{GeoParquetReaderBuilder, GeoParquetRecordBatchStream};
+use geoparquet::reader::GeoParquetReaderBuilder;
 use object_store::{ObjectMeta, ObjectStore};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowPredicate, RowFilter};
 
 use crate::datafusion::bbox::QueryBox;
+use crate::datafusion::decode::GeoArrowBatches;
 use crate::datafusion::pruning::{
     prune_by_bloom_filters, prune_by_statistics, statistics_predicate,
 };
@@ -157,7 +158,7 @@ impl GeoParquetOpener {
         indices.sort_unstable();
         let mask = ProjectionMask::roots(builder.parquet_schema(), indices.iter().copied());
         // The schema the reader emits: the file's own fields, narrowed the same
-        // way. `GeoParquetRecordBatchStream` requires exactly this.
+        // way. `GeoArrowBatches` requires exactly this.
         let read_file_schema: SchemaRef = Arc::new(file_schema.project(&indices)?);
 
         // Which row groups this opener reads. Starts as all of them; the
@@ -273,21 +274,15 @@ impl GeoParquetOpener {
             .build()
             .map_err(|e| DataFusionError::External(Box::new(e)))?;
 
-        // `count(*)` selects no column. The GeoArrow wrapper cannot carry that:
-        // it rebuilds every batch from its columns, and a batch with no column
-        // states no row count. The plain Parquet stream keeps the count, and
-        // with no column selected there is no geometry to decode anyway.
+        // `count(*)` selects no column. The plain Parquet stream keeps the row
+        // count, and with no column selected there is no geometry to decode.
         let batches: BoxStream<'static, Result<RecordBatch>> = if indices.is_empty() {
             parquet_stream
                 .map_err(|e| DataFusionError::External(Box::new(e)))
                 .boxed()
         } else {
-            // Wraps the raw Parquet stream to apply GeoArrow metadata and parse
-            // geometry columns onto every emitted batch.
-            GeoParquetRecordBatchStream::try_new(parquet_stream, read_file_schema.clone())
-                .map_err(|e| DataFusionError::External(Box::new(e)))?
-                .map_err(|e| DataFusionError::External(Box::new(e)))
-                .boxed()
+            // Decodes the geometry columns of every batch to native GeoArrow.
+            GeoArrowBatches::new(parquet_stream, read_file_schema.clone()).boxed()
         };
 
         // Adapt the file's own fields onto the table's: cast a column whose type
