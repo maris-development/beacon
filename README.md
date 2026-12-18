@@ -43,6 +43,10 @@ No download. No conversion. No ETL.
 A public Beacon server holds the World Ocean Database: 3.3 billion measurements in one table. You
 need no account, no server and no data.
 
+The source is a set of NetCDF files. NCEI publishes them with
+[one folder for each year](https://www.ncei.noaa.gov/data/oceans/ncei/wod/). Beacon serves them as one table, so you
+download no file.
+
 ```bash
 pip install beacon-api
 ```
