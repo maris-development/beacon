@@ -30,8 +30,8 @@ No download. No conversion. No ETL.
 
 <p>
 <a href="#try-it-in-30-seconds"><b>Try it in 30 seconds</b></a> &nbsp;·&nbsp;
-<a href="#query-your-own-files-with-beacondb-beta"><b>Query your own files</b></a> &nbsp;·&nbsp;
 <a href="#serve-data-to-a-team-with-a-beacon-server"><b>Start a server</b></a> &nbsp;·&nbsp;
+<a href="#query-your-own-files-with-beacondb-beta"><b>Query your own files</b></a> &nbsp;·&nbsp;
 <a href="https://maris-development.github.io/beacon/why-beacon">Why Beacon</a> &nbsp;·&nbsp;
 <a href="https://maris-development.github.io/beacon/">Documentation</a>
 </p>
@@ -97,77 +97,13 @@ those rows and those three columns. The globe shows the result, with temperature
 
 Both forms read the same formats and run the same SQL.
 
-| | BeaconDB (beta) | Beacon server |
+| | Beacon server | BeaconDB (beta) |
 | --- | --- | --- |
-| What it is | A Python package. The engine runs inside your Python process. | A server. Many clients query it over HTTP and Arrow Flight SQL. |
-| Use it when | You query files from a script or a notebook, and you want no server. | Many users need the same data, or you control who reads which table. |
-| Install | `pip install beacondb` | `docker run ghcr.io/maris-development/beacon` |
+| What it is | A server. Many clients query it over HTTP and Arrow Flight SQL. | A Python package. The engine runs inside your Python process. |
+| Use it when | Many users need the same data, or you control who reads which table. | You query files from a script or a notebook, and you want no server. |
+| Install | `docker run ghcr.io/maris-development/beacon` | `pip install beacondb` |
 
 See [Server or BeaconDB?](https://maris-development.github.io/beacon/docs/2.1.0/server-or-beacondb)
-
-## Query your own files with BeaconDB (beta)
-
-BeaconDB needs no server and no Docker. A file is a table, on a local disk or on S3. This example
-joins two formats in one query. It reads ship measurements from Parquet files and a satellite grid
-of sea surface temperature from a Zarr store. It gives each measurement the grid value at the same
-position and day.
-
-```bash
-pip install beacondb
-```
-
-```python
-import beacondb
-
-con = beacondb.connect()
-
-# The secret holds the credentials of one bucket.
-con.execute("""
-    CREATE SECRET my_bucket (TYPE S3, KEY_ID 'your-access-key', SECRET 'your-secret-key',
-                             REGION 'eu-west-1', SCOPE 's3://my-bucket')
-""")
-
-con.sql("""
-    SELECT obs.station, obs.time, obs.temperature AS measured,
-           round(avg(grid.analysed_sst) - 273.15, 2) AS satellite
-    FROM read_parquet('s3://my-bucket/cruises/*.parquet') AS obs
-    JOIN read_zarr('s3://my-bucket/sst/2013-03.zarr') AS grid
-      ON  round(grid.lat::double, 2) = round(obs.latitude, 2)
-      AND round(grid.lon::double, 2) = round(obs.longitude, 2)
-      AND date_trunc('day', grid.time) = date_trunc('day', obs.time)
-    GROUP BY obs.station, obs.time, obs.temperature
-    ORDER BY obs.station
-""").df()
-```
-
-```text
-  station                time  measured  satellite
-0   BS-01 2013-03-01 06:10:00       7.9       7.95
-1   BS-02 2013-03-01 11:40:00       8.6       8.13
-2   BS-03 2013-03-01 15:05:00       7.4       7.75
-```
-
-The bucket and the paths are examples. Use your own. Beacon reads the grid as a table: one row for
-each cell, one column for each variable. It downloads only the bytes that the query needs. A local
-path works the same: `read_zarr('sst/2013-03.zarr')`.
-
-### Keep the result
-
-```python
-result = con.sql("SELECT * FROM read_netcdf('ctd/**/*.nc') WHERE depth < 100")
-
-result.df()                       # pandas
-result.pl()                       # polars, needs beacondb[polars]
-result.arrow()                    # Arrow
-result.to_parquet("shallow.parquet")
-result.to_netcdf("shallow.nc")
-```
-
-`beacondb.connect("beacon.db")` keeps your tables and views in a file. BeaconDB can also `ATTACH` a
-Beacon server and join your files with its tables. BeaconDB is in beta: the Python API and the
-`beacon.db` file format can change in a new release. See
-[Getting started with BeaconDB](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
-and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3).
 
 ## Serve data to a team with a Beacon server
 
@@ -264,6 +200,70 @@ Both interfaces compile to the same plan. See the
 [TypeScript SDK](https://maris-development.github.io/beacon/docs/2.1.0/connect/typescript), a
 [terminal client](https://maris-development.github.io/beacon/docs/2.1.0/connect/cli), and an
 Arrow Flight SQL endpoint for JDBC and ADBC tools.
+
+## Query your own files with BeaconDB (beta)
+
+BeaconDB needs no server and no Docker. A file is a table, on a local disk or on S3. This example
+joins two formats in one query. It reads ship measurements from Parquet files and a satellite grid
+of sea surface temperature from a Zarr store. It gives each measurement the grid value at the same
+position and day.
+
+```bash
+pip install beacondb
+```
+
+```python
+import beacondb
+
+con = beacondb.connect()
+
+# The secret holds the credentials of one bucket.
+con.execute("""
+    CREATE SECRET my_bucket (TYPE S3, KEY_ID 'your-access-key', SECRET 'your-secret-key',
+                             REGION 'eu-west-1', SCOPE 's3://my-bucket')
+""")
+
+con.sql("""
+    SELECT obs.station, obs.time, obs.temperature AS measured,
+           round(avg(grid.analysed_sst) - 273.15, 2) AS satellite
+    FROM read_parquet('s3://my-bucket/cruises/*.parquet') AS obs
+    JOIN read_zarr('s3://my-bucket/sst/2013-03.zarr') AS grid
+      ON  round(grid.lat::double, 2) = round(obs.latitude, 2)
+      AND round(grid.lon::double, 2) = round(obs.longitude, 2)
+      AND date_trunc('day', grid.time) = date_trunc('day', obs.time)
+    GROUP BY obs.station, obs.time, obs.temperature
+    ORDER BY obs.station
+""").df()
+```
+
+```text
+  station                time  measured  satellite
+0   BS-01 2013-03-01 06:10:00       7.9       7.95
+1   BS-02 2013-03-01 11:40:00       8.6       8.13
+2   BS-03 2013-03-01 15:05:00       7.4       7.75
+```
+
+The bucket and the paths are examples. Use your own. Beacon reads the grid as a table: one row for
+each cell, one column for each variable. It downloads only the bytes that the query needs. A local
+path works the same: `read_zarr('sst/2013-03.zarr')`.
+
+### Keep the result
+
+```python
+result = con.sql("SELECT * FROM read_netcdf('ctd/**/*.nc') WHERE depth < 100")
+
+result.df()                       # pandas
+result.pl()                       # polars, needs beacondb[polars]
+result.arrow()                    # Arrow
+result.to_parquet("shallow.parquet")
+result.to_netcdf("shallow.nc")
+```
+
+`beacondb.connect("beacon.db")` keeps your tables and views in a file. BeaconDB can also `ATTACH` a
+Beacon server and join your files with its tables. BeaconDB is in beta: the Python API and the
+`beacon.db` file format can change in a new release. See
+[Getting started with BeaconDB](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
+and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3).
 
 ## Formats
 
