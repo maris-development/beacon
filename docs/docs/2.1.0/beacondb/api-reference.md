@@ -40,7 +40,7 @@ A `Relation` runs nothing when you build it. `rel.sql`, `rel.columns`, `rel.type
 beacondb.connect(
     database=":memory:", *, read_only=False,
     datasets=None, batch_size=None, memory_limit=None, cpu_limit=None,
-    crawlers=False, secrets_key=None,
+    crawlers=False, secrets_key=None, plugins_dir=None, plugins=True,
 ) -> Connection
 ```
 
@@ -54,6 +54,8 @@ beacondb.connect(
 | `cpu_limit` | `None` | The maximum number of worker threads. The default is the core count of the machine. |
 | `crawlers` | `False` | Switch the [crawlers](/docs/2.1.0/server/crawlers) on. `CREATE CRAWLER` and `RUN CRAWLER` fail without it. |
 | `secrets_key` | `None` | A base64 key of 32 bytes. It encrypts the persistent secrets. `$BEACON_SECRETS_KEY` also works. A persistent secret needs it, because Beacon never stores a plaintext credential. See [Secrets](/docs/2.1.0/beacondb/secrets). |
+| `plugins_dir` | `None` | The folder of the [plugins](/docs/2.1.0/sql/plugins#plugins-in-beacondb). The default is `<home>/.beacondb/plugins/v<version>/<os>-<arch>`. |
+| `plugins` | `True` | Load the plugins and permit `INSTALL`. `False` switches plugins off. `plugins=False` with a `plugins_dir` raises `ProgrammingError`. |
 
 The embedded database has no users, so `connect()` takes no credentials. The connection has full
 access. The Beacon server owns users and roles.

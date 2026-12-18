@@ -9,33 +9,13 @@ use arrow::array::{Array, Float64Array, StringArray};
 use arrow::record_batch::RecordBatch;
 use beacon_core::plugins::archive::sha256_hex;
 use common::plugins::{
-    example_plugin_dir, plugin_archive, put_plugin_folder, read_record, sql_manifest,
+    demo_dir, example_plugin_dir, file_url, install_sql, plugin_archive, put_plugin_folder,
+    read_record, sql_manifest, DEMO_SQL,
 };
 use common::{restartable_runtime, scalar_i64, TestRuntime};
 
-const DEMO_SQL: &str = "CREATE FUNCTION demo_double(x BIGINT) RETURNS BIGINT RETURN x * 2";
-
 async fn new_runtime(tag: &str) -> TestRuntime {
     restartable_runtime(tag, |b| b).await
-}
-
-fn file_url(path: &Path) -> String {
-    url::Url::from_file_path(path)
-        .expect("an absolute path")
-        .to_string()
-}
-
-fn install_sql(name: &str, path: &Path) -> String {
-    format!("INSTALL {name} FROM '{}'", file_url(path))
-}
-
-/// The SQL-only `demo` plugin as an unpacked directory.
-fn demo_dir() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let manifest = sql_manifest("demo", "0.1.0", ">=2", &["sql/functions.sql"]);
-    common::write_file(&dir.path().join("beacon-plugin.toml"), &manifest);
-    common::write_file(&dir.path().join("sql").join("functions.sql"), DEMO_SQL);
-    dir
 }
 
 /// Writes `archive` as `<file>` into a new directory, with a `SHA256SUMS` line when given.

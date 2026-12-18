@@ -47,12 +47,12 @@ async fn if_not_exists_skips_an_existing_table_with_an_old_name() {
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
-    use beacon_core::embedded::{Database, OpenOptions};
+    use beacon_core::embedded::{Database, OpenOptions, PluginsOption};
     use futures::TryStreamExt;
     use std::sync::Arc;
 
     let root = tempfile::TempDir::new().expect("temp root");
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
     let db = Database::open(root.path().join("beacon.db"), options)
         .await

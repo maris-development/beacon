@@ -12,6 +12,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Plugins in BeaconDB.** The `beacondb` package runs `INSTALL` and `UNINSTALL`. It keeps the
+  plugins in `<home>/.beacondb/plugins/v<version>/<os>-<arch>`, and each `connect()` loads them.
+  `connect()` has the new options `plugins_dir` and `plugins`. `BEACONDB_PLUGINS_DIR` replaces the
+  base folder. See [Plugins in BeaconDB](docs/docs/2.1.0/sql/plugins.md#plugins-in-beacondb).
 - **Live query list and cancel.** `GET /api/admin/queries` lists the queries that run now.
   `DELETE /api/admin/queries/{query_id}` stops one. `beacon.system.running_queries` gives the same
   list in SQL. Only the super-user can use the routes. The admin UI has a **Queries** page with the

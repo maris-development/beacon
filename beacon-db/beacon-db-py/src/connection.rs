@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 use arrow::array::AsArray;
 
-use beacon_core::embedded::{Database, DbPath, OpenOptions};
+use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption};
 use beacon_core::query::{InnerQuery, Query};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -701,6 +701,11 @@ fn string_column(result: &ResultSet) -> Vec<String> {
 /// `database` is `":memory:"` or the path of a container file. The embedded database has no
 /// users, so the connection has full access. `read_only=True` refuses every write.
 ///
+/// Each connection loads the plugins of the plugins folder. The default folder is
+/// `<home>/.beacondb/plugins/v<version>/<os>-<arch>`. `plugins_dir` selects a different folder,
+/// and `plugins=False` switches plugins off. A second `connect()` to an open file shares the
+/// plugins of the first.
+///
 /// # Errors
 ///
 /// Raises `ProgrammingError` for a bad argument, and `OperationalError` or `DatabaseError` when
@@ -716,6 +721,8 @@ fn string_column(result: &ResultSet) -> Vec<String> {
     cpu_limit = None,
     crawlers = false,
     secrets_key = None,
+    plugins_dir = None,
+    plugins = true,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn connect(
@@ -728,8 +735,18 @@ pub fn connect(
     cpu_limit: Option<usize>,
     crawlers: bool,
     secrets_key: Option<&str>,
+    plugins_dir: Option<&str>,
+    plugins: bool,
 ) -> PyResult<Connection> {
-    let mut options = OpenOptions::new().with_read_only(read_only);
+    let plugins = match (plugins, plugins_dir) {
+        (false, Some(_)) => return Err(programming_error("plugins_dir needs plugins=True")),
+        (false, None) => PluginsOption::Disabled,
+        (true, Some(dir)) => PluginsOption::Dir(PathBuf::from(dir)),
+        (true, None) => PluginsOption::Default,
+    };
+    let mut options = OpenOptions::new()
+        .with_read_only(read_only)
+        .with_plugins(plugins);
     options.crawlers.enable = crawlers;
     if let Some(size) = batch_size {
         options = options.with_batch_size(size);
