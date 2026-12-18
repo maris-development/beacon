@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use datafusion::common::plan_err;
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryPool};
 use datafusion::execution::object_store::{
     DefaultObjectStoreRegistry, ObjectStoreRegistry, ObjectStoreUrl,
 };
@@ -21,6 +22,9 @@ use crate::{HostApi, ResolvedLocation};
 /// The datasets base URL of [`TestHost`].
 pub const BASE_URL: &str = "file:///beacon/data/datasets/";
 
+/// The limit of the memory pool of [`TestHost`], in bytes.
+pub const TEST_POOL_BYTES: usize = 1024;
+
 /// A host for tests: `a/x.txt` = `hi` in `datasets://`, and a small location rule.
 ///
 /// The location `boom` and the scheme `boom` panic. A location that starts with `bad` is an
@@ -29,6 +33,8 @@ pub const BASE_URL: &str = "file:///beacon/data/datasets/";
 pub struct TestHost {
     /// The stores of the host. A test can add or replace one.
     pub stores: DefaultObjectStoreRegistry,
+    /// The memory pool of the host, with a limit of [`TEST_POOL_BYTES`].
+    pub pool: Arc<dyn MemoryPool>,
 }
 
 impl TestHost {
@@ -41,7 +47,10 @@ impl TestHost {
         .unwrap();
         let stores = DefaultObjectStoreRegistry::new();
         stores.register_store(&Url::parse("datasets://").unwrap(), Arc::new(store));
-        Arc::new(Self { stores })
+        Arc::new(Self {
+            stores,
+            pool: Arc::new(GreedyMemoryPool::new(TEST_POOL_BYTES)),
+        })
     }
 }
 
@@ -76,6 +85,10 @@ impl HostApi for TestHost {
 
     fn datasets_base_url(&self) -> Option<Url> {
         Some(Url::parse(BASE_URL).unwrap())
+    }
+
+    fn memory_pool(&self) -> Arc<dyn MemoryPool> {
+        Arc::clone(&self.pool)
     }
 }
 

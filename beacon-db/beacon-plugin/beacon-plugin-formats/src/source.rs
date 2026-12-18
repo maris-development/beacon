@@ -9,6 +9,7 @@ use datafusion::datasource::physical_plan::{FileOpener, FileScanConfig, FileSour
 use datafusion::datasource::projection::{ProjectionOpener, SplitProjection};
 use datafusion::datasource::table_schema::TableSchema;
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::{MemoryPool, UnboundedMemoryPool};
 use datafusion::physical_expr::projection::ProjectionExprs;
 use datafusion::physical_expr::{PhysicalExpr, conjunction};
 use datafusion::physical_plan::filter_pushdown::{FilterPushdownPropagation, PushedDown};
@@ -42,6 +43,7 @@ pub struct PluginFileSource {
     strategy: Arc<dyn ArrowTypeWideningStrategy>,
     predicate: Option<Arc<dyn PhysicalExpr>>,
     batch_size: usize,
+    memory_pool: Arc<dyn MemoryPool>,
 }
 
 impl PluginFileSource {
@@ -64,7 +66,16 @@ impl PluginFileSource {
             strategy,
             predicate: None,
             batch_size: 8192,
+            memory_pool: Arc::new(UnboundedMemoryPool::default()),
         }
+    }
+
+    /// The same source with the memory pool that each `open` call of the plugin gets.
+    ///
+    /// DataFusion gives a file source no task context, so the scan plan sets the pool.
+    pub fn with_memory_pool(mut self, memory_pool: Arc<dyn MemoryPool>) -> Self {
+        self.memory_pool = memory_pool;
+        self
     }
 
     /// The same source with a projection that the scan pushed down.
@@ -120,6 +131,7 @@ impl FileSource for PluginFileSource {
             schema: request_schema,
             limit: base_config.limit,
             batch_size: self.batch_size,
+            memory_pool: Arc::clone(&self.memory_pool),
         };
         let plugin: Arc<dyn FileOpener> = Arc::new(PluginFileOpener {
             reader: Arc::clone(&self.reader),
