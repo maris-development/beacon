@@ -60,6 +60,11 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 - **A client that disconnects stops its query.** A query with an output format ran to its end after
   the client left. A heavy join also ran to its end. Both now stop.
+- **The TypeScript client stops a streamed query on abort and on an early stop.** An abort of the
+  `AbortSignal` after the response headers, or a `break` in the loop over `queryBatches`,
+  `queryStream`, `queryArrowTableStream` or `responseByteStream`, now cancels the response body. The
+  server then stops the query. Before, the request stayed open until the server sent the next chunk
+  or the full result.
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS
   GEOPARQUET`, the `geoparquet` output format and `to_geoparquet` write a GeoArrow column, for
   example from `ST_Point` or from a GeoParquet file, as it is. In 2.1.0 the writer always added a
