@@ -8,7 +8,7 @@ use crate::plugins::{PluginRegistry, PluginStatus};
 use crate::schema_persistence::{init_tables, PersistentSchemaProvider};
 use beacon_arrow_atlas::{AtlasFormatFactory, AtlasOptions};
 use beacon_arrow_csv::datafusion::CsvFormatFactory;
-use beacon_arrow_geoparquet::datafusion::GeoParquetFormatFactory;
+use beacon_arrow_geoparquet::datafusion::{GeoParquetFileCache, GeoParquetFormatFactory};
 use beacon_arrow_hdf5::Hdf5Config;
 use beacon_arrow_ipc::datafusion::ArrowFormatFactory;
 use beacon_arrow_netcdf::datafusion::{options::NetcdfOptions, NetCDFFormatFactory, NetcdfConfig};
@@ -862,6 +862,8 @@ fn build_session_config(
         // Late-filled by `init_crawler_manager` once the data lake and tables exist.
         .with_extension(new_crawler_manager_handle())
         .with_extension(secrets_store.clone())
+        // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
+        .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges
         // the files behind one URL. `FastObjectTable` merges the URLs behind one
         // table. A session without `RuntimeBuilder` gets the same rule from

@@ -277,7 +277,10 @@ An Icechunk table takes one of `branch`, `tag` and `snapshot`.
 
 #### Other formats
 
-`PARQUET`, `GEOPARQUET`, `ARROW` and `TIFF` read no format key. They read the keys of each table.
+`PARQUET` reads `force_view_types` and `pushdown_filters`. See
+[Parquet](/docs/2.1.0/formats/parquet). `GEOPARQUET` reads the same two keys and `enable_page_index`. See
+[GeoParquet](/docs/2.1.0/formats/geoparquet#options). `ARROW` and `TIFF` read no format key. Each
+of these formats reads the keys of each table.
 A plugin format and a plugin table type read the keys that the plugin sets.
 
 The server variables `BEACON_NETCDF_ENABLE_STATISTICS`, `BEACON_HDF5_ENABLE_STATISTICS`,
