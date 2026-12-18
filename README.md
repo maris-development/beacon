@@ -29,30 +29,144 @@ No download. No conversion. No ETL.
 </p>
 
 <p>
-<a href="#beacon-server"><b>Start a server</b></a> &nbsp;·&nbsp;
-<a href="#beacondb-beta"><b>Use BeaconDB</b></a> &nbsp;·&nbsp;
+<a href="#try-it-in-30-seconds"><b>Try it in 30 seconds</b></a> &nbsp;·&nbsp;
+<a href="#query-your-own-files-with-beacondb-beta"><b>Query your own files</b></a> &nbsp;·&nbsp;
+<a href="#serve-data-to-a-team-with-a-beacon-server"><b>Start a server</b></a> &nbsp;·&nbsp;
 <a href="https://maris-development.github.io/beacon/why-beacon">Why Beacon</a> &nbsp;·&nbsp;
-<a href="https://maris-development.github.io/beacon/">Documentation</a> &nbsp;·&nbsp;
-<a href="#query-a-public-server">Try a live server</a>
+<a href="https://maris-development.github.io/beacon/">Documentation</a>
 </p>
 
 </div>
 
-Beacon reads an archive of scientific files in place, on a local disk or in an S3 bucket. You query
-the archive with SQL or with a JSON query. Beacon runs no import job and makes no second copy. It
-sends back only the rows and columns of the answer.
+## Try it in 30 seconds
 
-Beacon is one engine in two forms. Both forms read the same formats and run the same SQL.
+A public Beacon server holds the World Ocean Database: 3.3 billion measurements in one table. You
+need no account, no server and no data.
 
-| | Beacon server | BeaconDB (beta) |
+```bash
+pip install beacon-api
+```
+
+```python
+from beacon_api import Client
+
+client = Client("https://beacon-wod.maris.nl")
+
+df = client.sql_query("""
+    SELECT time, latitude, longitude, depth, temperature
+    FROM "easy-wod"
+    WHERE temperature > 20 AND depth < 10
+    LIMIT 5
+""").to_pandas_dataframe()
+
+print(df)
+```
+
+```text
+                        time  latitude  longitude  depth  temperature
+0 2013-01-01 03:34:59.999714    18.732    121.966    3.0        25.73
+1 2013-01-01 03:34:59.999714    18.732    121.966    4.0        25.73
+2 2013-01-01 03:34:59.999714    18.732    121.966    5.0        25.73
+3 2013-01-01 03:34:59.999714    18.732    121.966    6.0        25.73
+4 2013-01-01 03:34:59.999714    18.732    121.966    7.0        25.73
+```
+
+The query has no `ORDER BY`, so the server can send other rows.
+
+Now get each surface temperature of the year 2010:
+
+```python
+df = client.sql_query("""
+    SELECT longitude, latitude, temperature
+    FROM "easy-wod"
+    WHERE time >= '2010-01-01' AND time < '2011-01-01' AND depth < 10
+""").to_pandas_dataframe()
+```
+
+<p align="center">
+<img src="docs/public/readme-wod-surface-temperature.webp" alt="A globe that turns. It shows 2.4 million sea surface temperature measurements of the year 2010, colored by temperature." width="460">
+</p>
+
+The server found 2,369,690 measurements in 3.3 billion and sent them in about 2 seconds. It sent only
+those rows and those three columns. The globe shows the result, with temperature as the color.
+
+## One engine, two forms
+
+Both forms read the same formats and run the same SQL.
+
+| | BeaconDB (beta) | Beacon server |
 | --- | --- | --- |
-| What it is | A server. Many clients query it over HTTP and Arrow Flight SQL. | A Python package. The engine runs inside your Python process. |
-| Use it when | Many users need the same data, or you control who reads which table. | You query files from a script or a notebook, and you want no server. |
-| Install | `docker run ghcr.io/maris-development/beacon` | `pip install beacondb` |
+| What it is | A Python package. The engine runs inside your Python process. | A server. Many clients query it over HTTP and Arrow Flight SQL. |
+| Use it when | You query files from a script or a notebook, and you want no server. | Many users need the same data, or you control who reads which table. |
+| Install | `pip install beacondb` | `docker run ghcr.io/maris-development/beacon` |
 
 See [Server or BeaconDB?](https://maris-development.github.io/beacon/docs/2.1.0/server-or-beacondb)
 
-## Beacon server
+## Query your own files with BeaconDB (beta)
+
+BeaconDB needs no server and no Docker. A file is a table, on a local disk or on S3. This example
+joins two formats in one query. It reads ship measurements from Parquet files and a satellite grid
+of sea surface temperature from a Zarr store. It gives each measurement the grid value at the same
+position and day.
+
+```bash
+pip install beacondb
+```
+
+```python
+import beacondb
+
+con = beacondb.connect()
+
+# The secret holds the credentials of one bucket.
+con.execute("""
+    CREATE SECRET my_bucket (TYPE S3, KEY_ID 'your-access-key', SECRET 'your-secret-key',
+                             REGION 'eu-west-1', SCOPE 's3://my-bucket')
+""")
+
+con.sql("""
+    SELECT obs.station, obs.time, obs.temperature AS measured,
+           round(avg(grid.analysed_sst) - 273.15, 2) AS satellite
+    FROM read_parquet('s3://my-bucket/cruises/*.parquet') AS obs
+    JOIN read_zarr('s3://my-bucket/sst/2013-03.zarr') AS grid
+      ON  round(grid.lat::double, 2) = round(obs.latitude, 2)
+      AND round(grid.lon::double, 2) = round(obs.longitude, 2)
+      AND date_trunc('day', grid.time) = date_trunc('day', obs.time)
+    GROUP BY obs.station, obs.time, obs.temperature
+    ORDER BY obs.station
+""").df()
+```
+
+```text
+  station                time  measured  satellite
+0   BS-01 2013-03-01 06:10:00       7.9       7.95
+1   BS-02 2013-03-01 11:40:00       8.6       8.13
+2   BS-03 2013-03-01 15:05:00       7.4       7.75
+```
+
+The bucket and the paths are examples. Use your own. Beacon reads the grid as a table: one row for
+each cell, one column for each variable. It downloads only the bytes that the query needs. A local
+path works the same: `read_zarr('sst/2013-03.zarr')`.
+
+### Keep the result
+
+```python
+result = con.sql("SELECT * FROM read_netcdf('ctd/**/*.nc') WHERE depth < 100")
+
+result.df()                       # pandas
+result.pl()                       # polars, needs beacondb[polars]
+result.arrow()                    # Arrow
+result.to_parquet("shallow.parquet")
+result.to_netcdf("shallow.nc")
+```
+
+`beacondb.connect("beacon.db")` keeps your tables and views in a file. BeaconDB can also `ATTACH` a
+Beacon server and join your files with its tables. BeaconDB is in beta: the Python API and the
+`beacon.db` file format can change in a new release. See
+[Getting started with BeaconDB](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
+and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3).
+
+## Serve data to a team with a Beacon server
 
 ### 1. Start a server
 
@@ -66,103 +180,66 @@ docker run -d --name beacon -p 5001:5001 \
   ghcr.io/maris-development/beacon:latest
 ```
 
-Port `5001` serves the HTTP API and the admin UI at `/admin`. Add `-p 32011:32011` for Arrow Flight SQL.
+Port `5001` serves the HTTP API and the admin UI at `/admin`. Add `-p 32011:32011` for Arrow Flight
+SQL. Keep the three volumes: `./datasets` holds your files, `./tables` holds your tables and users,
+and `./plugins` holds the installed plugins. Without them, a new container starts empty.
 
-Beacon keeps your work only on the volumes that you mount:
+### 2. Name your files as tables
 
-| Volume | What it keeps |
-| --- | --- |
-| `./datasets` | The files that you query |
-| `./tables` | `beacon.db` with your tables, views, functions and managed data, and the users and grants |
-| `./plugins` | The installed plugins |
-
-`docker rm` and an upgrade to a new image make a new container. Without the `./tables` volume, the
-new container has no tables or users. Without the `./plugins` volume, it has no plugins.
-
-### 2. Point it at your data
-
-Beacon reads files from its
-[datasets directory](https://maris-development.github.io/beacon/docs/2.1.0/server/datasets#the-datasets-directory).
-This is the directory that you mount at `/beacon/data/datasets`, or an S3 bucket that you connect at
-startup. A path in a query is relative to the datasets directory.
-
-**Files on disk.** Copy files into `./datasets`. Beacon finds them. You register nothing first. A
-file at `./datasets/ctd/cast_001.nc` is `ctd/cast_001.nc` in a query. Do not repeat `datasets/`.
-Give a file a stable table name:
+Copy files into `./datasets`. Beacon finds them. A path in a query is relative to that directory.
 
 ```sql
+-- One file
 CREATE EXTERNAL TABLE ctd STORED AS NC LOCATION 'ctd/cast_001.nc';
+
+-- Each NetCDF file below ctd/
+CREATE EXTERNAL TABLE ctd_all STORED AS NC LOCATION 'ctd/**/*.nc';
 ```
 
-**Files on S3.** The admin user registers a table over the files in a bucket. Clients then query the
-table by name. They never name the bucket and never hold its credentials. Run these statements as
-the admin user, for example in the query editor of the admin UI:
+For files in an S3 bucket, the admin user adds the credentials one time. Clients then query the
+table by name. They never hold the credentials.
 
 ```sql
--- The credentials of the bucket. A persistent secret needs BEACON_SECRETS_KEY on the server.
+-- A persistent secret needs BEACON_SECRETS_KEY on the server.
 CREATE PERSISTENT SECRET my_bucket (
     TYPE S3, KEY_ID 'your-access-key', SECRET 'your-secret-key',
     REGION 'eu-west-1', SCOPE 's3://my-bucket'
 );
 
--- A table over each NetCDF file in ctd/
 CREATE EXTERNAL TABLE ctd_s3 STORED AS NC LOCATION 's3://my-bucket/ctd/*.nc';
 ```
 
-The admin user can also read a bucket by URL, for example
-`read_netcdf('s3://my-bucket/ctd/*.nc')`. Other users get "permission denied". See
-[Query Data on S3](https://maris-development.github.io/beacon/docs/2.1.0/guides/query-s3).
-
-**The whole archive on S3.** Connect the bucket as the datasets directory. Set
-`BEACON_S3_DATASETS=true` and `BEACON_S3_BUCKET`, and give the credentials in the `AWS_*`
-variables. A path such as `ctd/cast_001.nc` then reads `s3://<bucket>/ctd/cast_001.nc`. See
+Run these statements as the admin user, for example in the query editor of the admin UI. See
+[the datasets directory](https://maris-development.github.io/beacon/docs/2.1.0/server/datasets#the-datasets-directory),
+[Query Data on S3](https://maris-development.github.io/beacon/docs/2.1.0/guides/query-s3) and
 [Configuration](https://maris-development.github.io/beacon/docs/2.1.0/server/configuration#s3-object-storage).
 
-### 3. Query it from Python
+### 3. Query it
 
-```bash
-pip install beacon-api
-```
+**Python.** Install the client with `pip install beacon-api`.
 
 ```python
 from beacon_api import Client
 
 client = Client("http://localhost:5001", basic_auth=("admin", "securepassword"))
 
-query = client.sql_query("""
-    SELECT time, depth, temperature
-    FROM ctd
-    WHERE depth < 100
-""")
+query = client.sql_query("SELECT time, depth, temperature FROM ctd WHERE depth < 100")
 
-# Write the result to a Parquet file
-query.to_parquet("ctd_shallow.parquet")
-
-# Or read the result as a pandas DataFrame
-df = query.to_pandas_dataframe()
+df = query.to_pandas_dataframe()        # a pandas DataFrame
+query.to_parquet("ctd_shallow.parquet") # or a file: also to_csv, to_netcdf, to_geoparquet
 ```
 
-Select the output that you need. `to_csv()` and `to_geoparquet()` also write a file. The same query
-works on the S3 table: write `FROM ctd_s3`.
+**HTTP.** One endpoint takes the SQL and streams the result in the format that you select.
 
-### Query a public server
-
-This server needs no account. It holds the World Ocean Database:
-
-```python
-from beacon_api import Client
-
-client = Client("https://beacon-wod.maris.nl")
-
-df = client.sql_query(
-    'SELECT time, latitude, depth, temperature FROM "easy-wod" WHERE temperature > 20 LIMIT 5'
-).to_pandas_dataframe()
+```bash
+curl -X POST http://localhost:5001/api/query \
+  -u admin:securepassword \
+  -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT time, depth, temperature FROM ctd WHERE depth < 100", "output": {"format": "csv"}}'
 ```
 
-### Query with JSON instead of SQL
-
-`POST /api/query` also takes a typed JSON query. Build it in a client program or a query builder.
-You write no SQL string:
+**JSON in place of SQL.** The same endpoint takes a typed JSON query. A client program or a query
+builder makes it. You write no SQL string.
 
 ```bash
 curl -X POST http://localhost:5001/api/query \
@@ -180,43 +257,10 @@ curl -X POST http://localhost:5001/api/query \
 Both interfaces compile to the same plan. See the
 [JSON Query DSL](https://maris-development.github.io/beacon/docs/2.1.0/api/querying/json).
 
-### Other clients
-
-There is a
+**Other clients.** There is a
 [TypeScript SDK](https://maris-development.github.io/beacon/docs/2.1.0/connect/typescript), a
 [terminal client](https://maris-development.github.io/beacon/docs/2.1.0/connect/cli), and an
 Arrow Flight SQL endpoint for JDBC and ADBC tools.
-
-## BeaconDB (beta)
-
-BeaconDB is the Beacon engine as a Python package. It needs no server and no Docker. It is in beta:
-the Python API and the `beacon.db` file format can change in a new release.
-
-```bash
-pip install beacondb
-```
-
-```python
-import beacondb
-
-# A file-backed database (created if missing). Use ":memory:" for a temporary one.
-con = beacondb.connect("beacon.db")
-
-# Files on a local disk. A path is relative to the working directory.
-con.sql("SELECT * FROM read_netcdf('ctd/**/*.nc') WHERE depth < 100").df()
-
-# Files on S3. The secret holds the credentials of one bucket.
-con.execute("""
-    CREATE SECRET my_bucket (TYPE S3, KEY_ID 'your-access-key', SECRET 'your-secret-key',
-                             REGION 'eu-west-1', SCOPE 's3://my-bucket')
-""")
-con.sql("SELECT * FROM read_netcdf('s3://my-bucket/ctd/*.nc') WHERE depth < 100").df()
-```
-
-Read a result as rows with `fetchall()`, as Arrow with `.arrow()`, or as a dataframe with `.df()`
-or `.pl()`. BeaconDB can also `ATTACH` a Beacon server and join your files with its tables. See
-[Getting started with BeaconDB](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/getting-started)
-and [Read from S3](https://maris-development.github.io/beacon/docs/2.1.0/beacondb/s3).
 
 ## Formats
 
