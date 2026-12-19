@@ -58,6 +58,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A long error message reaches the client.** The server cuts an error body of more than 1 MiB
+  and ends it with `… (truncated)`. A JSON error body stays a valid JSON string. In 2.1.0 the
+  client got only `the error response could not be read`, for example for an error that listed
+  each column of a wide table.
 - **A client that disconnects stops its query.** A query with an output format ran to its end after
   the client left. A heavy join also ran to its end. Both now stop.
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS
