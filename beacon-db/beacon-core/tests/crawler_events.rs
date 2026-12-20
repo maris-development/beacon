@@ -6,7 +6,7 @@
 //! and `event_driven` is preserved only as a forward-compatibility placeholder. So an
 //! `event_driven` crawler with no explicit schedule subscribes to nothing; the manager
 //! runs it at the crawler subsystem's `default_interval_secs` poll instead (see
-//! `apply_event_driven_fallback` in `beacon-core/src/crawler/manager.rs`).
+//! `apply_event_driven_fallback` in `beacon-catalog/src/crawler/manager.rs`).
 //!
 //! This test pins that fallback: a runtime configured with a short
 //! `default_interval_secs` picks up files dropped under an `event_driven` crawler's

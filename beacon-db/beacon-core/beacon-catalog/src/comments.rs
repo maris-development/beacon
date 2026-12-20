@@ -187,7 +187,7 @@ fn sidecar_key<'a>(ctx: &SessionContext, table: &'a TableReference) -> Option<&'
 }
 
 /// The comments stored for `table`, or none. Does not check that the table exists.
-pub(crate) async fn load_comments(
+pub async fn load_comments(
     ctx: &Arc<SessionContext>,
     table: &TableReference,
 ) -> anyhow::Result<TableComments> {
@@ -256,7 +256,7 @@ pub async fn delete_table_comments(
 }
 
 /// `COMMENT ON TABLE <table> IS '<text>' | NULL`.
-pub(crate) async fn comment_on_table(
+pub async fn comment_on_table(
     ctx: &Arc<SessionContext>,
     table: &TableReference,
     comment: Option<String>,
@@ -275,7 +275,7 @@ pub(crate) async fn comment_on_table(
 ///
 /// A `NULL` comment skips the column check, so it also removes the comment of a
 /// column that no longer exists.
-pub(crate) async fn comment_on_column(
+pub async fn comment_on_column(
     ctx: &Arc<SessionContext>,
     table: &TableReference,
     column: &str,
@@ -296,13 +296,13 @@ pub(crate) async fn comment_on_column(
 }
 
 /// A column change of an `ALTER TABLE` that affects the comments.
-pub(crate) enum ColumnChange {
+pub enum ColumnChange {
     Rename { from: String, to: String },
     Drop(String),
 }
 
 /// Apply the column changes of an `ALTER TABLE` to the stored comments, in order.
-pub(crate) async fn alter_columns(
+pub async fn alter_columns(
     ctx: &Arc<SessionContext>,
     table: &TableReference,
     changes: &[ColumnChange],
@@ -321,14 +321,14 @@ pub(crate) async fn alter_columns(
 }
 
 /// One row of `beacon.system.comments`.
-pub(crate) struct CommentRow {
-    pub(crate) table: String,
-    pub(crate) column: Option<String>,
-    pub(crate) comment: String,
+pub struct CommentRow {
+    pub table: String,
+    pub column: Option<String>,
+    pub comment: String,
 }
 
 /// Every stored comment, sorted by table and then column (table comment first).
-pub(crate) async fn all_comments(ctx: &Arc<SessionContext>) -> anyhow::Result<Vec<CommentRow>> {
+pub async fn all_comments(ctx: &Arc<SessionContext>) -> anyhow::Result<Vec<CommentRow>> {
     let mut rows = Vec::new();
     for (table, json) in persistence(ctx).list_table_comments_json().await? {
         let comments = match TableComments::decode(&json) {

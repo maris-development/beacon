@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// Shared by `Database::attach_remote` (the embedded API) and the SQL `ATTACH` statement, so both
 /// register the identical [`RemoteCatalogProvider`](beacon_remote::RemoteCatalogProvider)
 /// and are observed the same way by [`attached_remote_catalogs`].
-pub(crate) async fn attach_remote_catalog(
+pub async fn attach_remote_catalog(
     session_ctx: &datafusion::prelude::SessionContext,
     name: &str,
     url: &str,
@@ -29,7 +29,7 @@ pub(crate) async fn attach_remote_catalog(
 /// Detach a remote catalog by shadowing it with an empty one (DataFusion cannot deregister a
 /// catalog). Returns whether a *remote* catalog was attached under that name — detaching a
 /// non-remote catalog (e.g. `beacon`) is refused by returning `false`.
-pub(crate) fn detach_remote_catalog(
+pub fn detach_remote_catalog(
     session_ctx: &datafusion::prelude::SessionContext,
     name: &str,
 ) -> anyhow::Result<bool> {
@@ -46,7 +46,7 @@ pub(crate) fn detach_remote_catalog(
 /// The names of the remote Beacon catalogs currently attached — derived from the session's
 /// registered catalogs (those that are a `RemoteCatalogProvider`), so it is a single source of
 /// truth shared by the embedded API and SQL `ATTACH`.
-pub(crate) fn attached_remote_catalogs(
+pub fn attached_remote_catalogs(
     session_ctx: &datafusion::prelude::SessionContext,
 ) -> Vec<String> {
     let mut names: Vec<String> = session_ctx

@@ -7,7 +7,7 @@
 
 /// Refuse `name` for a new object of `kind` (`"Table"`, `"View"`, ...) when it
 /// holds a character outside the allowed set.
-pub(crate) fn check_new_name(kind: &str, name: &str) -> anyhow::Result<()> {
+pub fn check_new_name(kind: &str, name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !name.is_empty()
             && name

@@ -21,7 +21,7 @@ path = "tests/default_store_cwd.rs"
 # source. Off by default: it needs a system ODBC driver manager (unixODBC) at build time and a
 # vendor driver (e.g. msodbcsql18) at runtime. PostgreSQL/MySQL are always on via the crate's
 # defaults.
-sql-odbc = ["beacon-sql-databases/odbc"]
+sql-odbc = ["beacon-catalog/sql-odbc"]
 # The `ST_Transform` spatial function, on by default. It links PROJ, so the machine needs PROJ
 # 9.6.2 or later and pkg-config. `--no-default-features` drops it, and the build then needs no
 # PROJ. The other 122 spatial functions are always on and need no native library.
@@ -62,6 +62,7 @@ base64 = { workspace = true }
 tracing = { workspace=true}
 # Local dependencies
 beacon-common = { path = "../beacon-common" }
+beacon-catalog = { path = "beacon-catalog" }
 beacon-arrow-netcdf = { path = "../beacon-file-formats/beacon-arrow-netcdf" }
 beacon-arrow-hdf5 = { path = "../beacon-file-formats/beacon-arrow-hdf5" }
 beacon-arrow-odv = { path = "../beacon-file-formats/beacon-arrow-odv" }

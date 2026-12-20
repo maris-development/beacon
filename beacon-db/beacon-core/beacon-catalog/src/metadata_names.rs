@@ -40,11 +40,11 @@ pub const TABLE_STATISTICS_FUNCTION: &str = "table_statistics";
 /// A newtype, so the authorization walk can find it: a function has no schema
 /// in the plan, so the metadata gate on the schema name does not see it.
 #[derive(Debug)]
-pub(crate) struct TableStatisticsTable(Arc<dyn TableProvider>);
+pub struct TableStatisticsTable(Arc<dyn TableProvider>);
 
 impl TableStatisticsTable {
     /// Wrap the statistics table `provider`.
-    pub(crate) fn new(provider: Arc<dyn TableProvider>) -> Self {
+    pub fn new(provider: Arc<dyn TableProvider>) -> Self {
         Self(provider)
     }
 }

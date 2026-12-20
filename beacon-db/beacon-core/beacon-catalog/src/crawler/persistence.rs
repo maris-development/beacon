@@ -3,7 +3,8 @@
 //! Crawler definitions are stored as JSON in the tables object store under a
 //! reserved `__crawlers__/` prefix (filename `<name>.json`). This deliberately
 //! sidesteps the table loader, which only picks up files named `table.json`, so
-//! crawlers and tables never collide. Mirrors [`SchemaPersistenceService`] for tables.
+//! crawlers and tables never collide. Mirrors
+//! [`SchemaPersistenceService`](crate::schema_persistence::SchemaPersistenceService) for tables.
 
 use std::sync::Arc;
 

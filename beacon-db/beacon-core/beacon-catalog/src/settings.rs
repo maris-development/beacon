@@ -79,7 +79,7 @@ impl Default for SqlStreamCoalesceSettings {
 
 impl SqlStreamCoalesceSettings {
     /// The flush deadline as a duration, or `None` when timed flushing is off.
-    pub(crate) fn flush_timeout(&self) -> Option<Duration> {
+    pub fn flush_timeout(&self) -> Option<Duration> {
         if self.flush_timeout_ms == 0 {
             None
         } else {

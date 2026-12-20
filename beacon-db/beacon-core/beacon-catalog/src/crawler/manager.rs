@@ -53,7 +53,7 @@ pub struct CrawlerManager {
 }
 
 impl CrawlerManager {
-    pub(crate) fn new(
+    pub fn new(
         session: SessionCell,
         file_formats: Vec<Arc<dyn FileFormatFactoryExt>>,
         db_store_url: ObjectStoreUrl,
