@@ -102,7 +102,7 @@ tempfile = { workspace = true }
 # Builds a plugin archive with an unsafe entry.
 tar = { workspace = true }
 flate2 = { workspace = true }
-# Captures the log lines that the query log tests read.
+# Captures the log lines and the span names that the query tests read.
 tracing-subscriber = { workspace = true }
 # Unpacks the zipped Zarr stores that the zarr output format returns.
 zip = { workspace = true }

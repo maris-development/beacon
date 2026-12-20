@@ -2,7 +2,7 @@
 //!
 //! This crate turns a parsed statement into a logical plan and plans the
 //! physical operators of Beacon's own statements. It is the top layer below
-//! `beacon-core`. It holds no query limit and it does not run a query.
+//! `beacon-core`. It holds no query limit. The run of a user query stays in `beacon-core`.
 
 pub mod statement_plan;
 

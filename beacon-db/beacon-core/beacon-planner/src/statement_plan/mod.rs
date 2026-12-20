@@ -6,7 +6,7 @@
 //! [`LogicalPlan::Extension`] nodes (see [`logical`] / [`physical`]) for what it
 //! cannot (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
 //! `DELETE`/`UPDATE`) — then validated ([`validate_query_plan`]) and executed
-//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module),
+//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module of `beacon-core`),
 //! with the [`BeaconQueryPlanner`] turning beacon's nodes into execution plans.
 //!
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
@@ -579,7 +579,7 @@ mod tests {
     use beacon_sql_parser::beacon_parser::BeaconParser;
     use beacon_sql_parser::statement::BeaconStatement;
 
-    /// Lower a beacon statement the way `Runtime::lower_sql` does for the
+    /// Lower a beacon statement the way `plan_sql` does for the
     /// non-DataFusion arms, so the tests exercise the real node shapes.
     fn beacon_plan(sql: &str) -> LogicalPlan {
         let statement = BeaconParser::new(sql)

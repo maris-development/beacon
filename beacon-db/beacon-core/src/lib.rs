@@ -8,7 +8,7 @@
 //! 4. `beacon-planner`: the statement planner and the operators of Beacon's own statements.
 //! 5. `beacon-core`: this crate. It builds the session, runs a query and applies the limits.
 //!
-//! This crate re-exports the modules of the lower crates at their `beacon_core::` paths.
+//! This crate re-exports the public modules of the lower crates at their `beacon_core::` paths.
 
 pub mod embedded;
 pub mod metrics;
