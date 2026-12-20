@@ -7,7 +7,10 @@
 //! registered or deregistered — so that the catalog survives restarts (it is
 //! rebuilt at startup by [`super::init_tables`]).
 
+use std::collections::HashSet;
 use std::sync::{Arc, Weak};
+
+use parking_lot::Mutex;
 
 use datafusion::{
     catalog::{MemorySchemaProvider, SchemaProvider, TableProvider},
@@ -33,6 +36,8 @@ pub struct PersistentSchemaProvider {
     /// context always outlives this provider.
     session_context: Weak<SessionContext>,
     db_store_url: ObjectStoreUrl,
+    /// The names of the session-only tables. Such a table has no folder in the store.
+    session_only: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for PersistentSchemaProvider {
@@ -55,6 +60,7 @@ impl PersistentSchemaProvider {
             runtime_handle,
             session_context: Arc::downgrade(&session_context),
             db_store_url,
+            session_only: Mutex::new(HashSet::new()),
         }
     }
 
@@ -85,7 +91,8 @@ impl PersistentSchemaProvider {
         table: Arc<dyn TableProvider>,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
         let previous = self.inner.deregister_table(&name)?;
-        self.inner.register_table(name, table)?;
+        self.inner.register_table(name.clone(), table)?;
+        self.session_only.lock().insert(name);
         Ok(previous)
     }
 
@@ -95,6 +102,7 @@ impl PersistentSchemaProvider {
         &self,
         name: &str,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
+        self.session_only.lock().remove(name);
         self.inner.deregister_table(name)
     }
 
@@ -186,6 +194,7 @@ impl SchemaProvider for PersistentSchemaProvider {
         // swap it (materialized-view refresh, Iceberg replace/alter). Drop any
         // prior entry first so registration overwrites, returning the old one.
         let previous = self.inner.deregister_table(&name)?;
+        self.session_only.lock().remove(&name);
         self.inner.register_table(name, table)?;
         Ok(previous)
     }
@@ -194,6 +203,10 @@ impl SchemaProvider for PersistentSchemaProvider {
         &self,
         name: &str,
     ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
+        // The folder with this name belongs to another object, so keep it.
+        if self.session_only.lock().remove(name) {
+            return self.inner.deregister_table(name);
+        }
         self.run_persistence(|persistence| {
             let remove_name = name.to_string();
             async move { persistence.remove_persisted_table(&remove_name).await }
