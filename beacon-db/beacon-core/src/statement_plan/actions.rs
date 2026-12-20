@@ -25,6 +25,7 @@ use datafusion::{
     },
 };
 
+use super::functions::AlterTypeContextProvider;
 use super::logical::{AlterTableSpec, Mutation};
 use super::materialized_view::delete_tables_prefix;
 
@@ -1119,84 +1120,6 @@ fn sql_column_type_to_arrow(
         .build_schema(vec![column_def.clone()])
         .map_err(|error| anyhow::anyhow!("Unsupported column type: {error}"))?;
     Ok(schema.field(0).data_type().clone())
-}
-
-/// Convert SQL column definitions to an Arrow schema with the session's parser
-/// options, so names and string types match the planner.
-pub(crate) fn sql_columns_to_arrow_schema(
-    options: &datafusion::config::ConfigOptions,
-    columns: Vec<SqlColumnDef>,
-) -> anyhow::Result<arrow::datatypes::Schema> {
-    let provider = AlterTypeContextProvider {
-        options: options.clone(),
-    };
-    let planner = datafusion::sql::planner::SqlToRel::new(&provider);
-    planner
-        .build_schema(columns)
-        .map_err(|error| anyhow::anyhow!("Unsupported type: {error}"))
-}
-
-/// Minimal [`ContextProvider`] used only to convert SQL column types to Arrow
-/// types (via `SqlToRel::build_schema`); type conversion never touches the
-/// catalog, functions, or variables.
-#[derive(Default)]
-struct AlterTypeContextProvider {
-    options: datafusion::config::ConfigOptions,
-}
-
-impl datafusion::sql::planner::ContextProvider for AlterTypeContextProvider {
-    fn get_table_source(
-        &self,
-        name: TableReference,
-    ) -> datafusion::error::Result<Arc<dyn datafusion::logical_expr::TableSource>> {
-        datafusion::common::plan_err!("ALTER type conversion does not resolve table '{name}'")
-    }
-
-    fn get_function_meta(&self, _name: &str) -> Option<Arc<datafusion::logical_expr::ScalarUDF>> {
-        None
-    }
-
-    fn get_higher_order_meta(
-        &self,
-        _name: &str,
-    ) -> Option<Arc<datafusion::logical_expr::HigherOrderUDF>> {
-        None
-    }
-
-    fn get_aggregate_meta(
-        &self,
-        _name: &str,
-    ) -> Option<Arc<datafusion::logical_expr::AggregateUDF>> {
-        None
-    }
-
-    fn get_window_meta(&self, _name: &str) -> Option<Arc<datafusion::logical_expr::WindowUDF>> {
-        None
-    }
-
-    fn get_variable_type(&self, _variable: &[String]) -> Option<arrow::datatypes::DataType> {
-        None
-    }
-
-    fn options(&self) -> &datafusion::config::ConfigOptions {
-        &self.options
-    }
-
-    fn udf_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn higher_order_function_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn udaf_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn udwf_names(&self) -> Vec<String> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
