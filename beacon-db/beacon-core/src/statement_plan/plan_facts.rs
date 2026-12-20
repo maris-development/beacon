@@ -4,7 +4,7 @@
 //! cross `/`, so the text of a glob says little about its files. [`PlanFacts`] therefore gives the
 //! tables a plan scans, and it lists the objects of each file scan on request.
 //!
-//! This module holds no rule. A [`PlanValidator`](crate::plan_validator::PlanValidator) reads the
+//! This module holds no rule. A `PlanValidator` reads the
 //! facts and decides.
 
 use beacon_datafusion_ext::{
@@ -84,18 +84,18 @@ impl<'a> PlanFacts<'a> {
         let _ = self.plan.apply_with_subqueries(|node| {
             if let LogicalPlan::TableScan(scan) = node {
                 if let Some(schema) = scan.table_name.schema() {
-                    if crate::system_schema::is_metadata_schema(schema) {
+                    if crate::metadata_names::is_metadata_schema(schema) {
                         found = Some(format!("the '{schema}' schema"));
                         return Ok(TreeNodeRecursion::Stop);
                     }
                 }
                 // A table function has no schema in the plan, so the provider is matched.
                 if source_as_provider(&scan.source).is_ok_and(|provider| {
-                    provider.is::<crate::system_schema::TableStatisticsTable>()
+                    provider.is::<crate::metadata_names::TableStatisticsTable>()
                 }) {
                     found = Some(format!(
                         "the {} table function",
-                        crate::system_schema::TABLE_STATISTICS_FUNCTION
+                        crate::metadata_names::TABLE_STATISTICS_FUNCTION
                     ));
                     return Ok(TreeNodeRecursion::Stop);
                 }
@@ -216,7 +216,7 @@ impl TableFacts {
     pub fn metadata_schema(&self) -> Option<&str> {
         self.reference
             .schema()
-            .filter(|schema| crate::system_schema::is_metadata_schema(schema))
+            .filter(|schema| crate::metadata_names::is_metadata_schema(schema))
     }
 }
 

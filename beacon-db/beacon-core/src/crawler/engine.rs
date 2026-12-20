@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use beacon_functions::listing::list_datasets;
 
-use crate::statement_plan::{upgrade_session, SessionCell};
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 use super::definition::{CrawlerDefinition, CRAWLER_OWNER_OPTION};
 use super::discovery::{

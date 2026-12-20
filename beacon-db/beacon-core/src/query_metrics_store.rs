@@ -9,7 +9,7 @@
 //!
 //! # Reaching the session without a cycle
 //!
-//! Like [`crate::auth_store`], the store holds the planner's [`SessionCell`] (a
+//! The store holds the planner's [`SessionCell`] (a
 //! late-filled `Weak`) and upgrades it per call: a strong `Arc<SessionContext>`
 //! would close a `SessionContext -> Runtime -> store -> SessionContext` cycle and
 //! leak the session — and the redb `beacon.db` exclusive lock — for the process
@@ -35,7 +35,7 @@ use datafusion::{catalog::TableProvider, prelude::SessionContext, sql::parser::D
 use futures::TryStreamExt;
 
 use crate::metrics::ConsolidatedMetrics;
-use crate::statement_plan::SessionCell;
+use beacon_datafusion_ext::session_cell::SessionCell;
 
 /// The internal managed table the metrics land in. The `__beacon_` prefix is what
 /// keeps it out of user-facing listings and gates it to the super-user (see
@@ -145,7 +145,7 @@ impl QueryMetricsStore {
             parser.parse_statement()?
         };
         let plan = crate::statement_plan::lower_df_statement(&session, statement).await?;
-        let stream = crate::statement_plan::execute_statement_plan(&session, plan).await?;
+        let stream = crate::run_plan::execute_statement_plan(&session, plan).await?;
         Ok(stream.try_collect::<Vec<_>>().await?)
     }
 

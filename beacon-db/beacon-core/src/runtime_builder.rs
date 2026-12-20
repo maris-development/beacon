@@ -22,6 +22,7 @@ use beacon_datafusion_ext::{
     listing_factory::{DefaultStore, ListingFactory, RootStore},
     object_store_registry::LazyObjectStoreRegistry,
     secrets::SecretStore,
+    session_cell::{new_session_cell, SessionCell},
 };
 use beacon_type_widening::{
     ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
@@ -50,7 +51,8 @@ use crate::{
     query_executor::QueryExecutor,
     runtime::Runtime,
     settings::{SqlSettings, SqlStreamCoalesceSettings},
-    statement_plan::{new_session_cell, BeaconQueryPlanner, CoalesceSqlStream, SessionCell},
+    statement_plan::BeaconQueryPlanner,
+    stream_coalescer::CoalesceSqlStream,
     system_schema::{SystemSchemaProvider, SYSTEM_SCHEMA_NAME},
 };
 
@@ -345,8 +347,8 @@ impl RuntimeBuilder {
         let file_formats = register_file_formats(&self, &session_ctx)?;
         // Register UDFs and table functions on the session context. The docs it
         // returns are dropped: DataFusion catalogs the scalar/aggregate functions
-        // itself in `information_schema.routines` (what `SHOW FUNCTIONS`, and so
-        // `Runtime::function_docs`, reads), and nothing consumes a beacon-side
+        // itself in `information_schema.routines` (what `SHOW FUNCTIONS` reads),
+        // and nothing consumes a beacon-side
         // catalog of the table functions — the embedded Python client, the last
         // consumer, carries its own list of them.
         register_functions(

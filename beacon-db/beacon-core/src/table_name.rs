@@ -1,7 +1,7 @@
 //! Table references that keep the case the statement writes.
 //!
 //! Beacon turns DataFusion's identifier normalization off (see
-//! [`crate::runtime_builder`]), so the catalog registers a table under the exact
+//! the runtime builder), so the catalog registers a table under the exact
 //! name the user spells. `TableReference::parse_str` lowercases every unquoted
 //! part, so a reference built that way asks the catalog for a name it does not
 //! hold: `CREATE TABLE MyTable` then `No table named 'mytable'`.

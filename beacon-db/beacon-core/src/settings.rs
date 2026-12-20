@@ -1,6 +1,6 @@
 //! Runtime-owned settings.
 //!
-//! Settings are supplied to [`RuntimeBuilder`](crate::runtime_builder::RuntimeBuilder)
+//! Settings are supplied to `RuntimeBuilder`
 //! by the embedder — never read from a process-global — and are published on the
 //! session config as extensions, so plan- and execution-time code (where no
 //! `Runtime` handle exists) can recover them from the `SessionContext`.
@@ -51,8 +51,7 @@ impl SqlSettings {
 /// of a physical plan are merged into larger ones before they reach a client, so
 /// transports do not pay per-batch overhead on a stream of tiny batches.
 ///
-/// See [`CoalesceSqlStream`](crate::statement_plan::CoalesceSqlStream) for the
-/// coalescer itself.
+/// See `CoalesceSqlStream` for the coalescer itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SqlStreamCoalesceSettings {
     /// Whether to coalesce at all. Disabled passes batches through untouched.
