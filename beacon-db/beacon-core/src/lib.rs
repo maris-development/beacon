@@ -1,3 +1,15 @@
+//! The Beacon engine: the runtime, the query limits and the plan validation.
+//!
+//! The engine is a stack of five crates. A crate depends only on crates below it.
+//!
+//! 1. `beacon-catalog`: the stored state of the tables, secrets, comments and crawlers.
+//! 2. `beacon-sql-functions`: the SQL macro functions. It does not use the catalog.
+//! 3. `beacon-plugin-loader`: the install and load of plugins.
+//! 4. `beacon-planner`: the statement planner and the operators of Beacon's own statements.
+//! 5. `beacon-core`: this crate. It builds the session, runs a query and applies the limits.
+//!
+//! This crate re-exports the modules of the lower crates at their `beacon_core::` paths.
+
 pub mod embedded;
 pub mod metrics;
 pub mod plan_validator;

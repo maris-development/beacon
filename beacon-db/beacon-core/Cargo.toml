@@ -39,13 +39,11 @@ serde_json = { workspace=true}
 utoipa = { workspace=true}
 async-trait = { workspace=true }
 datafusion = { workspace=true }
-datafusion-federation = { workspace=true }
 arrow = { workspace=true}
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 object_store = { workspace = true }
 bytes = { workspace = true }
-thiserror = { workspace = true }
 async-stream = {workspace = true}
 parking_lot = { workspace = true}
 sysinfo = {workspace = true}
@@ -53,9 +51,6 @@ uuid = {workspace = true}
 chrono = { workspace = true }
 num_cpus = {workspace = true}
 url = { workspace = true }
-typetag = { workspace = true }
-# Reads the plaintext out of a decrypted `EncryptedSecret` (a `secrecy::SecretString`).
-secrecy = { workspace = true }
 # Decodes the base64 `BEACON_SECRETS_KEY` master key.
 base64 = { workspace = true }
 
@@ -63,7 +58,6 @@ tracing = { workspace=true}
 # Local dependencies
 beacon-common = { path = "../beacon-common" }
 beacon-catalog = { path = "beacon-catalog" }
-beacon-sql-functions = { path = "beacon-sql-functions" }
 beacon-plugin-loader = { path = "beacon-plugin-loader" }
 beacon-planner = { path = "beacon-planner" }
 beacon-arrow-netcdf = { path = "../beacon-file-formats/beacon-arrow-netcdf" }
@@ -80,23 +74,15 @@ beacon-arrow-parquet = { path = "../beacon-file-formats/beacon-arrow-parquet" }
 beacon-arrow-geoparquet = { path = "../beacon-file-formats/beacon-arrow-geoparquet" }
 beacon-arrow-zarr = { path = "../beacon-file-formats/beacon-arrow-zarr" }
 beacon-arrow-atlas = { path = "../beacon-file-formats/beacon-arrow-atlas" }
-beacon-sql-parser = { path = "../beacon-sql-parser" }
 beacon-json-query = { path = "../beacon-json-query" }
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
 beacon-type-widening = { path = "../beacon-type-widening" }
 beacon-remote = { path = "../beacon-remote" }
 beacon-external-table = { path = "../beacon-external-table" }
 beacon-nd-execution = { path = "../beacon-nd-execution" }
-beacon-plugin-registry = { path = "../beacon-plugin/beacon-plugin-registry" }
-beacon-plugin-sdk = { path = "../beacon-plugin/beacon-plugin-sdk" }
 beacon-plugin-formats = { path = "../beacon-plugin/beacon-plugin-formats" }
 beacon-plugin-tables = { path = "../beacon-plugin/beacon-plugin-tables" }
 beacon-lance = { path = "../beacon-table-providers/beacon-lance" }
-beacon-delta = { path = "../beacon-table-providers/beacon-delta" }
-beacon-iceberg = { path = "../beacon-table-providers/beacon-iceberg" }
-beacon-icechunk = { path = "../beacon-table-providers/beacon-icechunk" }
-beacon-erddap = { path = "../beacon-table-providers/beacon-erddap" }
-beacon-sql-databases = { path = "../beacon-sql-databases" }
 beacon-redb-store = { path = "../beacon-redb-store" }
 beacon-file-statistics = { path = "../beacon-file-statistics" }
 
@@ -116,9 +102,12 @@ tempfile = { workspace = true }
 # Builds a plugin archive with an unsafe entry.
 tar = { workspace = true }
 flate2 = { workspace = true }
-# Captures the error log of a stored function that a built-in replaced.
+# Captures the log lines that the query log tests read.
 tracing-subscriber = { workspace = true }
 # Unpacks the zipped Zarr stores that the zarr output format returns.
 zip = { workspace = true }
 # Builds the NetCDF scan source of the scan-totals test.
 beacon-nd-scan = { path = "../beacon-nd/beacon-nd-scan" }
+# Give the fixture servers and fixture stores of the table tests.
+beacon-erddap = { path = "../beacon-table-providers/beacon-erddap" }
+beacon-icechunk = { path = "../beacon-table-providers/beacon-icechunk" }
