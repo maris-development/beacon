@@ -3,7 +3,7 @@
 //! What the runtime knows about itself that is not user data lives here — the
 //! comments, the plugins, the live queries and the recorded query metrics — so it is reachable
 //! through the one query endpoint rather than through a typed method on
-//! [`Runtime`](crate::runtime::Runtime) and a bespoke HTTP route per item.
+//! `Runtime` and a bespoke HTTP route per item.
 //!
 //! `query_metrics` is not a table of its own: it is the internal managed table
 //! [`QUERY_METRICS_TABLE`] under a public name, resolved on each access, so what
@@ -18,11 +18,11 @@
 //! surface consumers see.
 //!
 //! A host application can add tables of its own with
-//! [`Runtime::register_system_table`](crate::runtime::Runtime::register_system_table).
+//! `Runtime::register_system_table`.
 //! The server adds its users and roles this way.
 //!
 //! This schema and `information_schema` describe the instance rather than hold
-//! user data (see [`is_metadata_schema`]): `query_metrics` carries the text and
+//! user data (see `metadata_names::is_metadata_schema`): `query_metrics` carries the text and
 //! plans of queries other users ran, and `information_schema` names every table
 //! in every catalog. A [`PlanValidator`](crate::plan_validator::PlanValidator)
 //! can refuse them through
@@ -36,8 +36,8 @@ mod table_sizes;
 mod table_statistics;
 
 pub use table::{Snapshot, SystemTable};
-pub use table_statistics::TABLE_STATISTICS_FUNCTION;
-pub(crate) use table_statistics::{TableStatisticsFunc, TableStatisticsTable};
+pub use crate::metadata_names::{SYSTEM_SCHEMA_NAME, TABLE_STATISTICS_FUNCTION};
+pub(crate) use table_statistics::TableStatisticsFunc;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -48,25 +48,7 @@ use datafusion::{
 use parking_lot::RwLock;
 
 use crate::query_metrics_store::QUERY_METRICS_TABLE;
-use crate::statement_plan::{upgrade_session, SessionCell};
-
-/// The schema name these tables are registered under, in the `beacon` catalog.
-pub const SYSTEM_SCHEMA_NAME: &str = "system";
-
-/// The schema DataFusion registers its own catalog views under.
-pub const INFORMATION_SCHEMA_NAME: &str = "information_schema";
-
-/// Whether `schema` is one of beacon's metadata schemas — this one or
-/// `information_schema`.
-///
-/// Matched on the schema name alone, as beacon's other schema gates are, so an
-/// attached catalog's `information_schema` (or a schema it happens to call
-/// `system`) is covered too — erring toward hiding metadata rather than
-/// exposing it.
-pub fn is_metadata_schema(schema: &str) -> bool {
-    schema.eq_ignore_ascii_case(SYSTEM_SCHEMA_NAME)
-        || schema.eq_ignore_ascii_case(INFORMATION_SCHEMA_NAME)
-}
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 /// The name `query_metrics` carries in this schema.
 const QUERY_METRICS: &str = "query_metrics";

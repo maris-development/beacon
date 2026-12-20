@@ -103,13 +103,13 @@ pub(crate) async fn attach_remote(
         }
         None => credential,
     };
-    crate::embedded::attach_remote_catalog(session, name, url, credential, tls).await
+    crate::remote_catalog::attach_remote_catalog(session, name, url, credential, tls).await
 }
 
 /// `DETACH <name>`: unmount a remote catalog. Errors if no remote catalog is attached under
 /// `name`, so a typo is a clear failure rather than a silent no-op.
 pub(crate) async fn detach_remote(session: &Arc<SessionContext>, name: &str) -> anyhow::Result<()> {
-    if !crate::embedded::detach_remote_catalog(session, name)? {
+    if !crate::remote_catalog::detach_remote_catalog(session, name)? {
         anyhow::bail!("no remote catalog named `{name}` is attached");
     }
     Ok(())

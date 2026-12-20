@@ -11,7 +11,7 @@ use datafusion::{error::DataFusionError, execution::object_store::ObjectStoreUrl
 use futures::StreamExt;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt};
 
-use crate::statement_plan::{upgrade_session, SessionCell};
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 use super::definition::CrawlerDefinition;
 
@@ -123,7 +123,7 @@ mod tests {
         let url = ObjectStoreUrl::parse("db://").unwrap();
         ctx.register_object_store(&Url::parse(url.as_str()).unwrap(), store);
 
-        let cell = crate::statement_plan::new_session_cell();
+        let cell = beacon_datafusion_ext::session_cell::new_session_cell();
         let _ = cell.set(Arc::downgrade(&ctx));
         (CrawlerPersistence::new(cell, url), ctx)
     }

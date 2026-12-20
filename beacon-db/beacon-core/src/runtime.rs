@@ -377,7 +377,7 @@ impl Runtime {
         }
         // A statement without rows executes inside the next call.
         live.set_running(metrics.clone());
-        let (stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
+        let (stream, physical_plan) = crate::run_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             plan,
             Some(&cpu_meter),
@@ -437,7 +437,7 @@ impl Runtime {
             metrics.set_optimized_logical_plan(&optimized);
         }
         live.set_running(metrics.clone());
-        let (mut stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
+        let (mut stream, physical_plan) = crate::run_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             copy_plan,
             Some(&cpu_meter),

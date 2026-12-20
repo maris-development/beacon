@@ -17,7 +17,7 @@ use futures::{StreamExt, TryStreamExt};
 
 use super::table::{Snapshot, SystemTable};
 use crate::schema_persistence::PersistentSchemaProvider;
-use crate::statement_plan::{upgrade_session, SessionCell};
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 /// The value of the `engine` column: Lance holds every managed table.
 const LANCE_ENGINE: &str = "lance";

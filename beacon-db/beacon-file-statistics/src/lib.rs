@@ -37,7 +37,7 @@ pub use layout::{LayoutError, MAX_STATISTICS_COLUMNS};
 pub use table::RefreshSummary;
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
 use anyhow::Context;
 use arrow::datatypes::SchemaRef;
@@ -46,7 +46,6 @@ use beacon_external_table::statistics_cache::{
 };
 use beacon_lance::LanceWarehouse;
 use datafusion::catalog::TableProvider;
-use datafusion::prelude::SessionContext;
 use futures::future::BoxFuture;
 use object_store::ObjectMeta;
 use parking_lot::Mutex;
@@ -56,22 +55,7 @@ use tokio::time::MissedTickBehavior;
 
 use table::TableStatistics;
 
-/// A late-filled, weak reference to the session.
-///
-/// Weak, because the session owns the runtime that owns the engine. A strong
-/// reference forms a cycle that keeps the database file open.
-pub type SessionCell = Arc<OnceLock<Weak<SessionContext>>>;
-
-/// The session in `cell`, or an error that names `who` when it is gone.
-///
-/// # Errors
-///
-/// Returns an error when the cell is empty or the session was dropped.
-pub fn upgrade_session(cell: &SessionCell, who: &str) -> anyhow::Result<Arc<SessionContext>> {
-    cell.get()
-        .and_then(Weak::upgrade)
-        .ok_or_else(|| anyhow::anyhow!("{who}: beacon session context is unavailable"))
-}
+pub use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 /// The file statistics engine: one statistics table and one refresh task for each registered table.
 ///

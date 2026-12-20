@@ -154,19 +154,3 @@ mod tests {
         assert!(matches!(query.inner, InnerQuery::Json(_)) && query.output.is_some());
     }
 }
-
-#[derive(Debug, serde::Serialize, serde::Deserialize, ToSchema)]
-pub enum CopyTo {
-    #[serde(alias = "csv")]
-    Csv,
-    #[serde(alias = "parquet")]
-    Parquet,
-    #[serde(alias = "arrow")]
-    ArrowIpc,
-    #[serde(alias = "json")]
-    Json,
-    #[serde(alias = "odv")]
-    Odv,
-    #[serde(alias = "netcdf")]
-    NetCDF,
-}
