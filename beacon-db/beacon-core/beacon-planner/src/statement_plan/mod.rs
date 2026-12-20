@@ -32,7 +32,9 @@ use datafusion::{
     prelude::{SQLOptions, SessionContext},
 };
 
+use beacon_sql_parser::beacon_parser::BeaconParser;
 use beacon_sql_parser::statement::{
+    BeaconStatement,
     AttachStatement, CompactTableStatement, CreateCrawlerStatement, CreateIndexStatement,
     CreateMaterializedViewStatement, CreateSecretStatement, DetachStatement, DropCrawlerStatement,
     DropIndexStatement, DropSecretStatement, RefreshStatement,
@@ -43,6 +45,59 @@ use beacon_sql_parser::statement::{
 pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
 pub use lower::lower_df_statement;
 pub use query_planner::BeaconQueryPlanner;
+
+/// The values of the caller that [`plan_sql`] needs.
+#[derive(Debug, Clone, Default)]
+pub struct PlanSqlOptions {
+    /// The plugins folder of the instance, for `INSTALL` and `UNINSTALL`.
+    pub plugins_dir: Option<std::path::PathBuf>,
+}
+
+/// Lower one SQL statement (SELECT, DDL/DML, or a beacon custom statement) to a
+/// `LogicalPlan`. The caller validates the plan before execution.
+pub async fn plan_sql(
+    session: &Arc<SessionContext>,
+    sql: &str,
+    options: &PlanSqlOptions,
+) -> anyhow::Result<LogicalPlan> {
+    match parse_beacon_statement(sql)? {
+        BeaconStatement::CreateMaterializedView(statement) => {
+            Ok(create_materialized_view_plan(statement))
+        }
+        BeaconStatement::Refresh(statement) => Ok(refresh_plan(statement)),
+        BeaconStatement::CreateCrawler(statement) => Ok(create_crawler_plan(statement)),
+        BeaconStatement::RunCrawler(statement) => Ok(run_crawler_plan(statement)),
+        BeaconStatement::DropCrawler(statement) => Ok(drop_crawler_plan(statement)),
+        BeaconStatement::ShowCrawlers => Ok(show_crawlers_plan()),
+        BeaconStatement::AnalyzeFiles(statement) => Ok(analyze_files_plan(statement)),
+        BeaconStatement::CreateIndex(statement) => Ok(create_index_plan(statement)),
+        BeaconStatement::DropIndex(statement) => Ok(drop_index_plan(statement)),
+        BeaconStatement::ShowIndexes(statement) => Ok(show_indexes_plan(statement)),
+        BeaconStatement::CompactTable(statement) => Ok(compact_table_plan(statement)),
+        BeaconStatement::Attach(statement) => attach_plan(statement),
+        BeaconStatement::Detach(statement) => Ok(detach_plan(statement)),
+        BeaconStatement::Install(statement) => {
+            Ok(install_plan(statement, options.plugins_dir.clone()))
+        }
+        BeaconStatement::Uninstall(statement) => {
+            Ok(uninstall_plan(statement, options.plugins_dir.clone()))
+        }
+        BeaconStatement::CreateSecret(statement) => create_secret_plan(statement),
+        BeaconStatement::DropSecret(statement) => Ok(drop_secret_plan(statement)),
+        BeaconStatement::ShowSecrets => Ok(show_secrets_plan()),
+        BeaconStatement::Summarize(statement) => summarize_plan(session, statement).await,
+        BeaconStatement::DFStatement(statement) => {
+            beacon_sql_parser::expression_depth::check_expression_depth(&statement)?;
+            lower_df_statement(session, *statement).await
+        }
+    }
+}
+
+// A function of its own, so the `!Send` parser is gone before the first `.await`.
+fn parse_beacon_statement(sql: &str) -> anyhow::Result<BeaconStatement> {
+    let mut parser = BeaconParser::new(sql)?;
+    parser.parse_single_statement().map_err(Into::into)
+}
 
 /// Validate a lowered query plan against the caller's privileges, just before
 /// execution — the single place permissions are enforced (rather than in the SQL
@@ -140,7 +195,7 @@ fn object_name_value(name: &datafusion::sql::sqlparser::ast::ObjectName) -> Stri
 }
 
 /// Build the logical plan for `CREATE MATERIALIZED VIEW <name> AS <query>`.
-pub fn create_materialized_view_plan(
+pub(crate) fn create_materialized_view_plan(
     statement: CreateMaterializedViewStatement,
 ) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
@@ -152,14 +207,14 @@ pub fn create_materialized_view_plan(
 }
 
 /// Build the logical plan for `REFRESH [TABLE] <name>`.
-pub fn refresh_plan(statement: RefreshStatement) -> LogicalPlan {
+pub(crate) fn refresh_plan(statement: RefreshStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::RefreshNode::new(object_name_value(&statement.name))),
     })
 }
 
 /// Build the logical plan for `CREATE CRAWLER ...`.
-pub fn create_crawler_plan(statement: CreateCrawlerStatement) -> LogicalPlan {
+pub(crate) fn create_crawler_plan(statement: CreateCrawlerStatement) -> LogicalPlan {
     let options: Vec<(String, String)> = statement.options.into_iter().collect();
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::CreateCrawlerNode::new(
@@ -172,14 +227,14 @@ pub fn create_crawler_plan(statement: CreateCrawlerStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `RUN CRAWLER <name>`.
-pub fn run_crawler_plan(statement: RunCrawlerStatement) -> LogicalPlan {
+pub(crate) fn run_crawler_plan(statement: RunCrawlerStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::RunCrawlerNode::new(object_name_value(&statement.name))),
     })
 }
 
 /// Build the logical plan for `ANALYZE FILES [<table>]`.
-pub fn analyze_files_plan(statement: AnalyzeFilesStatement) -> LogicalPlan {
+pub(crate) fn analyze_files_plan(statement: AnalyzeFilesStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::AnalyzeFilesNode::new(
             statement.table.as_ref().map(object_name_value),
@@ -188,7 +243,7 @@ pub fn analyze_files_plan(statement: AnalyzeFilesStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `DROP CRAWLER <name>`.
-pub fn drop_crawler_plan(statement: DropCrawlerStatement) -> LogicalPlan {
+pub(crate) fn drop_crawler_plan(statement: DropCrawlerStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::DropCrawlerNode::new(object_name_value(&statement.name))),
     })
@@ -198,7 +253,7 @@ pub fn drop_crawler_plan(statement: DropCrawlerStatement) -> LogicalPlan {
 ///
 /// Recognized options: `token` (bearer), `username`+`password` (Basic), and `tls`. Fallible
 /// because the credential combination is validated here (e.g. a token *and* a password is refused).
-pub fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalPlan> {
+pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalPlan> {
     let secret = statement.options.get("secret").cloned();
     let token = statement.options.get("token").cloned();
     let username = statement.options.get("username").cloned();
@@ -227,7 +282,7 @@ pub fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalPlan> {
 }
 
 /// Build the logical plan for `INSTALL <name> FROM '<source>'`.
-pub fn install_plan(
+pub(crate) fn install_plan(
     statement: InstallStatement,
     plugins_dir: Option<std::path::PathBuf>,
 ) -> LogicalPlan {
@@ -241,7 +296,7 @@ pub fn install_plan(
 }
 
 /// Build the logical plan for `UNINSTALL <name>`.
-pub fn uninstall_plan(
+pub(crate) fn uninstall_plan(
     statement: UninstallStatement,
     plugins_dir: Option<std::path::PathBuf>,
 ) -> LogicalPlan {
@@ -254,7 +309,7 @@ pub fn uninstall_plan(
 }
 
 /// Build the logical plan for `DETACH <name>`.
-pub fn detach_plan(statement: DetachStatement) -> LogicalPlan {
+pub(crate) fn detach_plan(statement: DetachStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::DetachNode::new(statement.name)),
     })
@@ -265,7 +320,7 @@ pub fn detach_plan(statement: DetachStatement) -> LogicalPlan {
 /// Fallible: `TYPE` is required and validated here, and `SCOPE` defaults to the backend's
 /// scheme-wide prefix. The remaining parameters are credential options, with the conventional
 /// names (`KEY_ID`, `SECRET`, `REGION`, …) mapped to `object_store` config keys.
-pub fn create_secret_plan(statement: CreateSecretStatement) -> anyhow::Result<LogicalPlan> {
+pub(crate) fn create_secret_plan(statement: CreateSecretStatement) -> anyhow::Result<LogicalPlan> {
     use beacon_datafusion_ext::secrets::SecretType;
 
     let mut params = statement.params;
@@ -306,7 +361,7 @@ pub fn create_secret_plan(statement: CreateSecretStatement) -> anyhow::Result<Lo
 }
 
 /// Build the logical plan for `DROP SECRET [IF EXISTS] <name>`.
-pub fn drop_secret_plan(statement: DropSecretStatement) -> LogicalPlan {
+pub(crate) fn drop_secret_plan(statement: DropSecretStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::DropSecretNode::new(
             statement.name,
@@ -316,7 +371,7 @@ pub fn drop_secret_plan(statement: DropSecretStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `SHOW SECRETS`.
-pub fn show_secrets_plan() -> LogicalPlan {
+pub(crate) fn show_secrets_plan() -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::ShowSecretsNode),
     })
@@ -328,7 +383,7 @@ pub fn show_secrets_plan() -> LogicalPlan {
 /// column's stats in one scan, and a `UNION ALL` re-projects that one row into one output row per
 /// column. Because the result is an ordinary query, `SUMMARIZE` works on a read-only database and
 /// needs no special privileges.
-pub async fn summarize_plan(
+pub(crate) async fn summarize_plan(
     session_ctx: &SessionContext,
     statement: SummarizeStatement,
 ) -> anyhow::Result<LogicalPlan> {
@@ -469,14 +524,14 @@ fn normalize_secret_option_key(key: &str) -> String {
 }
 
 /// Build the logical plan for `SHOW CRAWLERS`.
-pub fn show_crawlers_plan() -> LogicalPlan {
+pub(crate) fn show_crawlers_plan() -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::ShowCrawlersNode),
     })
 }
 
 /// Build the logical plan for `CREATE INDEX [<name>] ON <table> (<column>) [USING <type>]`.
-pub fn create_index_plan(statement: CreateIndexStatement) -> LogicalPlan {
+pub(crate) fn create_index_plan(statement: CreateIndexStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::CreateIndexNode {
             table: object_name_value(&statement.table),
@@ -488,7 +543,7 @@ pub fn create_index_plan(statement: CreateIndexStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `DROP INDEX <name> ON <table>`.
-pub fn drop_index_plan(statement: DropIndexStatement) -> LogicalPlan {
+pub(crate) fn drop_index_plan(statement: DropIndexStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::DropIndexNode {
             table: object_name_value(&statement.table),
@@ -498,7 +553,7 @@ pub fn drop_index_plan(statement: DropIndexStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `SHOW INDEXES ON <table>`.
-pub fn show_indexes_plan(statement: ShowIndexesStatement) -> LogicalPlan {
+pub(crate) fn show_indexes_plan(statement: ShowIndexesStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::ShowIndexesNode {
             table: object_name_value(&statement.table),
@@ -507,7 +562,7 @@ pub fn show_indexes_plan(statement: ShowIndexesStatement) -> LogicalPlan {
 }
 
 /// Build the logical plan for `COMPACT TABLE <table> [WITH (...)]`.
-pub fn compact_table_plan(statement: CompactTableStatement) -> LogicalPlan {
+pub(crate) fn compact_table_plan(statement: CompactTableStatement) -> LogicalPlan {
     let options: Vec<(String, String)> = statement.options.into_iter().collect();
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::CompactTableNode::new(
