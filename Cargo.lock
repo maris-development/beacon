@@ -1513,6 +1513,7 @@ dependencies = [
  "beacon-redb-store",
  "beacon-remote",
  "beacon-sql-databases",
+ "beacon-sql-functions",
  "beacon-sql-parser",
  "beacon-type-widening",
  "bytes",
@@ -2306,6 +2307,24 @@ dependencies = [
  "tempfile",
  "tokio",
  "typetag",
+]
+
+[[package]]
+name = "beacon-sql-functions"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "beacon-datafusion-ext",
+ "beacon-plugin-registry",
+ "datafusion",
+ "futures",
+ "object_store 0.13.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
