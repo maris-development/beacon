@@ -1506,6 +1506,7 @@ dependencies = [
  "beacon-lance",
  "beacon-nd-execution",
  "beacon-nd-scan",
+ "beacon-planner",
  "beacon-plugin-formats",
  "beacon-plugin-loader",
  "beacon-plugin-registry",
@@ -2086,6 +2087,39 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "beacon-planner"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "async-trait",
+ "beacon-catalog",
+ "beacon-datafusion-ext",
+ "beacon-delta",
+ "beacon-erddap",
+ "beacon-external-table",
+ "beacon-file-statistics",
+ "beacon-functions",
+ "beacon-iceberg",
+ "beacon-icechunk",
+ "beacon-lance",
+ "beacon-plugin-loader",
+ "beacon-plugin-tables",
+ "beacon-remote",
+ "beacon-sql-databases",
+ "beacon-sql-functions",
+ "beacon-sql-parser",
+ "datafusion",
+ "datafusion-federation",
+ "futures",
+ "object_store 0.13.2",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

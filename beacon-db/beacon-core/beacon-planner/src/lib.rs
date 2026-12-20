@@ -1,0 +1,13 @@
+//! The statement planner of a Beacon instance.
+//!
+//! This crate turns a parsed statement into a logical plan and plans the
+//! physical operators of Beacon's own statements. It is the top layer below
+//! `beacon-core`. It holds no query limit and it does not run a query.
+
+pub mod statement_plan;
+
+use beacon_catalog::{
+    comments, crawler, metadata_names, name_rule, remote_catalog, schema_persistence,
+    secret_persistence, table_name,
+};
+use beacon_plugin_loader::plugins;

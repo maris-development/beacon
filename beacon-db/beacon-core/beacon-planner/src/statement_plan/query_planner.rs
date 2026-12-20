@@ -29,12 +29,12 @@ use super::{logical, physical, SessionCell};
 /// plan for (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
 /// replacement). Everything else — `SELECT`, `COPY`, the planned inputs — is left
 /// to the default planner.
-pub(crate) struct BeaconQueryPlanner {
+pub struct BeaconQueryPlanner {
     session: SessionCell,
 }
 
 impl BeaconQueryPlanner {
-    pub(crate) fn new(session: SessionCell) -> Self {
+    pub fn new(session: SessionCell) -> Self {
         Self { session }
     }
 

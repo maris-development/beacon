@@ -102,7 +102,7 @@ fn coerce_and_unparse(expr: &Expr, schema: &DFSchema) -> Option<String> {
 /// Lower a parsed DataFusion statement to a logical plan. Permission checks are
 /// applied later by [`validate_query_plan`](super::validate_query_plan), once the
 /// plan is fully lowered.
-pub(crate) async fn lower_df_statement(
+pub async fn lower_df_statement(
     session_ctx: &Arc<SessionContext>,
     statement: datafusion::sql::parser::Statement,
 ) -> anyhow::Result<LogicalPlan> {

@@ -14,7 +14,7 @@ mod run_plan;
 pub mod runtime;
 pub mod runtime_builder;
 mod short_lists;
-mod statement_plan;
+pub(crate) use beacon_planner::statement_plan;
 mod stream_coalescer;
 pub(crate) mod system_schema;
 

@@ -1,0 +1,41 @@
+[package]
+name = "beacon-planner"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[features]
+# The ODBC external-table engine. See `beacon-core`.
+sql-odbc = ["beacon-sql-databases/odbc", "beacon-catalog/sql-odbc"]
+
+[dependencies]
+anyhow = { workspace = true }
+arrow = { workspace = true }
+async-trait = { workspace = true }
+datafusion = { workspace = true }
+datafusion-federation = { workspace = true }
+futures = { workspace = true }
+object_store = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+beacon-catalog = { path = "../beacon-catalog" }
+beacon-plugin-loader = { path = "../beacon-plugin-loader" }
+beacon-sql-functions = { path = "../beacon-sql-functions" }
+beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-external-table = { path = "../../beacon-external-table" }
+beacon-file-statistics = { path = "../../beacon-file-statistics" }
+# `default-features = false` keeps PROJ off here. `beacon-core` holds the one switch.
+beacon-functions = { path = "../../beacon-functions", default-features = false }
+beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
+beacon-remote = { path = "../../beacon-remote" }
+beacon-sql-databases = { path = "../../beacon-sql-databases" }
+beacon-sql-parser = { path = "../../beacon-sql-parser" }
+beacon-delta = { path = "../../beacon-table-providers/beacon-delta" }
+beacon-erddap = { path = "../../beacon-table-providers/beacon-erddap" }
+beacon-iceberg = { path = "../../beacon-table-providers/beacon-iceberg" }
+beacon-icechunk = { path = "../../beacon-table-providers/beacon-icechunk" }
+beacon-lance = { path = "../../beacon-table-providers/beacon-lance" }
