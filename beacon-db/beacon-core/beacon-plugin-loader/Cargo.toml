@@ -7,11 +7,9 @@ publish = false
 
 [dependencies]
 anyhow = { workspace = true }
-arrow = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 datafusion = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
@@ -25,3 +23,7 @@ beacon-plugin-sdk = { path = "../../beacon-plugin/beacon-plugin-sdk" }
 beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
 beacon-remote = { path = "../../beacon-remote" }
 beacon-sql-functions = { path = "../beacon-sql-functions" }
+
+[dev-dependencies]
+arrow = { workspace = true }
+tempfile = { workspace = true }
