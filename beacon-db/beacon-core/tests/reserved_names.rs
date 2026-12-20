@@ -69,6 +69,60 @@ async fn a_table_named_functions_does_not_delete_the_stored_functions() {
     assert_eq!(scalar_i64(&rt.sql("SELECT plus_one(41)").await), 42);
 }
 
+/// A session-only table has no folder in the store, so its drop deletes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_only_table_named_functions_does_not_delete_the_stored_functions() {
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use beacon_core::embedded::{Database, OpenOptions, PluginsOption};
+    use futures::TryStreamExt;
+    use std::sync::Arc;
+
+    fn options() -> OpenOptions {
+        let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
+        options.crawlers.enable = false;
+        options
+    }
+
+    let root = tempfile::TempDir::new().expect("temp root");
+    let path = root.path().join("beacon.db");
+    let db = Database::open(path.clone(), options())
+        .await
+        .expect("open database");
+    db.sql("CREATE FUNCTION plus_one(x BIGINT) RETURNS BIGINT RETURN x + 1")
+        .await
+        .expect("create the function");
+
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let batch =
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![7]))]).unwrap();
+    db.register_batches("__functions", schema, vec![batch])
+        .expect("register the session-only table");
+    db.sql(r#"DROP TABLE "__functions""#)
+        .await
+        .expect("drop the session-only table");
+    assert!(
+        db.sql(r#"SELECT id FROM "__functions""#).await.is_err(),
+        "the drop should remove the session-only table"
+    );
+    drop(db);
+
+    let db = Database::open(path, options())
+        .await
+        .expect("open database again");
+    let rows: Vec<RecordBatch> = db
+        .sql("SELECT plus_one(41)")
+        .await
+        .expect("the function should exist after the restart")
+        .into_record_stream()
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(scalar_i64(&rows), 42);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_table_named_crawlers_does_not_delete_the_stored_crawlers() {
     let rt = restartable_runtime("reserved-crawlers", unchanged).await;
