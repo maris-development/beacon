@@ -1422,6 +1422,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "beacon-catalog"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "async-trait",
+ "beacon-common",
+ "beacon-datafusion-ext",
+ "beacon-delta",
+ "beacon-erddap",
+ "beacon-external-table",
+ "beacon-functions",
+ "beacon-iceberg",
+ "beacon-icechunk",
+ "beacon-lance",
+ "beacon-plugin-tables",
+ "beacon-remote",
+ "beacon-sql-databases",
+ "datafusion",
+ "futures",
+ "object_store 0.13.2",
+ "parking_lot",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "typetag",
+ "url",
+ "utoipa",
+]
+
+[[package]]
 name = "beacon-common"
 version = "2.1.0"
 dependencies = [
@@ -1459,6 +1492,7 @@ dependencies = [
  "beacon-arrow-parquet",
  "beacon-arrow-tiff",
  "beacon-arrow-zarr",
+ "beacon-catalog",
  "beacon-common",
  "beacon-datafusion-ext",
  "beacon-delta",

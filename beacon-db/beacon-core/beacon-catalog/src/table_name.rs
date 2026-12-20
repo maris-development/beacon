@@ -16,7 +16,7 @@ use datafusion::sql::sqlparser::ast::ObjectName;
 ///
 /// Splits a qualified `schema.table` the way `parse_str` does, and keeps the
 /// case of every part.
-pub(crate) fn table_reference(name: &str) -> TableReference {
+pub fn table_reference(name: &str) -> TableReference {
     TableReference::parse_str_normalized(name, true)
 }
 
@@ -24,7 +24,7 @@ pub(crate) fn table_reference(name: &str) -> TableReference {
 ///
 /// Reads the identifier values straight from the AST, so a quoted part needs no
 /// second parse and keeps any character that quoting allows.
-pub(crate) fn object_name_table_reference(name: &ObjectName) -> TableReference {
+pub fn object_name_table_reference(name: &ObjectName) -> TableReference {
     let mut parts: Vec<String> = name
         .0
         .iter()
