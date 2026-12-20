@@ -11,12 +11,10 @@ use datafusion::{error::DataFusionError, execution::object_store::ObjectStoreUrl
 use futures::StreamExt;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt};
 
+use crate::name_rule::CRAWLERS_PREFIX;
 use crate::statement_plan::{upgrade_session, SessionCell};
 
 use super::definition::CrawlerDefinition;
-
-/// Reserved prefix for crawler definitions within the tables store.
-const CRAWLERS_PREFIX: &str = "__crawlers__";
 
 #[derive(Clone)]
 pub struct CrawlerPersistence {

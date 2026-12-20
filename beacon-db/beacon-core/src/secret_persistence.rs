@@ -22,9 +22,7 @@ use futures::StreamExt as _;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt as _};
 use secrecy::ExposeSecret as _;
 
-/// The store prefix persisted secrets live under. Distinct from the table (`.../table.json`)
-/// layout so the two never collide in the same object store.
-const SECRETS_PREFIX: &str = "__beacon_secrets__";
+use crate::name_rule::SECRETS_PREFIX;
 
 /// The on-disk form of a persisted secret: metadata in the clear, credential values encrypted.
 #[derive(serde::Serialize, serde::Deserialize)]

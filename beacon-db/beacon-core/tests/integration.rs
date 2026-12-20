@@ -52,6 +52,7 @@ mod query_output_file;
 mod read_functions;
 mod read_scheme_gate;
 mod redb_tables;
+mod reserved_names;
 mod resource_limits;
 mod runtime_config;
 mod schema_functions;

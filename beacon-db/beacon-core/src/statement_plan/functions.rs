@@ -48,10 +48,7 @@ use datafusion::{
 use futures::StreamExt as _;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt as _};
 
-use crate::plugins::registry::PluginRegistry;
-
-/// The `db://` folder that holds one `<name>.json` per function.
-const FUNCTIONS_PREFIX: &str = "__functions";
+use crate::{name_rule::FUNCTIONS_PREFIX, plugins::registry::PluginRegistry};
 
 /// The stored form of a function: its name, the statement that created it and
 /// its `COMMENT ON FUNCTION` text.
@@ -415,7 +412,7 @@ pub(crate) fn is_built_in(state: &SessionState, name: &str) -> bool {
 }
 
 /// Refuse `name` when a built-in function uses it, or when a macro function
-/// uses it and `or_replace` is false.
+/// uses it and `or_replace` is false. Refuse a new `name` that is reserved.
 fn check_name(state: &SessionState, name: &str, or_replace: bool) -> anyhow::Result<()> {
     if let Some(plugin) = plugin_owner(state, name) {
         anyhow::bail!("'{name}' belongs to plugin '{plugin}'; choose another name");
@@ -428,6 +425,9 @@ fn check_name(state: &SessionState, name: &str, or_replace: bool) -> anyhow::Res
         or_replace || !state.scalar_functions().contains_key(name),
         "Function '{name}' already exists; use CREATE OR REPLACE FUNCTION"
     );
+    if !state.scalar_functions().contains_key(name) {
+        crate::name_rule::check_not_reserved("Function", name)?;
+    }
     Ok(())
 }
 
