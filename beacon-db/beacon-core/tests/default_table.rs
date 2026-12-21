@@ -5,7 +5,7 @@
 //! `CREATE` on that name fails, and you run `DROP TABLE` first to take it. Once a
 //! real table holds the name, Beacon leaves it alone, restart included.
 
-mod common;
+use crate::common;
 
 use beacon_core::query::Query;
 use beacon_core::settings::SqlSettings;

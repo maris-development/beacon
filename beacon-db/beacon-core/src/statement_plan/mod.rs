@@ -6,7 +6,7 @@
 //! [`LogicalPlan::Extension`] nodes (see [`logical`] / [`physical`]) for what it
 //! cannot (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
 //! `DELETE`/`UPDATE`) — then validated ([`validate_query_plan`]) and executed
-//! through `create_physical_plan` -> `execute_stream` ([`execute_statement_plan`]),
+//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module),
 //! with the [`BeaconQueryPlanner`] turning beacon's nodes into execution plans.
 //!
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
@@ -21,14 +21,13 @@ pub(crate) mod materialized_view;
 mod physical;
 mod plan_facts;
 mod query_planner;
-mod stream_coalescer;
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
+use beacon_datafusion_ext::session_cell::SessionCell;
 use datafusion::{
     common::tree_node::{TreeNode, TreeNodeRecursion},
-    execution::SendableRecordBatchStream,
     logical_expr::{Extension, LogicalPlan},
     prelude::{SQLOptions, SessionContext},
 };
@@ -42,7 +41,6 @@ use beacon_sql_parser::statement::{
 };
 
 pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
-pub(crate) use stream_coalescer::CoalesceSqlStream;
 pub(crate) use lower::lower_df_statement;
 pub(crate) use query_planner::BeaconQueryPlanner;
 
@@ -56,8 +54,7 @@ pub(crate) use query_planner::BeaconQueryPlanner;
 /// `REFRESH`, `ALTER TABLE`, and the copy-on-write replacement behind
 /// `DELETE`/`UPDATE` — additionally requires super-user, since `verify_plan`
 /// cannot see through extension nodes. The `DESCRIBE` node is the exception: it
-/// is a read, and a [`PlanValidator`](crate::plan_validator::PlanValidator)
-/// checks its input.
+/// is a read, and a `PlanValidator` checks its input.
 pub(crate) fn validate_query_plan(plan: &LogicalPlan, is_super_user: bool) -> anyhow::Result<()> {
     let sql_options = SQLOptions::new()
         .with_allow_ddl(is_super_user)
@@ -126,33 +123,6 @@ fn plan_contains_extension(plan: &LogicalPlan) -> anyhow::Result<bool> {
         }
     })?;
     Ok(found)
-}
-
-/// Late-initialized, weak handle to the [`SessionContext`] shared with the
-/// custom planner.
-///
-/// The context is built *from* the session state that owns the planner, so the
-/// planner is constructed with an empty cell that is filled with a [`Weak`]
-/// reference immediately after the context exists (see `Runtime::init_ctx`).
-/// Beacon's custom execution-plan nodes only receive a `TaskContext` at
-/// execution time, but their side effects (e.g. `register_table`, catalog
-/// access) need the full `SessionContext`; this cell is how they recover it. A
-/// `Weak` avoids the context -> state -> planner -> context reference cycle.
-pub(crate) type SessionCell = Arc<OnceLock<Weak<SessionContext>>>;
-
-/// Create an empty [`SessionCell`] to be filled once the context exists.
-pub(crate) fn new_session_cell() -> SessionCell {
-    Arc::new(OnceLock::new())
-}
-
-/// Upgrade a [`SessionCell`] to the live session, naming the caller in the error.
-///
-/// Fails only once the runtime has been torn down (or, in principle, before the
-/// cell is filled — which cannot happen for anything built during startup).
-pub(crate) fn upgrade_session(cell: &SessionCell, who: &str) -> anyhow::Result<Arc<SessionContext>> {
-    cell.get()
-        .and_then(|weak| weak.upgrade())
-        .ok_or_else(|| anyhow::anyhow!("{who}: beacon session context is unavailable"))
 }
 
 /// The bare value of a parsed object name, for use as a storage/lookup key.
@@ -547,114 +517,6 @@ pub(crate) fn compact_table_plan(statement: CompactTableStatement) -> LogicalPla
     })
 }
 
-/// Plan and execute a beacon statement logical plan through the single
-/// `create_physical_plan` -> `execute_stream` pipeline, coalescing the result the
-/// same way the legacy statement executor does.
-///
-/// Side-effecting statements (DDL, `DELETE`/`UPDATE`, materialized-view ops)
-/// produce no rows, i.e. an empty output schema. Those are driven to completion
-/// here so the side effect is performed and any error surfaces eagerly from
-/// `run_sql` — as the legacy handlers did — rather than only when the caller
-/// drains the stream. Row-producing statements (`SELECT`, `INSERT`, `COPY`) keep
-/// streaming lazily.
-pub(crate) async fn execute_statement_plan(
-    session_ctx: &Arc<SessionContext>,
-    plan: LogicalPlan,
-) -> anyhow::Result<SendableRecordBatchStream> {
-    let (stream, _physical_plan) =
-        execute_statement_plan_tracked(session_ctx, plan, None, None, None).await?;
-    Ok(stream)
-}
-
-/// [`execute_statement_plan`], additionally returning the physical plan it built.
-///
-/// The plan is handed back so a caller can register it with a `MetricsTracker`:
-/// per-node metrics are populated as the returned stream drains, so the same
-/// `Arc` read after the stream ends carries the runtime metrics. `None` for
-/// `Statement` plans, which never get a physical plan.
-///
-/// With a `cpu_meter`, every node of the physical plan counts its CPU time
-/// against that meter, and the returned plan is the metered one. With an
-/// `output_row_limit`, the query fails when it outputs more rows. With a
-/// `cancellation` token, each scan of the plan gets that token from its session.
-pub(crate) async fn execute_statement_plan_tracked(
-    session_ctx: &Arc<SessionContext>,
-    plan: LogicalPlan,
-    cpu_meter: Option<&Arc<crate::query_cpu::QueryCpuMeter>>,
-    output_row_limit: Option<u64>,
-    cancellation: Option<&tokio_util::sync::CancellationToken>,
-) -> anyhow::Result<(
-    SendableRecordBatchStream,
-    Option<Arc<dyn datafusion::physical_plan::ExecutionPlan>>,
-)> {
-    use futures::TryStreamExt;
-
-    // Statements (e.g. `SET datafusion.execution.batch_size = …`) cannot be
-    // physical-planned; DataFusion applies them to the session via
-    // `execute_logical_plan`. Route them there so the session config actually
-    // changes, then drain the (empty) result.
-    if matches!(plan, LogicalPlan::Statement(_)) {
-        let schema: arrow::datatypes::SchemaRef = Arc::new(arrow::datatypes::Schema::empty());
-        session_ctx
-            .execute_logical_plan(plan)
-            .await?
-            .collect()
-            .await?;
-        return Ok((
-            Box::pin(
-                datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(
-                    schema,
-                    futures::stream::empty(),
-                ),
-            ),
-            None,
-        ));
-    }
-
-    // The state is a copy of the session state, so the token stays with this query.
-    let mut state = session_ctx.state();
-    if let Some(token) = cancellation {
-        state.config_mut().set_extension(Arc::new(
-            beacon_datafusion_ext::cancel::QueryCancellation::new(token.clone()),
-        ));
-    }
-    let mut physical_plan = state.create_physical_plan(&plan).await?;
-    if let Some(limit) = output_row_limit {
-        physical_plan = crate::query_row_limit::limit_output(physical_plan, limit)?;
-    }
-    if let Some(meter) = cpu_meter {
-        physical_plan = crate::query_cpu::meter_plan(physical_plan, meter);
-    }
-    // Batches arrive in completion order, so a multi-partition plan returns its
-    // rows in an arrangement that can differ run to run. Beacon used to merge
-    // them in partition-index order to avoid that, which cost far more than it
-    // bought: a partition could not emit until every partition before it had
-    // finished, so a scan streamed nothing until it was nearly done and held
-    // what it had produced in the meantime. `LIMIT 1000` over a year of netCDF
-    // read the whole year first. Ordering is worth restoring, but not that way.
-    let stream = datafusion::physical_plan::execute_stream(
-        physical_plan.clone(),
-        Arc::new(datafusion::execution::TaskContext::from(&state)),
-    )?;
-    let stream = CoalesceSqlStream::from_session(session_ctx).coalesce(stream);
-
-    if stream.schema().fields().is_empty() {
-        let schema = stream.schema();
-        stream.try_collect::<Vec<_>>().await?;
-        Ok((
-            Box::pin(
-                datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(
-                    schema,
-                    futures::stream::empty(),
-                ),
-            ),
-            Some(physical_plan),
-        ))
-    } else {
-        Ok((stream, Some(physical_plan)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,62 +537,6 @@ mod tests {
             BeaconStatement::ShowIndexes(statement) => show_indexes_plan(statement),
             other => panic!("unexpected statement for `{sql}`: {other:?}"),
         }
-    }
-
-    /// A table whose scan stores the cancel token that the session gives it.
-    #[derive(Debug)]
-    struct TokenProbe {
-        seen: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl datafusion::catalog::TableProvider for TokenProbe {
-        fn schema(&self) -> arrow::datatypes::SchemaRef {
-            Arc::new(arrow::datatypes::Schema::new(vec![
-                arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int32, true),
-            ]))
-        }
-
-        fn table_type(&self) -> datafusion::logical_expr::TableType {
-            datafusion::logical_expr::TableType::Base
-        }
-
-        async fn scan(
-            &self,
-            state: &dyn datafusion::catalog::Session,
-            _projection: Option<&Vec<usize>>,
-            _filters: &[datafusion::logical_expr::Expr],
-            _limit: Option<usize>,
-        ) -> datafusion::error::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
-            *self.seen.lock() = Some(beacon_datafusion_ext::cancel::query_cancellation(state));
-            Ok(Arc::new(datafusion::physical_plan::empty::EmptyExec::new(
-                self.schema(),
-            )))
-        }
-    }
-
-    /// A scan gets the token of its query through the session config.
-    #[tokio::test]
-    async fn the_scan_sees_the_token_of_the_query() {
-        let ctx = Arc::new(SessionContext::new());
-        let seen = Arc::new(parking_lot::Mutex::new(None));
-        ctx.register_table("probe", Arc::new(TokenProbe { seen: seen.clone() }))
-            .unwrap();
-        let plan = ctx
-            .state()
-            .create_logical_plan("SELECT * FROM probe")
-            .await
-            .unwrap();
-        let token = tokio_util::sync::CancellationToken::new();
-
-        execute_statement_plan_tracked(&ctx, plan, None, None, Some(&token))
-            .await
-            .unwrap();
-
-        let seen = seen.lock().clone().expect("the scan ran");
-        assert!(!seen.is_cancelled());
-        token.cancel();
-        assert!(seen.is_cancelled(), "the scan holds the token of the query");
     }
 
     async fn df_plan(sql: &str) -> LogicalPlan {

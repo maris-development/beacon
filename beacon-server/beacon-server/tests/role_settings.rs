@@ -2,7 +2,7 @@
 //! key-value pair, `beacon.system.role_settings` reads them back, and they survive
 //! a restart.
 
-mod common;
+use crate::common;
 
 use beacon_auth::AuthIdentity;
 use common::{test_server, TestServer};

@@ -87,9 +87,70 @@ See [`COPY TO`](/docs/2.1.0/sql/copy-to).
 
 ## Options
 
-The read has no format option. The
-[table keys](/docs/2.1.0/formats/#table-keys) work on a GeoParquet table, for example
+The read reads five keys. Set them on an external table. `read_geoparquet` takes no option. The
+[table keys](/docs/2.1.0/formats/#table-keys) also work on a GeoParquet table, for example
 `use_statistics_pruning`.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `force_view_types` | Not set | Read string and binary columns as view types. The value is `true` or `false`. |
+| `pushdown_filters` | `true` | With `true`, the scan filters rows while it decodes. It decodes the other columns only for the rows that pass. A filter that reads only columns of the files is done in full in the scan. A spatial filter, or a filter on a partition column, still runs after the scan. With `false`, every filter runs after the scan. The scan still skips row groups. |
+| `enable_page_index` | `false` | With `true`, the scan reads the page index of each file. The row filter then reads only the pages that hold rows it keeps. A file without a page index still opens. |
+| `row_group_read_ahead` | `false` | With `true`, the scan requests the next row groups of a file while it decodes the current row group. It reads ahead only the row groups that are left after pruning, up to 8 row groups and 64 MiB. A column that the scan reads page by page is not read ahead. |
+| `lead_column_read_ahead` | `true` | Applies only when `row_group_read_ahead` is `true`. With `true`, the scan always reads the filter columns ahead. It reads the other columns ahead only while the filter keeps rows in at least half of the row groups. With `false`, the scan reads all its columns ahead. |
+
+A view type points to the data in the file and does not copy each value. The modes are the same as
+for [Parquet](/docs/2.1.0/formats/parquet):
+
+- Not set: a `large_string` column reads as `Utf8View`. Each other column keeps its type.
+- `true`: each string column reads as `Utf8View`, and each binary column as `BinaryView`. A geometry
+  column stays a geometry column. A scan or a filter on strings gets faster. A group by on a string
+  column with many values can get slower.
+- `false`: each column keeps its type, also `LargeUtf8`.
+
+```sql
+CREATE EXTERNAL TABLE stations
+STORED AS GEOPARQUET
+LOCATION 'spatial/stations/*.geoparquet'
+OPTIONS ('force_view_types' 'true');
+```
+
+To turn off the row filter of a table, set `pushdown_filters` to `false`:
+
+```sql
+CREATE EXTERNAL TABLE stations
+STORED AS GEOPARQUET
+LOCATION 'spatial/stations/*.geoparquet'
+OPTIONS ('pushdown_filters' 'false');
+```
+
+Set `pushdown_filters` to `false` when the filters keep almost every row. The row filter then
+drops few rows, and a filter column that the query also selects is decoded two times.
+
+Set `enable_page_index` to `true` for files in a remote store, such as S3, when the filters keep
+few rows. Each page that the scan does not read saves network time. On local files, keep the
+default: the page index makes scans with many partitions slower.
+
+```sql
+CREATE EXTERNAL TABLE argo
+STORED AS GEOPARQUET
+LOCATION 's3://bucket/argo/*.geoparquet'
+OPTIONS ('enable_page_index' 'true');
+```
+
+Set `row_group_read_ahead` to `true` for files in a remote store, such as S3. Each request to the
+store waits for one round trip. With the read-ahead, the scan sends the requests for the next row
+groups before it needs them. On local files, keep the default: the read-ahead gives no gain there.
+
+Set `lead_column_read_ahead` to `false` when the filter keeps rows in most row groups. The scan
+then also reads the other columns ahead, and waits less for each row group.
+
+```sql
+CREATE EXTERNAL TABLE argo
+STORED AS GEOPARQUET
+LOCATION 's3://bucket/argo/*.geoparquet'
+OPTIONS ('row_group_read_ahead' 'true', 'lead_column_read_ahead' 'false');
+```
 
 The write reads these keys. The HTTP API `geoparquet` output format takes the same keys. Beacon
 refuses an unknown key.

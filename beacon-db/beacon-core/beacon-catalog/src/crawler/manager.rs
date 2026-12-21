@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
-use crate::statement_plan::SessionCell;
+use beacon_datafusion_ext::session_cell::SessionCell;
 
 use super::definition::CrawlerDefinition;
 use super::engine::{CrawlEngine, CrawlReport};
@@ -53,7 +53,7 @@ pub struct CrawlerManager {
 }
 
 impl CrawlerManager {
-    pub(crate) fn new(
+    pub fn new(
         session: SessionCell,
         file_formats: Vec<Arc<dyn FileFormatFactoryExt>>,
         db_store_url: ObjectStoreUrl,

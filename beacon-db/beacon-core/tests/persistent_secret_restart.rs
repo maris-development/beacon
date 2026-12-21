@@ -2,7 +2,7 @@
 //!
 //! The table load builds the store of its location, so the secrets must load first.
 
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

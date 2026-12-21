@@ -8,7 +8,7 @@ use crate::plugins::{PluginRegistry, PluginStatus};
 use crate::schema_persistence::{init_tables, PersistentSchemaProvider};
 use beacon_arrow_atlas::{AtlasFormatFactory, AtlasOptions};
 use beacon_arrow_csv::datafusion::CsvFormatFactory;
-use beacon_arrow_geoparquet::datafusion::GeoParquetFormatFactory;
+use beacon_arrow_geoparquet::datafusion::{GeoParquetFileCache, GeoParquetFormatFactory};
 use beacon_arrow_hdf5::Hdf5Config;
 use beacon_arrow_ipc::datafusion::ArrowFormatFactory;
 use beacon_arrow_netcdf::datafusion::{options::NetcdfOptions, NetCDFFormatFactory, NetcdfConfig};
@@ -22,6 +22,7 @@ use beacon_datafusion_ext::{
     listing_factory::{DefaultStore, ListingFactory, RootStore},
     object_store_registry::LazyObjectStoreRegistry,
     secrets::SecretStore,
+    session_cell::{new_session_cell, SessionCell},
 };
 use beacon_type_widening::{
     ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
@@ -50,7 +51,8 @@ use crate::{
     query_executor::QueryExecutor,
     runtime::Runtime,
     settings::{SqlSettings, SqlStreamCoalesceSettings},
-    statement_plan::{new_session_cell, BeaconQueryPlanner, CoalesceSqlStream, SessionCell},
+    statement_plan::BeaconQueryPlanner,
+    stream_coalescer::CoalesceSqlStream,
     system_schema::{SystemSchemaProvider, SYSTEM_SCHEMA_NAME},
 };
 
@@ -345,8 +347,8 @@ impl RuntimeBuilder {
         let file_formats = register_file_formats(&self, &session_ctx)?;
         // Register UDFs and table functions on the session context. The docs it
         // returns are dropped: DataFusion catalogs the scalar/aggregate functions
-        // itself in `information_schema.routines` (what `SHOW FUNCTIONS`, and so
-        // `Runtime::function_docs`, reads), and nothing consumes a beacon-side
+        // itself in `information_schema.routines` (what `SHOW FUNCTIONS` reads),
+        // and nothing consumes a beacon-side
         // catalog of the table functions — the embedded Python client, the last
         // consumer, carries its own list of them.
         register_functions(
@@ -797,6 +799,11 @@ fn build_session_state(
         )))
         .with_query_planner(Arc::new(BeaconQueryPlanner::new(session_cell.clone())));
 
+    // Appended after the default rules, so the join it rewrites is already final.
+    for rule in beacon_functions::physical_optimizer_rules() {
+        state_builder = state_builder.with_physical_optimizer_rule(rule);
+    }
+
     // Opt-in nd-pipeline optimizers. Appended to (never replacing) the default
     // physical rules: they must see the planned `ProjectionExec`/`FilterExec`
     // above `NdBroadcastExec`, and dropping the defaults would remove
@@ -857,6 +864,8 @@ fn build_session_config(
         // Late-filled by `init_crawler_manager` once the data lake and tables exist.
         .with_extension(new_crawler_manager_handle())
         .with_extension(secrets_store.clone())
+        // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
+        .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges
         // the files behind one URL. `FastObjectTable` merges the URLs behind one
         // table. A session without `RuntimeBuilder` gets the same rule from

@@ -3,7 +3,7 @@
 //! result now lives in the redb tables store (`db://`, under the reserved
 //! `__materialized__/` prefix) and reloads.
 
-mod common;
+use crate::common;
 
 use common::{total_rows, TestRuntime};
 use datafusion::arrow::record_batch::RecordBatch;

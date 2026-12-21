@@ -4,7 +4,7 @@
 //! Beacon puts names into object-store paths and URIs. A space, `#`, `?`, `/` or
 //! `.` changes the meaning of that path, so every `CREATE` refuses such a name.
 
-mod common;
+use crate::common;
 
 const BAD_NAMES: [&str; 6] = ["odd name", "x#a", "x?a", "x/a", "x.a", "café"];
 
@@ -47,12 +47,12 @@ async fn if_not_exists_skips_an_existing_table_with_an_old_name() {
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
-    use beacon_core::embedded::{Database, OpenOptions};
+    use beacon_core::embedded::{Database, OpenOptions, PluginsOption};
     use futures::TryStreamExt;
     use std::sync::Arc;
 
     let root = tempfile::TempDir::new().expect("temp root");
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
     let db = Database::open(root.path().join("beacon.db"), options)
         .await

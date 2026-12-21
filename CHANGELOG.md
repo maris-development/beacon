@@ -12,6 +12,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Plugins in BeaconDB.** The `beacondb` package runs `INSTALL` and `UNINSTALL`. It keeps the
+  plugins in `<home>/.beacondb/plugins/v<version>/<os>-<arch>`, and each `connect()` loads them.
+  `connect()` has the new options `plugins_dir` and `plugins`. `BEACONDB_PLUGINS_DIR` replaces the
+  base folder. See [Plugins in BeaconDB](docs/docs/2.1.0/sql/plugins.md#plugins-in-beacondb).
 - **Live query list and cancel.** `GET /api/admin/queries` lists the queries that run now.
   `DELETE /api/admin/queries/{query_id}` stops one. `beacon.system.running_queries` gives the same
   list in SQL. Only the super-user can use the routes. The admin UI has a **Queries** page with the
@@ -34,6 +38,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Changed
 
+- **Short errors and plans for wide tables.** An unknown column in a query on an input with more
+  than 20 columns gives a short error. The error shows the unknown name, at most 5 near names and
+  the column count. Before, the error showed each column name. `EXPLAIN`, `EXPLAIN ANALYZE`,
+  `/api/explain-query`, `/api/explain-analyze-query` and the stored query metrics show the first
+  20 items of a long column list in a plan, then `… (N more)`. The column lists are the
+  projection of a scan and the expressions of a projection. All other lists stay complete.
+  `EXPLAIN VERBOSE` shows the full plans.
 - **`DESCRIBE` is a read for each caller.** `DESCRIBE <table>` and `DESCRIBE <query>` need the
   grants that a `SELECT` of the table or the query needs. With grant enforcement on, `DESCRIBE`
   was for the super-user only. The result columns and values do not change. A `DESCRIBE` inside
@@ -61,6 +72,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A long error message reaches the client.** The server cuts an error body of more than 1 MiB
+  and ends it with `… (truncated)`. A JSON error body stays a valid JSON string. In 2.1.0 the
+  client got only `the error response could not be read`, for example for an error that listed
+  each column of a wide table.
 - **A client that disconnects stops its query.** A query with an output format ran to its end after
   the client left. A heavy join also ran to its end. Both now stop.
 - **The GeoParquet writer writes the geometry columns of the result.** `COPY ... STORED AS

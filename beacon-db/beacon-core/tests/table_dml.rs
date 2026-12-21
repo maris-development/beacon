@@ -7,7 +7,7 @@
 //! mismatch on Utf8View, and `ALTER TABLE ... ADD COLUMN <VARCHAR>` used to fail
 //! outright.
 
-mod common;
+use crate::common;
 
 use common::{runtime, scalar_i64, scalar_string, write_file, TestRuntime};
 

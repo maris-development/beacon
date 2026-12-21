@@ -3,7 +3,7 @@
 //! The engine knows no users. These tests pin that each path gives the engine the validator
 //! of the caller, and that the server alone applies the statements that manage users.
 
-mod common;
+use crate::common;
 
 use beacon_auth::{AuthIdentity, Credential};
 use beacon_core::plan_validator::allow_all;

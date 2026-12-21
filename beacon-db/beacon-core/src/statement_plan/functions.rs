@@ -282,7 +282,7 @@ fn plan_create_function(
             options: vec![],
         });
     }
-    let arguments = super::actions::sql_columns_to_arrow_schema(options, columns)?;
+    let arguments = sql_columns_to_arrow_schema(options, columns)?;
     let schema = DFSchema::try_from(arguments.clone())
         .map_err(|error| anyhow::anyhow!("invalid arguments for function '{name}': {error}"))?;
 
@@ -315,7 +315,7 @@ fn plan_create_function(
                 data_type,
                 options: vec![],
             };
-            super::actions::sql_columns_to_arrow_schema(options, vec![result])?
+            sql_columns_to_arrow_schema(options, vec![result])?
                 .field(0)
                 .data_type()
                 .clone()
@@ -571,7 +571,7 @@ pub(crate) fn show_create_function(
         .and_then(|udf| as_macro(udf))
         .with_context(|| format!("Function '{name}' does not exist"))?;
     Ok(RecordBatch::try_new(
-        super::logical::show_create_function_arrow_schema(),
+        show_create_function_arrow_schema(),
         vec![
             Arc::new(arrow::array::StringArray::from(vec![function.name.clone()])),
             Arc::new(arrow::array::StringArray::from(vec![function
@@ -692,6 +692,97 @@ pub(crate) async fn load_persisted_functions(session: &SessionContext) {
             return;
         }
         pending = failed.into_iter().map(|(persisted, _)| persisted).collect();
+    }
+}
+
+/// Arrow schema produced by `SHOW CREATE FUNCTION`.
+pub(crate) fn show_create_function_arrow_schema() -> Arc<Schema> {
+    static SCHEMA: std::sync::OnceLock<Arc<Schema>> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            Arc::new(Schema::new(vec![
+                Field::new("function_name", DataType::Utf8, false),
+                Field::new("definition", DataType::Utf8, false),
+            ]))
+        })
+        .clone()
+}
+
+/// Convert SQL column definitions to an Arrow schema with the session's parser
+/// options, so names and string types match the planner.
+pub(crate) fn sql_columns_to_arrow_schema(
+    options: &datafusion::config::ConfigOptions,
+    columns: Vec<ColumnDef>,
+) -> anyhow::Result<arrow::datatypes::Schema> {
+    let provider = AlterTypeContextProvider {
+        options: options.clone(),
+    };
+    let planner = datafusion::sql::planner::SqlToRel::new(&provider);
+    planner
+        .build_schema(columns)
+        .map_err(|error| anyhow::anyhow!("Unsupported type: {error}"))
+}
+
+/// Minimal [`ContextProvider`] used only to convert SQL column types to Arrow
+/// types (via `SqlToRel::build_schema`); type conversion never touches the
+/// catalog, functions, or variables.
+#[derive(Default)]
+pub(crate) struct AlterTypeContextProvider {
+    options: datafusion::config::ConfigOptions,
+}
+
+impl datafusion::sql::planner::ContextProvider for AlterTypeContextProvider {
+    fn get_table_source(
+        &self,
+        name: datafusion::common::TableReference,
+    ) -> datafusion::error::Result<Arc<dyn datafusion::logical_expr::TableSource>> {
+        datafusion::common::plan_err!("ALTER type conversion does not resolve table '{name}'")
+    }
+
+    fn get_function_meta(&self, _name: &str) -> Option<Arc<datafusion::logical_expr::ScalarUDF>> {
+        None
+    }
+
+    fn get_higher_order_meta(
+        &self,
+        _name: &str,
+    ) -> Option<Arc<datafusion::logical_expr::HigherOrderUDF>> {
+        None
+    }
+
+    fn get_aggregate_meta(
+        &self,
+        _name: &str,
+    ) -> Option<Arc<datafusion::logical_expr::AggregateUDF>> {
+        None
+    }
+
+    fn get_window_meta(&self, _name: &str) -> Option<Arc<datafusion::logical_expr::WindowUDF>> {
+        None
+    }
+
+    fn get_variable_type(&self, _variable: &[String]) -> Option<arrow::datatypes::DataType> {
+        None
+    }
+
+    fn options(&self) -> &datafusion::config::ConfigOptions {
+        &self.options
+    }
+
+    fn udf_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn higher_order_function_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn udaf_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn udwf_names(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 

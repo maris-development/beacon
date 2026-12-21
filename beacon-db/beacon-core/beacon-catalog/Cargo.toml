@@ -1,0 +1,42 @@
+[package]
+name = "beacon-catalog"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[features]
+# The ODBC external-table engine. See `beacon-core`.
+sql-odbc = ["beacon-sql-databases/odbc"]
+
+[dependencies]
+anyhow = { workspace = true }
+arrow = { workspace = true }
+async-trait = { workspace = true }
+datafusion = { workspace = true }
+futures = { workspace = true }
+object_store = { workspace = true }
+parking_lot = { workspace = true }
+# Reads the plaintext out of a decrypted `EncryptedSecret` (a `secrecy::SecretString`).
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+typetag = { workspace = true }
+url = { workspace = true }
+utoipa = { workspace = true }
+
+beacon-common = { path = "../../beacon-common" }
+beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-external-table = { path = "../../beacon-external-table" }
+# `default-features = false` keeps PROJ off here. `beacon-core` holds the one switch.
+beacon-functions = { path = "../../beacon-functions", default-features = false }
+beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
+beacon-remote = { path = "../../beacon-remote" }
+beacon-sql-databases = { path = "../../beacon-sql-databases" }
+beacon-delta = { path = "../../beacon-table-providers/beacon-delta" }
+beacon-erddap = { path = "../../beacon-table-providers/beacon-erddap" }
+beacon-iceberg = { path = "../../beacon-table-providers/beacon-iceberg" }
+beacon-icechunk = { path = "../../beacon-table-providers/beacon-icechunk" }
+beacon-lance = { path = "../../beacon-table-providers/beacon-lance" }

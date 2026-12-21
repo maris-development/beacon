@@ -51,7 +51,7 @@ bucket. Start with
 | Formats, tables and views | All | All |
 | SQL | All | All, but no user or role statements |
 | Crawlers | Yes | Yes, with `connect(crawlers=True)` |
-| Plugins (beta) | Yes | No |
+| Plugins (beta) | Yes | Yes. See [Plugins in BeaconDB](/docs/2.1.0/sql/plugins#plugins-in-beacondb) |
 | REST API, Web Admin UI, MCP | Yes | No |
 | Status | Stable | Beta |
 

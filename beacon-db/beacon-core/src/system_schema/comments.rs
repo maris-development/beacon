@@ -14,7 +14,7 @@ use arrow::{
 use datafusion::error::DataFusionError;
 
 use super::table::{Snapshot, SystemTable};
-use crate::statement_plan::{upgrade_session, SessionCell};
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 fn comments_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![

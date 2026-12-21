@@ -48,6 +48,15 @@ pub fn register_functions(
     }
 }
 
+/// The physical optimizer rules that the functions above need.
+///
+/// The spatial join rule replaces a nested loop join on one spatial predicate, such as
+/// `ST_Intersects(a.geom, b.geom)`, with a join over a bounding box grid. The rows are the same.
+pub fn physical_optimizer_rules()
+-> Vec<Arc<dyn datafusion::physical_optimizer::PhysicalOptimizerRule + Send + Sync>> {
+    vec![datafusion_spatial::join::spatial_join_rule()]
+}
+
 #[cfg(test)]
 mod tests {
     /// Every function name the spatial crate registers, in lower case.

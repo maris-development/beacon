@@ -6,7 +6,7 @@
 //! so every option written in SQL was dropped without a word. They now read
 //! both spellings.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

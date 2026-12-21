@@ -9,7 +9,7 @@
 //! public name, so the rows a query writes are durable — see
 //! `query_metrics_survive_a_restart`.
 
-mod common;
+use crate::common;
 
 use common::{restartable_runtime, runtime, scalar_i64, total_rows};
 use datafusion::arrow::array::{Array, AsArray, StringArray, UInt64Array};

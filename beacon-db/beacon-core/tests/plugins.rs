@@ -1,7 +1,7 @@
 //! Function plugins: install from an archive, load from the plugins directory at
 //! startup, and refuse collisions and bad plugin content.
 
-mod common;
+use crate::common;
 
 use bytes::Bytes;
 use common::plugins::{plugin_archive, put_plugin_folder, sql_manifest, sql_plugin, write_record};
@@ -119,7 +119,7 @@ async fn deleted_folder_removes_the_plugin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stale_temp_dirs_are_deleted_at_startup() {
+async fn a_young_temp_dir_stays_at_startup() {
     let rt = new_runtime("plugin-stale-dirs").await;
     install(&rt, "demo", demo()).await.unwrap();
     let temp = rt.plugins_dir().join(".tmp-stale");
@@ -129,7 +129,8 @@ async fn stale_temp_dirs_are_deleted_at_startup() {
     let other = rt.plugins_dir().join("Not-A-Plugin");
     std::fs::create_dir_all(&other).unwrap();
     let rt = rt.restart().await;
-    assert!(!temp.exists(), "the temp directory is still there");
+    // A young temp folder can be the install of a different process.
+    assert!(temp.exists(), "a young temp directory was deleted");
     assert!(other.exists(), "a foreign folder was deleted");
     assert!(
         rt.plugins_dir().join("demo").exists(),

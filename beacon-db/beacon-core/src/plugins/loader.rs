@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use bytes::Bytes;
@@ -21,7 +22,7 @@ use super::{
     beacon_version,
     manifest::valid_name,
     native::{library_file_name, load_native},
-    registry::{ClaimGuard, PluginRegistry},
+    registry::{ClaimGuard, InstallGuard, PluginRegistry, PluginStatus},
     source::{fetch_archive, PluginSource},
     store::{self, InstallRecord, Listing, TEMP_PREFIX},
     PluginManifest, MANIFEST_FILE,
@@ -484,14 +485,17 @@ pub(crate) async fn install_with_kind(
     name: &str,
     source_text: &str,
 ) -> Result<(), InstallError> {
-    let fetched = async {
-        anyhow::ensure!(valid_name(name), "invalid plugin name '{name}'");
-        let source = PluginSource::parse(source_text)?;
-        let guard = registry.begin_install(name)?;
-        let (archive, sha256) = fetch_archive(&source, name).await?;
-        Ok((guard, archive, sha256))
-    };
-    let (_guard, archive, sha256) = fetched.await.map_err(InstallError::Fetch)?;
+    let (_guard, source) =
+        reserve_install(registry, name, source_text).map_err(InstallError::Fetch)?;
+    // A different runtime on the same plugins directory installed the plugin.
+    if let Ok(record) = store::read_record(&plugins_dir.join(name)) {
+        return load_from_disk(session, registry, plugins_dir, name, record, source_text)
+            .await
+            .map_err(InstallError::Check);
+    }
+    let (archive, sha256) = fetch_archive(&source, name)
+        .await
+        .map_err(InstallError::Fetch)?;
     install_locked(
         session,
         registry,
@@ -503,6 +507,44 @@ pub(crate) async fn install_with_kind(
     )
     .await
     .map_err(InstallError::Check)
+}
+
+/// Checks the name and the source, then reserves the name for an install.
+fn reserve_install<'a>(
+    registry: &'a PluginRegistry,
+    name: &str,
+    source_text: &str,
+) -> anyhow::Result<(InstallGuard<'a>, PluginSource)> {
+    anyhow::ensure!(valid_name(name), "invalid plugin name '{name}'");
+    let source = PluginSource::parse(source_text)?;
+    let guard = registry.begin_install(name)?;
+    Ok((guard, source))
+}
+
+/// Registers the stored plugin of `record`. The caller holds the install guard of its name.
+async fn load_from_disk(
+    session: &SessionContext,
+    registry: &PluginRegistry,
+    plugins_dir: &Path,
+    name: &str,
+    record: InstallRecord,
+    source_text: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        record.name == name,
+        "the record names plugin '{}', the folder is '{name}'",
+        record.name
+    );
+    anyhow::ensure!(
+        record.source == source_text,
+        "plugin '{name}' is installed from '{}': run UNINSTALL {name} first",
+        record.source
+    );
+    let reserved = stored_function_names(session).await;
+    let dir = plugins_dir.join(name);
+    let plugin = load_one(session, registry, &dir, &reserved, &record)?;
+    commit(session, registry, record, plugin);
+    Ok(())
 }
 
 /// Checks, stores and registers a plugin archive. The name must be free.
@@ -578,8 +620,18 @@ pub(crate) async fn uninstall(
     plugins_dir: &Path,
     name: &str,
 ) -> anyhow::Result<()> {
-    let _guard = registry.begin_uninstall(name)?;
     let dir = plugins_dir.join(name);
+    let listed = registry
+        .snapshot()
+        .iter()
+        .any(|entry| entry.name == name && entry.status != PluginStatus::Uninstalled);
+    // A different runtime on the same plugins directory installed the plugin.
+    let only_on_disk = !listed && valid_name(name) && dir.join(store::RECORD_FILE).is_file();
+    let _guard = if only_on_disk {
+        registry.begin_install(name)?
+    } else {
+        registry.begin_uninstall(name)?
+    };
     // A temp name first: startup deletes what a failed delete leaves.
     let trash = temp_path(plugins_dir);
     let moved = match std::fs::rename(&dir, &trash) {
@@ -612,18 +664,32 @@ pub(crate) async fn uninstall(
     Ok(())
 }
 
-/// Deletes the temp folders of unfinished installs and uninstalls.
-fn clean_temp_dirs(plugins_dir: &Path) {
+/// The age from which a temp folder counts as left over. A younger one can be a running install.
+const TEMP_MAX_AGE: Duration = Duration::from_secs(3600);
+
+/// Deletes the temp folders of unfinished installs and uninstalls that are `max_age` old.
+fn clean_temp_dirs(plugins_dir: &Path, max_age: Duration) {
     let Ok(entries) = std::fs::read_dir(plugins_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if is_dir && name.starts_with(TEMP_PREFIX) {
-            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
-                tracing::warn!("Cannot delete {}: {error}", entry.path().display());
-            }
+        if !is_dir || !name.starts_with(TEMP_PREFIX) {
+            continue;
+        }
+        // A folder with no readable age counts as old.
+        let young = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < max_age);
+        if young {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!("Cannot delete {}: {error}", entry.path().display());
         }
     }
 }
@@ -648,7 +714,7 @@ pub(crate) async fn load_installed(
     registry: &PluginRegistry,
     plugins_dir: &Path,
 ) {
-    clean_temp_dirs(plugins_dir);
+    clean_temp_dirs(plugins_dir, TEMP_MAX_AGE);
     let Listing { records, broken } = match store::list(plugins_dir) {
         Ok(listing) => listing,
         Err(error) => {
@@ -678,5 +744,28 @@ pub(crate) async fn load_installed(
                 registry.add_failed(record.name.clone(), Some(record), kind, reason);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_keeps_a_young_temp_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join(".tmp-young");
+        std::fs::create_dir(&temp).unwrap();
+        clean_temp_dirs(root.path(), Duration::from_secs(3600));
+        assert!(temp.exists());
+    }
+
+    #[test]
+    fn clean_deletes_an_old_temp_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let temp = root.path().join(".tmp-old");
+        std::fs::create_dir(&temp).unwrap();
+        clean_temp_dirs(root.path(), Duration::ZERO);
+        assert!(!temp.exists());
     }
 }

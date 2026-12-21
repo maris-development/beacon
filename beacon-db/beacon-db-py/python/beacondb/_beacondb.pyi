@@ -206,5 +206,7 @@ def connect(
     cpu_limit: int | None = None,
     crawlers: bool = False,
     secrets_key: str | None = None,
+    plugins_dir: str | None = None,
+    plugins: bool = True,
 ) -> Connection: ...
 def engine_version() -> str: ...
