@@ -10,7 +10,6 @@ use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;
 use tracing::Instrument;
 
-use beacon_sql_parser::{beacon_parser::BeaconParser, statement::BeaconStatement};
 use crate::{
     plan_validator::{PlanFacts, PlanValidator, QueryLimits, TableFacts},
     query_cpu::QueryCpuMeter,
@@ -779,72 +778,10 @@ impl Runtime {
     /// Lower a SQL statement (SELECT, DDL/DML, or a beacon custom statement) to a
     /// `LogicalPlan`. The result is validated in `run_query` before execution.
     async fn lower_sql(&self, sql: &str) -> anyhow::Result<datafusion::logical_expr::LogicalPlan> {
-        match Self::parse_beacon_statement(sql)? {
-            BeaconStatement::CreateMaterializedView(statement) => Ok(
-                crate::statement_plan::create_materialized_view_plan(statement),
-            ),
-            BeaconStatement::Refresh(statement) => {
-                Ok(crate::statement_plan::refresh_plan(statement))
-            }
-            BeaconStatement::CreateCrawler(statement) => {
-                Ok(crate::statement_plan::create_crawler_plan(statement))
-            }
-            BeaconStatement::RunCrawler(statement) => {
-                Ok(crate::statement_plan::run_crawler_plan(statement))
-            }
-            BeaconStatement::DropCrawler(statement) => {
-                Ok(crate::statement_plan::drop_crawler_plan(statement))
-            }
-            BeaconStatement::ShowCrawlers => Ok(crate::statement_plan::show_crawlers_plan()),
-            BeaconStatement::AnalyzeFiles(statement) => {
-                Ok(crate::statement_plan::analyze_files_plan(statement))
-            }
-            BeaconStatement::CreateIndex(statement) => {
-                Ok(crate::statement_plan::create_index_plan(statement))
-            }
-            BeaconStatement::DropIndex(statement) => {
-                Ok(crate::statement_plan::drop_index_plan(statement))
-            }
-            BeaconStatement::ShowIndexes(statement) => {
-                Ok(crate::statement_plan::show_indexes_plan(statement))
-            }
-            BeaconStatement::CompactTable(statement) => {
-                Ok(crate::statement_plan::compact_table_plan(statement))
-            }
-            BeaconStatement::Attach(statement) => {
-                crate::statement_plan::attach_plan(statement)
-            }
-            BeaconStatement::Detach(statement) => {
-                Ok(crate::statement_plan::detach_plan(statement))
-            }
-            BeaconStatement::Install(statement) => Ok(crate::statement_plan::install_plan(
-                statement,
-                self.plugins_dir.clone(),
-            )),
-            BeaconStatement::Uninstall(statement) => Ok(crate::statement_plan::uninstall_plan(
-                statement,
-                self.plugins_dir.clone(),
-            )),
-            BeaconStatement::CreateSecret(statement) => {
-                crate::statement_plan::create_secret_plan(statement)
-            }
-            BeaconStatement::DropSecret(statement) => {
-                Ok(crate::statement_plan::drop_secret_plan(statement))
-            }
-            BeaconStatement::ShowSecrets => Ok(crate::statement_plan::show_secrets_plan()),
-            BeaconStatement::Summarize(statement) => {
-                crate::statement_plan::summarize_plan(&self.session_ctx, statement).await
-            }
-            BeaconStatement::DFStatement(statement) => {
-                beacon_sql_parser::expression_depth::check_expression_depth(&statement)?;
-                crate::statement_plan::lower_df_statement(&self.session_ctx, *statement).await
-            }
-        }
-    }
-
-    fn parse_beacon_statement(sql: &str) -> anyhow::Result<BeaconStatement> {
-        let mut parser = BeaconParser::new(sql)?;
-        parser.parse_single_statement().map_err(Into::into)
+        let options = crate::statement_plan::PlanSqlOptions {
+            plugins_dir: self.plugins_dir.clone(),
+        };
+        crate::statement_plan::plan_sql(&self.session_ctx, sql, &options).await
     }
 }
 
