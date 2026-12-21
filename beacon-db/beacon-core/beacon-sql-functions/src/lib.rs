@@ -48,7 +48,7 @@ use datafusion::{
 use futures::StreamExt as _;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt as _};
 
-use crate::plugins::registry::PluginRegistry;
+use beacon_plugin_registry::registry::PluginRegistry;
 
 /// The `db://` folder that holds one `<name>.json` per function.
 const FUNCTIONS_PREFIX: &str = "__functions";
@@ -70,7 +70,7 @@ fn function_path(name: &str) -> Path {
 /// A function made by `CREATE FUNCTION`. The body refers to each argument as an
 /// unqualified column with the argument's name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct SqlMacroFunction {
+pub struct SqlMacroFunction {
     name: String,
     definition: String,
     comment: Option<String>,
@@ -165,7 +165,7 @@ impl ScalarUDFImpl for SqlMacroFunction {
 }
 
 /// `udf` as a macro function, or `None` for a built-in function.
-pub(crate) fn as_macro(udf: &ScalarUDF) -> Option<&SqlMacroFunction> {
+pub fn as_macro(udf: &ScalarUDF) -> Option<&SqlMacroFunction> {
     (udf.inner().as_ref() as &dyn Any).downcast_ref::<SqlMacroFunction>()
 }
 
@@ -386,7 +386,7 @@ fn plan_create_function(
 }
 
 /// Plan one `CREATE FUNCTION` statement of a plugin SQL file. Nothing is stored.
-pub(crate) fn plan_plugin_sql(state: &SessionState, definition: &str) -> anyhow::Result<ScalarUDF> {
+pub fn plan_plugin_sql(state: &SessionState, definition: &str) -> anyhow::Result<ScalarUDF> {
     let (function, or_replace) = plan_function(state, definition)?;
     anyhow::ensure!(
         !or_replace,
@@ -405,7 +405,7 @@ fn plugin_owner(state: &SessionState, name: &str) -> Option<String> {
 
 /// Whether a scalar, aggregate or window function that is not a macro function
 /// uses `name`.
-pub(crate) fn is_built_in(state: &SessionState, name: &str) -> bool {
+pub fn is_built_in(state: &SessionState, name: &str) -> bool {
     state
         .scalar_functions()
         .get(name)
@@ -460,7 +460,7 @@ async fn store_and_register(
 
 /// `CREATE [OR REPLACE] FUNCTION`: plan the statement, store it and register
 /// the function. `OR REPLACE` keeps the comment of the old function.
-pub(crate) async fn create_function(
+pub async fn create_function(
     session: &Arc<SessionContext>,
     definition: &str,
 ) -> anyhow::Result<()> {
@@ -477,7 +477,7 @@ pub(crate) async fn create_function(
 
 /// `COMMENT ON FUNCTION <name> IS '<text>' | NULL`. `SHOW FUNCTIONS` shows the
 /// comment as the description.
-pub(crate) async fn comment_on_function(
+pub async fn comment_on_function(
     session: &Arc<SessionContext>,
     name: &str,
     comment: Option<String>,
@@ -507,7 +507,7 @@ pub(crate) async fn comment_on_function(
 /// `DROP FUNCTION [IF EXISTS] <name>`. Refuses a built-in function, and a
 /// function that another macro function calls. For a built-in name, it removes
 /// only a stored function that the built-in replaced.
-pub(crate) async fn drop_function(
+pub async fn drop_function(
     session: &Arc<SessionContext>,
     name: &str,
     if_exists: bool,
@@ -556,7 +556,7 @@ pub(crate) async fn drop_function(
 }
 
 /// `SHOW CREATE FUNCTION <name>`: one row with the name and the statement.
-pub(crate) fn show_create_function(
+pub fn show_create_function(
     session: &SessionContext,
     name: &str,
 ) -> anyhow::Result<RecordBatch> {
@@ -602,7 +602,7 @@ fn register_persisted(
 }
 
 /// The names of the stored user functions, from the file names under `__functions/`.
-pub(crate) async fn stored_function_names(session: &SessionContext) -> HashSet<String> {
+pub async fn stored_function_names(session: &SessionContext) -> HashSet<String> {
     let mut names = HashSet::new();
     let store = match function_store(session) {
         Ok(store) => store,
@@ -631,7 +631,7 @@ pub(crate) async fn stored_function_names(session: &SessionContext) -> HashSet<S
 
 /// Register every stored function. A function that fails is logged and skipped,
 /// so one bad entry cannot stop the database from opening.
-pub(crate) async fn load_persisted_functions(session: &SessionContext) {
+pub async fn load_persisted_functions(session: &SessionContext) {
     let store = match function_store(session) {
         Ok(store) => store,
         Err(error) => {
@@ -696,7 +696,7 @@ pub(crate) async fn load_persisted_functions(session: &SessionContext) {
 }
 
 /// Arrow schema produced by `SHOW CREATE FUNCTION`.
-pub(crate) fn show_create_function_arrow_schema() -> Arc<Schema> {
+pub fn show_create_function_arrow_schema() -> Arc<Schema> {
     static SCHEMA: std::sync::OnceLock<Arc<Schema>> = std::sync::OnceLock::new();
     SCHEMA
         .get_or_init(|| {
@@ -710,7 +710,7 @@ pub(crate) fn show_create_function_arrow_schema() -> Arc<Schema> {
 
 /// Convert SQL column definitions to an Arrow schema with the session's parser
 /// options, so names and string types match the planner.
-pub(crate) fn sql_columns_to_arrow_schema(
+fn sql_columns_to_arrow_schema(
     options: &datafusion::config::ConfigOptions,
     columns: Vec<ColumnDef>,
 ) -> anyhow::Result<arrow::datatypes::Schema> {
@@ -723,11 +723,12 @@ pub(crate) fn sql_columns_to_arrow_schema(
         .map_err(|error| anyhow::anyhow!("Unsupported type: {error}"))
 }
 
-/// Minimal [`ContextProvider`] used only to convert SQL column types to Arrow
-/// types (via `SqlToRel::build_schema`); type conversion never touches the
-/// catalog, functions, or variables.
+/// Minimal [`ContextProvider`](datafusion::sql::planner::ContextProvider) used
+/// only to convert SQL column types to Arrow types (via
+/// `SqlToRel::build_schema`); type conversion never touches the catalog,
+/// functions, or variables.
 #[derive(Default)]
-pub(crate) struct AlterTypeContextProvider {
+pub struct AlterTypeContextProvider {
     options: datafusion::config::ConfigOptions,
 }
 

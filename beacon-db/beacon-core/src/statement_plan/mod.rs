@@ -14,7 +14,7 @@
 mod actions;
 pub(crate) mod crawler;
 mod definition;
-pub(crate) mod functions;
+pub(crate) use beacon_sql_functions as functions;
 mod logical;
 mod lower;
 pub(crate) mod materialized_view;

@@ -14,13 +14,13 @@ use datafusion::{
     physical_plan::ExecutionPlan,
 };
 
-/// The schema name these tables are registered under, in the `beacon` catalog.
+/// The schema name the system tables are registered under, in the `beacon` catalog.
 pub const SYSTEM_SCHEMA_NAME: &str = "system";
 
 /// The schema DataFusion registers its own catalog views under.
 pub const INFORMATION_SCHEMA_NAME: &str = "information_schema";
 
-/// Whether `schema` is one of beacon's metadata schemas — this one or
+/// Whether `schema` is one of beacon's metadata schemas — `system` or
 /// `information_schema`.
 ///
 /// Matched on the schema name alone, as beacon's other schema gates are, so an
