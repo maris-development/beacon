@@ -19,8 +19,7 @@ pub async fn attach_remote_catalog(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!name.trim().is_empty(), "attach name must not be empty");
     let endpoint = normalize_remote_endpoint(url, tls)?;
-    let connection =
-        beacon_remote::RemoteConnection::with_credential(endpoint, credential);
+    let connection = beacon_remote::RemoteConnection::with_credential(endpoint, credential);
     let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
     session_ctx.register_catalog(name.to_string(), Arc::new(catalog));
     Ok(())
