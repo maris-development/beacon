@@ -588,6 +588,28 @@ async fn table_schema_carries_the_comments() {
     assert_eq!(name["metadata"]["comment"], "platform name", "{schema}");
 }
 
+/// `/api/tables-with-schema` carries the same metadata as `/api/table-schema`.
+#[tokio::test(flavor = "multi_thread")]
+async fn tables_with_schema_carries_the_table_metadata() {
+    let (router, harness, _cfg) = app(config(false)).await;
+    seed(&harness.server, "CREATE TABLE obs (id BIGINT, name VARCHAR)").await;
+    seed(&harness.server, "COMMENT ON TABLE obs IS 'observations'").await;
+    seed(&harness.server, "COMMENT ON COLUMN obs.name IS 'platform name'").await;
+
+    let schema = json(&send(&router, get("/api/table-schema?table_name=obs", None)).await.body);
+    let with_schema = json(&send(&router, get("/api/tables-with-schema", None)).await.body);
+    let obs = with_schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["table_name"] == "obs")
+        .expect("obs present in tables-with-schema");
+
+    assert_eq!(obs["metadata"]["comment"], "observations", "{obs}");
+    assert_eq!(obs["metadata"], schema["metadata"], "{obs}");
+    assert_eq!(obs["columns"], schema["fields"], "{obs}");
+}
+
 /// The catalog listing is per-caller: the super-user browses the whole
 /// namespace, everyone else sees the default schema and nothing else. (The
 /// role-level filtering underneath is covered in `rbac_http`.)
