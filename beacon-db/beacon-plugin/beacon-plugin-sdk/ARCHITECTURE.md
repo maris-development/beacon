@@ -108,6 +108,7 @@ beacon-db/
   beacon-ffi/                     beacon-ffi: re-exports each part
     beacon-ffi-abi/               ABI version, panic helpers
     beacon-ffi-object-store/      one object store across the boundary
+    beacon-ffi-memory-pool/       the memory pool across the boundary
     beacon-ffi-scalar-functions/  scalar function plugins
     beacon-ffi-file-format/       file format plugins
     beacon-ffi-host/              the Beacon server for table code
@@ -133,6 +134,7 @@ flowchart TB
 
     subgraph SERVICES["Services from Beacon to the plugin"]
         OS["beacon-ffi-object-store<br/>one store across the boundary"]
+        MP["beacon-ffi-memory-pool<br/>the memory pool across the boundary"]
         HOST["beacon-ffi-host<br/>the Beacon server for table code"]
     end
 
@@ -146,8 +148,11 @@ flowchart TB
     TT --> HOST
     TT --> FF
     HOST --> OS
+    FF --> MP
+    HOST --> MP
     SF --> ABI
     OS --> ABI
+    MP --> ABI
 ```
 
 | Crate | SDK path | Direction | Content |
@@ -156,6 +161,7 @@ flowchart TB
 | `beacon-ffi-file-format` | `file_format` | plugin to Beacon | `FormatFactory` and `FormatReader`, with their FFI tables |
 | `beacon-ffi-table-type` | `table_type` | plugin to Beacon | `TableType`, the plugin runtime, the session wrapper |
 | `beacon-ffi-object-store` | `object_store` | Beacon to plugin | `FFI_ObjectStore`: one `ObjectStore` across the boundary |
+| `beacon-ffi-memory-pool` | `memory_pool` | Beacon to plugin | `FFI_MemoryPool`: the DataFusion `MemoryPool` of Beacon across the boundary |
 | `beacon-ffi-host` | `host` | Beacon to plugin | `HostApi`, `Host`, `FFI_Host`: the server for table code |
 | `beacon-ffi-abi` | crate root | both | `BEACON_PLUGIN_SDK_ABI`, the panic text, a drop that catches a panic |
 
@@ -286,7 +292,7 @@ The host is the Beacon server as table code sees it. It has three layers, each i
 ```mermaid
 flowchart TB
     subgraph L1["Interface: beacon-ffi-host, lib.rs (no FFI, no unsafe)"]
-        API["trait HostApi<br/>object_store, resolve,<br/>datasets_url, datasets_base_url"]
+        API["trait HostApi<br/>object_store, resolve,<br/>datasets_url, datasets_base_url,<br/>memory_pool"]
         H["struct Host<br/>of, open, listing_url, resolve"]
         H -->|"uses"| API
     end
@@ -330,8 +336,9 @@ flowchart TB
 - **Object stores.** `object_store(url)` returns the Beacon store for a scheme and authority. It crosses as an `FFI_ObjectStore`. The I/O runs in Beacon, with the credentials of Beacon.
 - **The `LOCATION` rule.** `resolve(location)` returns the store URL and the path. Beacon owns the rule, so a change needs no plugin rebuild.
 - **The datasets store.** `datasets_url()` and `datasets_base_url()`.
+- **The memory pool.** `memory_pool()` returns the pool of Beacon. It crosses as an `FFI_MemoryPool`. `HostBinding` puts it in the `RuntimeEnv` of the session and of each task context. A file format gets the same pool in `ScanRequest` and `WriteRequest`.
 
-The table has no function that changes the host. `HostStores` keeps a store that the plugin registers in the plugin only.
+A memory reservation is the only change that the table makes in the host. `HostStores` keeps a store that the plugin registers in the plugin only.
 
 ### How table code reaches the host
 

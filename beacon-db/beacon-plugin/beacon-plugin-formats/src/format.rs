@@ -237,7 +237,8 @@ impl FileFormat for PluginFileFormat {
             table_schema,
             Arc::clone(&session_widening(state).strategy),
         )
-        .with_projection(projection.as_ref());
+        .with_projection(projection.as_ref())
+        .with_memory_pool(Arc::clone(&state.runtime_env().memory_pool));
         let conf = FileScanConfigBuilder::from(conf)
             .with_source(Arc::new(source))
             .build();

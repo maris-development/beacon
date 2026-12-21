@@ -263,8 +263,8 @@ unsafe extern "C" fn open_fn(
     export_future(
         || {
             let reader = format.reader();
-            let request = ScanRequest::from(request);
-            Box::pin(async move { reader.open(store, &object, request).await })
+            let request = ScanRequest::try_from(request);
+            Box::pin(async move { reader.open(store, &object, request?).await })
         },
         export_batch_stream,
     )
@@ -303,9 +303,9 @@ unsafe extern "C" fn write_fn(
     export_future(
         || {
             let reader = format.reader();
-            let request = WriteRequest::from(request);
+            let request = WriteRequest::try_from(request);
             let input = import_batch_stream(input);
-            Box::pin(async move { reader.write(store, request, input).await })
+            Box::pin(async move { reader.write(store, request?, input).await })
         },
         |rows| rows,
     )

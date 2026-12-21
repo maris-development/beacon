@@ -11,6 +11,7 @@ use datafusion::common::stats::Precision;
 use datafusion::common::{ColumnStatistics, ScalarValue, Statistics};
 use datafusion::error::Result;
 use datafusion::execution::SendableRecordBatchStream;
+use datafusion::execution::memory_pool::{MemoryPool, UnboundedMemoryPool};
 use datafusion::logical_expr::Operator;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{BinaryExpr, Column, Literal};
@@ -19,6 +20,11 @@ use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::{Stream, StreamExt, stream};
 
 use super::*;
+
+/// A memory pool without a limit, for a request that reserves nothing.
+pub(crate) fn unbounded_pool() -> Arc<dyn MemoryPool> {
+    Arc::new(UnboundedMemoryPool::default())
+}
 
 pub(crate) fn two_columns() -> SchemaRef {
     Arc::new(Schema::new(vec![
@@ -116,8 +122,9 @@ fn scan_request_round_trip() {
         filters: vec![a_greater_than(1)],
         limit: Some(10),
         batch_size: 8192,
+        memory_pool: unbounded_pool(),
     };
-    let back = ScanRequest::from(FFI_ScanRequest::from(&request));
+    let back = ScanRequest::try_from(FFI_ScanRequest::from(&request)).unwrap();
     assert_eq!(back.schema, request.schema);
     assert_eq!(back.limit, Some(10));
     assert_eq!(back.batch_size, 8192);
@@ -136,8 +143,9 @@ fn scan_request_without_limit() {
         filters: Vec::new(),
         limit: None,
         batch_size: 1,
+        memory_pool: unbounded_pool(),
     };
-    let back = ScanRequest::from(FFI_ScanRequest::from(&request));
+    let back = ScanRequest::try_from(FFI_ScanRequest::from(&request)).unwrap();
     assert_eq!(back.limit, None);
     assert!(back.filters.is_empty());
 }
@@ -149,8 +157,9 @@ fn write_request_round_trip() {
             path: object_store::path::Path::from("out/a.exf"),
             schema: two_columns(),
             local_path: local_path.clone(),
+            memory_pool: unbounded_pool(),
         };
-        let back = WriteRequest::from(FFI_WriteRequest::from(&request));
+        let back = WriteRequest::try_from(FFI_WriteRequest::from(&request)).unwrap();
         assert_eq!(back.path, request.path);
         assert_eq!(back.schema, request.schema);
         assert_eq!(back.local_path, local_path);

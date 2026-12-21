@@ -55,6 +55,14 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   until the table has one of the grid options. The check uses the columns of the query, so
   `SELECT lat, lon` with `lat(lat)` and `lon(lon)` fails, and `COUNT(*)` fails on a table with
   columns of different grids.
+- **Plugins use the Beacon memory pool.** A `MemoryReservation` in a plugin counts against the
+  memory limit of Beacon. A table type gets the pool from `context.memory_pool()` and from
+  `runtime_env().memory_pool`. A file format gets it in the new field `memory_pool` of
+  `ScanRequest` and `WriteRequest`. Before, a plugin had its own pool without a limit. The plugin
+  SDK ABI is now 8. Rebuild each native plugin with the new SDK, because Beacon refuses a plugin
+  with an older SDK ABI. Plugin test code that implements `HostApi` must add `memory_pool`, and
+  code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
+  ([#710](https://github.com/maris-development/beacon/issues/710))
 
 ### Fixed
 

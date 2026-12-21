@@ -1,7 +1,8 @@
-//! Gives table code the stores of the Beacon host through the DataFusion session.
+//! Gives table code the stores and the memory pool of the Beacon host through the
+//! DataFusion session.
 //!
 //! `datafusion-ffi` 55.3 gives table code a session and a task context with a default
-//! `RuntimeEnv`. The wrappers here put the stores of the host in that environment.
+//! `RuntimeEnv`. The wrappers here put the stores and the pool of the host in that environment.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use datafusion::common::config::TableOptions;
 use datafusion::error::Result;
 use datafusion::execution::TaskContext;
 use datafusion::execution::context::{QueryPlanner, SessionConfig};
+use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::object_store::ObjectStoreRegistry;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::logical_expr::execution_props::ExecutionProps;
@@ -32,24 +34,27 @@ use beacon_ffi_host::{Host, HostApi, HostStores};
 pub(crate) struct HostBinding {
     host: Host,
     stores: Arc<dyn ObjectStoreRegistry>,
+    memory_pool: Arc<dyn MemoryPool>,
 }
 
 impl HostBinding {
     pub(crate) fn new(api: Arc<dyn HostApi>) -> Self {
         Self {
             stores: Arc::new(HostStores::new(Arc::clone(&api))),
+            memory_pool: api.memory_pool(),
             host: Host::new(api),
         }
     }
 
-    /// `env` with the host object stores. The pools and caches of `env` stay.
+    /// `env` with the host object stores and the host memory pool. The caches of `env` stay.
     fn runtime_env(&self, env: &RuntimeEnv) -> Arc<RuntimeEnv> {
         let mut env = env.clone();
         env.object_store_registry = Arc::clone(&self.stores);
+        env.memory_pool = Arc::clone(&self.memory_pool);
         Arc::new(env)
     }
 
-    /// `context` with the host object stores.
+    /// `context` with the host object stores and the host memory pool.
     pub(crate) fn task_ctx(&self, context: &TaskContext) -> Arc<TaskContext> {
         Arc::new(TaskContext::new(
             context.task_id(),
@@ -64,7 +69,7 @@ impl HostBinding {
     }
 }
 
-/// The session that table code gets: `inner` with the host object stores.
+/// The session that table code gets: `inner` with the host object stores and memory pool.
 pub(crate) struct HostSession<'a> {
     inner: &'a dyn Session,
     binding: &'a HostBinding,

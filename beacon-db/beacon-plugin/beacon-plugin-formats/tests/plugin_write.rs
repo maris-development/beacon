@@ -13,6 +13,8 @@ use beacon_type_widening::ArrowTypeWidening;
 use beacon_plugin_formats::{PluginFileFormatFactory, install_formats, uninstall_formats};
 use beacon_plugin_sdk::file_format::SortKey;
 use datafusion::error::Result;
+use datafusion::execution::memory_pool::GreedyMemoryPool;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use futures::TryStreamExt;
 use futures::stream::BoxStream;
@@ -29,6 +31,9 @@ use url::Url;
 mod test_formats;
 
 use test_formats::{LineText, Seen, foreign, foreign_store};
+
+/// The limit of the memory pool of the session of a [`Fixture`].
+const POOL_BYTES: usize = 1 << 30;
 
 struct Fixture {
     ctx: SessionContext,
@@ -47,7 +52,12 @@ impl Fixture {
             .with_extension(new_file_format_registry_handle())
             .with_extension(ArrowTypeWidening::default_extension())
             .with_extension(Arc::new(ListingFactory::dynamic()));
-        let ctx = SessionContext::new_with_config(config);
+        let pool = GreedyMemoryPool::new(POOL_BYTES);
+        let runtime = RuntimeEnvBuilder::new()
+            .with_memory_pool(Arc::new(pool))
+            .build_arc()
+            .unwrap();
+        let ctx = SessionContext::new_with_config_rt(config, runtime);
         let store = Arc::new(InMemory::new());
         ctx.register_object_store(
             &Url::parse("memory://").unwrap(),
@@ -130,6 +140,18 @@ async fn copy_to_one_file() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].path, "out/a.ltxt");
     assert_eq!(writes[0].local_path, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn write_gets_the_memory_pool_of_the_session() {
+    let fx = Fixture::new(writer());
+    fx.copy(&format!(
+        "COPY ({TWO_ROWS}) TO 'memory:///out/a.ltxt' STORED AS linetext"
+    ))
+    .await
+    .unwrap();
+    let limits = fx.seen.pool_limits.lock().unwrap();
+    assert_eq!(*limits, vec![Some(POOL_BYTES)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

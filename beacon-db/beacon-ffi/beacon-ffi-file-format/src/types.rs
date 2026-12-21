@@ -5,12 +5,15 @@ use std::sync::Arc;
 
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion_ffi::arrow_wrappers::WrappedSchema;
 use datafusion_ffi::physical_expr::FFI_PhysicalExpr;
 use datafusion_ffi::util::FFI_Option;
 use stabby::string::String as SString;
 use stabby::vec::Vec as SVec;
+
+use beacon_ffi_memory_pool::FFI_MemoryPool;
 
 /// What a format returns from `open`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +172,8 @@ pub struct ScanRequest {
     pub limit: Option<usize>,
     /// The session batch size.
     pub batch_size: usize,
+    /// The memory pool of Beacon. Reserve the bytes of large data in it.
+    pub memory_pool: Arc<dyn MemoryPool>,
 }
 
 /// [`ScanRequest`] as FFI data.
@@ -183,6 +188,8 @@ pub struct FFI_ScanRequest {
     pub limit: FFI_Option<u64>,
     /// The session batch size.
     pub batch_size: u64,
+    /// The memory pool of the caller.
+    pub memory_pool: FFI_MemoryPool,
 }
 
 impl From<&ScanRequest> for FFI_ScanRequest {
@@ -196,24 +203,29 @@ impl From<&ScanRequest> for FFI_ScanRequest {
             filters,
             limit: request.limit.map(|limit| limit as u64).into(),
             batch_size: request.batch_size as u64,
+            memory_pool: FFI_MemoryPool::new(Arc::clone(&request.memory_pool)),
         }
     }
 }
 
-impl From<FFI_ScanRequest> for ScanRequest {
-    fn from(request: FFI_ScanRequest) -> Self {
+impl TryFrom<FFI_ScanRequest> for ScanRequest {
+    type Error = DataFusionError;
+
+    /// Fails when the memory pool has another ABI version.
+    fn try_from(request: FFI_ScanRequest) -> Result<Self> {
         let filters = request
             .filters
             .iter()
             .map(<Arc<dyn PhysicalExpr>>::from)
             .collect();
         let limit: Option<u64> = request.limit.into();
-        Self {
+        Ok(Self {
             schema: SchemaRef::from(request.schema),
             filters,
             limit: limit.map(|limit| limit as usize),
             batch_size: request.batch_size as usize,
-        }
+            memory_pool: Arc::<dyn MemoryPool>::try_from(request.memory_pool)?,
+        })
     }
 }
 
@@ -226,6 +238,8 @@ pub struct WriteRequest {
     pub schema: SchemaRef,
     /// A local path for the output. When set, the writer writes only there.
     pub local_path: Option<PathBuf>,
+    /// The memory pool of Beacon. Reserve the bytes of large data in it.
+    pub memory_pool: Arc<dyn MemoryPool>,
 }
 
 /// [`WriteRequest`] as FFI data.
@@ -238,6 +252,8 @@ pub struct FFI_WriteRequest {
     pub schema: WrappedSchema,
     /// The local output path, or none.
     pub local_path: FFI_Option<SString>,
+    /// The memory pool of the caller.
+    pub memory_pool: FFI_MemoryPool,
 }
 
 impl From<&WriteRequest> for FFI_WriteRequest {
@@ -250,17 +266,22 @@ impl From<&WriteRequest> for FFI_WriteRequest {
                 .as_ref()
                 .map(|path| SString::from(path.to_string_lossy().as_ref()))
                 .into(),
+            memory_pool: FFI_MemoryPool::new(Arc::clone(&request.memory_pool)),
         }
     }
 }
 
-impl From<FFI_WriteRequest> for WriteRequest {
-    fn from(request: FFI_WriteRequest) -> Self {
+impl TryFrom<FFI_WriteRequest> for WriteRequest {
+    type Error = DataFusionError;
+
+    /// Fails when the memory pool has another ABI version.
+    fn try_from(request: FFI_WriteRequest) -> Result<Self> {
         let local_path: Option<SString> = request.local_path.into();
-        Self {
+        Ok(Self {
             path: object_store::path::Path::from(request.path.as_str()),
             schema: SchemaRef::from(request.schema),
             local_path: local_path.map(|path| PathBuf::from(path.as_str())),
-        }
+            memory_pool: Arc::<dyn MemoryPool>::try_from(request.memory_pool)?,
+        })
     }
 }
