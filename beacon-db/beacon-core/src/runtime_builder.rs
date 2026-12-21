@@ -348,9 +348,8 @@ impl RuntimeBuilder {
         // Register UDFs and table functions on the session context. The docs it
         // returns are dropped: DataFusion catalogs the scalar/aggregate functions
         // itself in `information_schema.routines` (what `SHOW FUNCTIONS` reads),
-        // and nothing consumes a beacon-side
-        // catalog of the table functions — the embedded Python client, the last
-        // consumer, carries its own list of them.
+        // and nothing consumes a beacon-side catalog of the table functions — the
+        // embedded Python client, the last consumer, carries its own list of them.
         register_functions(
             session_ctx.clone(),
             runtime_handle.clone(),

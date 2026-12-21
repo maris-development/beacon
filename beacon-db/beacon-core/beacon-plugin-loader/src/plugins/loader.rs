@@ -27,19 +27,17 @@ use super::{
     store::{self, InstallRecord, Listing, TEMP_PREFIX},
     PluginManifest, MANIFEST_FILE,
 };
-use crate::statement_plan::functions::{
-    as_macro, is_built_in, plan_plugin_sql, stored_function_names,
-};
 use beacon_functions::file_formats::schema_function::SchemaTableFunc;
 use beacon_functions::file_formats::BeaconTableFunctionImpl as _;
 use beacon_plugin_formats::{
     check_formats, function_names, import_formats, install_formats, uninstall_formats,
     InstalledFormats, PluginFileFormatFactory,
 };
+use beacon_plugin_sdk::host::ffi::FFI_Host;
 use beacon_plugin_tables::{
     check_table_types, import_table_types, InstalledTableTypes, PluginHostInfo, PluginTableType,
 };
-use beacon_plugin_sdk::host::ffi::FFI_Host;
+use beacon_sql_functions::{as_macro, is_built_in, plan_plugin_sql, stored_function_names};
 use tokio::runtime::Handle;
 
 /// A plugin that passed every check and has registered nothing yet.
@@ -449,7 +447,7 @@ fn sync_dir(dir: &Path) -> anyhow::Result<()> {
 
 /// Why an install failed.
 #[derive(Debug)]
-pub(crate) enum InstallError {
+pub enum InstallError {
     /// Beacon did not read the archive: a bad or refused source, or a failed download.
     Fetch(anyhow::Error),
     /// Beacon read the archive, then the unpack, a check or the folder write failed.
@@ -465,7 +463,7 @@ impl InstallError {
 }
 
 /// Reads the archive of `source_text`, then checks, stores and registers the plugin.
-pub(crate) async fn install(
+pub async fn install(
     session: &SessionContext,
     registry: &PluginRegistry,
     plugins_dir: &Path,
@@ -478,7 +476,7 @@ pub(crate) async fn install(
 }
 
 /// [`install`], with the kind of failure.
-pub(crate) async fn install_with_kind(
+pub async fn install_with_kind(
     session: &SessionContext,
     registry: &PluginRegistry,
     plugins_dir: &Path,
@@ -548,7 +546,7 @@ async fn load_from_disk(
 }
 
 /// Checks, stores and registers a plugin archive. The name must be free.
-pub(crate) async fn install_archive(
+pub async fn install_archive(
     session: &SessionContext,
     registry: &PluginRegistry,
     plugins_dir: &Path,
@@ -614,7 +612,7 @@ async fn install_locked(
 }
 
 /// Deregisters a loaded or failed plugin and deletes its folder.
-pub(crate) async fn uninstall(
+pub async fn uninstall(
     session: &SessionContext,
     registry: &PluginRegistry,
     plugins_dir: &Path,
@@ -709,7 +707,7 @@ fn load_one(
 }
 
 /// Loads every plugin folder in name order. A failed plugin is recorded and logged.
-pub(crate) async fn load_installed(
+pub async fn load_installed(
     session: &SessionContext,
     registry: &PluginRegistry,
     plugins_dir: &Path,

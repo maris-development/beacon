@@ -4,8 +4,7 @@
 //! cross `/`, so the text of a glob says little about its files. [`PlanFacts`] therefore gives the
 //! tables a plan scans, and it lists the objects of each file scan on request.
 //!
-//! This module holds no rule. A `PlanValidator` reads the
-//! facts and decides.
+//! This module holds no rule. A `PlanValidator` reads the facts and decides.
 
 use beacon_datafusion_ext::{
     fast_object::FastObjectTable, listing_factory::ListingFactory, located_table::LocatedTable,

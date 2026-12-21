@@ -72,6 +72,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **`/api/tables-with-schema` returns the table metadata.** Each entry has the new field
+  `metadata` with the schema metadata of the table, for example the table comment. The endpoint
+  returned only the columns, so the table comment showed only in `/api/table-schema`.
 - **A long error message reaches the client.** The server cuts an error body of more than 1 MiB
   and ends it with `… (truncated)`. A JSON error body stays a valid JSON string. In 2.1.0 the
   client got only `the error response could not be read`, for example for an error that listed

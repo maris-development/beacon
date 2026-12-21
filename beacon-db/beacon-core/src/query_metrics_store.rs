@@ -9,9 +9,9 @@
 //!
 //! # Reaching the session without a cycle
 //!
-//! The store holds the planner's [`SessionCell`] (a
-//! late-filled `Weak`) and upgrades it per call: a strong `Arc<SessionContext>`
-//! would close a `SessionContext -> Runtime -> store -> SessionContext` cycle and
+//! The store holds the planner's [`SessionCell`] (a late-filled `Weak`) and
+//! upgrades it per call: a strong `Arc<SessionContext>` would close a
+//! `SessionContext -> Runtime -> store -> SessionContext` cycle and
 //! leak the session — and the redb `beacon.db` exclusive lock — for the process
 //! lifetime.
 //!
