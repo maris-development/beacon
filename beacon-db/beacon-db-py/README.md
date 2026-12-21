@@ -55,6 +55,8 @@ pip install "beacondb[polars]"       # + .pl()
   batch.
 - **Writes scientific formats.** Write a result to Parquet, CSV, NetCDF, GeoParquet or ODV.
 - **Connects to a server.** `ATTACH` a remote Beacon server. Then join its tables with your local files.
+- **Runs plugins (beta).** `INSTALL` adds functions, file formats and table types. All databases of
+  one user share the plugins, in `~/.beacondb/plugins`.
 - **Fits your tools.** Use the DB-API 2.0 connection, or the SQLAlchemy dialect for
   `pandas.read_sql` and BI tools.
 

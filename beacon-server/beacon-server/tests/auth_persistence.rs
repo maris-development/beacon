@@ -7,7 +7,7 @@
 //! - The internal `__beacon_*` tables are super-user-only, also with enforcement off.
 //! - The internal tables are hidden from user-facing catalog listings.
 
-mod common;
+use crate::common;
 
 use beacon_auth::{AuthIdentity, Privilege, PrivilegeRule, PrivilegeTarget};
 use common::{config, server_with, total_rows, TestServer, ADMIN_PASSWORD, ADMIN_USERNAME};

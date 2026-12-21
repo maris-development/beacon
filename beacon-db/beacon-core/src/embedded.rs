@@ -23,6 +23,9 @@ use tokio::runtime::Handle;
 use crate::crawler::CrawlerConfig;
 use crate::query::Query;
 use crate::query_result::QueryResult;
+use crate::remote_catalog::{
+    attach_remote_catalog, attached_remote_catalogs, detach_remote_catalog,
+};
 use crate::runtime::Runtime;
 use crate::runtime_builder::RuntimeBuilder;
 use crate::schema_persistence::PersistentSchemaProvider;
@@ -92,6 +95,49 @@ impl From<PathBuf> for DbPath {
     }
 }
 
+/// The environment variable that replaces the base of the default plugins folder.
+pub const PLUGINS_DIR_ENV: &str = "BEACONDB_PLUGINS_DIR";
+
+/// Where an embedded database keeps its plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PluginsOption {
+    /// The folder of [`default_plugins_dir`], which all databases of one user share.
+    #[default]
+    Default,
+    /// This folder as it is, with no version or platform level.
+    Dir(PathBuf),
+    /// No plugins: nothing loads, and `INSTALL` fails.
+    Disabled,
+}
+
+/// `<base>/v<version>/<os>-<arch>`, the plugins folder of this Beacon build below `base`.
+///
+/// The version has no pre-release part, as in the `beacon` range check of a plugin manifest.
+pub fn versioned_plugins_dir(base: &Path) -> PathBuf {
+    base.join(format!("v{}", crate::plugins::beacon_version()))
+        .join(format!(
+            "{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+}
+
+/// The base of the default plugins folder: `env`, or `<home>/.beacondb/plugins`.
+fn plugins_base(env: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match env.filter(|value| !value.is_empty()) {
+        Some(value) => Some(PathBuf::from(value)),
+        None => home.map(|home| home.join(".beacondb").join("plugins")),
+    }
+}
+
+/// The folder of [`PluginsOption::Default`].
+///
+/// Returns `None` when the computer has no home folder and [`PLUGINS_DIR_ENV`] is not set.
+pub fn default_plugins_dir() -> Option<PathBuf> {
+    let base = plugins_base(std::env::var_os(PLUGINS_DIR_ENV), std::env::home_dir())?;
+    Some(versioned_plugins_dir(&base))
+}
+
 /// Everything an embedder can configure at open time.
 ///
 /// Defaults are chosen for an interactive, single-user embedding: crawlers available,
@@ -136,11 +182,19 @@ pub struct OpenOptions {
     /// in one file and a string in another. Defaults to [`TypeConflict::Fail`],
     /// which refuses such a collection.
     pub type_conflict: TypeConflict,
+    /// Where the plugins live. The default is one folder for each user and Beacon version.
+    pub plugins: PluginsOption,
 }
 
 impl OpenOptions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set where the plugins live, or switch them off.
+    pub fn with_plugins(mut self, plugins: PluginsOption) -> Self {
+        self.plugins = plugins;
+        self
     }
 
     pub fn with_runtime_handle(mut self, handle: Handle) -> Self {
@@ -289,6 +343,14 @@ impl Database {
         }
         if let Some(dir) = options.tmp_dir.clone() {
             builder = builder.with_tmp_dir_path(dir);
+        }
+        let plugins_dir = match &options.plugins {
+            PluginsOption::Default => default_plugins_dir(),
+            PluginsOption::Dir(dir) => Some(dir.clone()),
+            PluginsOption::Disabled => None,
+        };
+        if let Some(dir) = plugins_dir {
+            builder = builder.with_plugins_dir(dir);
         }
         // The master key for at-rest secret encryption: explicit option, else `BEACON_SECRETS_KEY`.
         if let Some(key) = options.secrets_key.or_else(secrets_key_from_env) {
@@ -550,122 +612,22 @@ fn secrets_key_from_env() -> Option<[u8; 32]> {
     decode_secrets_key(&encoded).ok()
 }
 
-/// Attach a remote Beacon as a catalog named `name` on `session_ctx`.
-///
-/// Shared by [`Database::attach_remote`] (the embedded API) and the SQL `ATTACH` statement, so both
-/// register the identical [`RemoteCatalogProvider`](beacon_remote::RemoteCatalogProvider)
-/// and are observed the same way by [`attached_remote_catalogs`].
-pub(crate) async fn attach_remote_catalog(
-    session_ctx: &datafusion::prelude::SessionContext,
-    name: &str,
-    url: &str,
-    credential: beacon_remote::RemoteCredential,
-    tls: bool,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(!name.trim().is_empty(), "attach name must not be empty");
-    let endpoint = normalize_remote_endpoint(url, tls)?;
-    let connection =
-        beacon_remote::RemoteConnection::with_credential(endpoint, credential);
-    let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
-    session_ctx.register_catalog(name.to_string(), Arc::new(catalog));
-    Ok(())
-}
-
-/// Detach a remote catalog by shadowing it with an empty one (DataFusion cannot deregister a
-/// catalog). Returns whether a *remote* catalog was attached under that name — detaching a
-/// non-remote catalog (e.g. `beacon`) is refused by returning `false`.
-pub(crate) fn detach_remote_catalog(
-    session_ctx: &datafusion::prelude::SessionContext,
-    name: &str,
-) -> anyhow::Result<bool> {
-    if !is_remote_catalog(session_ctx, name) {
-        return Ok(false);
-    }
-    session_ctx.register_catalog(
-        name.to_string(),
-        Arc::new(datafusion::catalog::MemoryCatalogProvider::new()),
-    );
-    Ok(true)
-}
-
-/// The names of the remote Beacon catalogs currently attached — derived from the session's
-/// registered catalogs (those that are a `RemoteCatalogProvider`), so it is a single source of
-/// truth shared by the embedded API and SQL `ATTACH`.
-pub(crate) fn attached_remote_catalogs(
-    session_ctx: &datafusion::prelude::SessionContext,
-) -> Vec<String> {
-    let mut names: Vec<String> = session_ctx
-        .catalog_names()
-        .into_iter()
-        .filter(|name| is_remote_catalog(session_ctx, name))
-        .collect();
-    names.sort();
-    names
-}
-
-/// Whether the catalog registered under `name` is a remote-Beacon catalog.
-fn is_remote_catalog(session_ctx: &datafusion::prelude::SessionContext, name: &str) -> bool {
-    session_ctx
-        .catalog(name)
-        .map(|catalog| {
-            catalog
-                .downcast_ref::<beacon_remote::RemoteCatalogProvider>()
-                .is_some()
-        })
-        .unwrap_or(false)
-}
-
-/// Normalize an attach URL into a tonic gRPC endpoint (`http(s)://host:port`).
-///
-/// Accepts the `beacon://`/`grpc://` schemes used by `CREATE EXTERNAL TABLE … STORED AS BEACON`,
-/// plain `http://`/`https://`, or a bare `host:port`. `tls` (or an explicit `https://`) selects
-/// `https`.
-pub(crate) fn normalize_remote_endpoint(url: &str, tls: bool) -> anyhow::Result<String> {
-    let url = url.trim();
-    let secure = tls || url.starts_with("https://");
-    let authority = url
-        .strip_prefix("beacon://")
-        .or_else(|| url.strip_prefix("grpc://"))
-        .or_else(|| url.strip_prefix("https://"))
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url)
-        .trim_end_matches('/');
-
-    anyhow::ensure!(!authority.is_empty(), "attach url missing host:port");
-
-    let scheme = if secure { "https" } else { "http" };
-    Ok(format!("{scheme}://{authority}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn normalize_endpoint_maps_schemes_and_tls() {
-        // beacon:// / grpc:// / bare host:port default to http unless tls is asked for
+    fn plugins_base_takes_the_env_value_first() {
+        let home = Some(PathBuf::from("home"));
         assert_eq!(
-            normalize_remote_endpoint("beacon://host:50051", false).unwrap(),
-            "http://host:50051"
+            plugins_base(Some("custom".into()), home.clone()),
+            Some(PathBuf::from("custom"))
         );
-        assert_eq!(
-            normalize_remote_endpoint("grpc://host:50051", true).unwrap(),
-            "https://host:50051"
-        );
-        assert_eq!(
-            normalize_remote_endpoint("host:50051", false).unwrap(),
-            "http://host:50051"
-        );
-        // an explicit https:// implies tls even without the flag; a trailing slash is trimmed
-        assert_eq!(
-            normalize_remote_endpoint("https://host:50051/", false).unwrap(),
-            "https://host:50051"
-        );
-        assert_eq!(
-            normalize_remote_endpoint("http://host:50051", false).unwrap(),
-            "http://host:50051"
-        );
-        assert!(normalize_remote_endpoint("beacon://", false).is_err());
+        let in_home = PathBuf::from("home").join(".beacondb").join("plugins");
+        assert_eq!(plugins_base(None, home.clone()), Some(in_home.clone()));
+        // An empty value counts as not set.
+        assert_eq!(plugins_base(Some("".into()), home), Some(in_home));
+        assert_eq!(plugins_base(None, None), None);
     }
 
     #[test]

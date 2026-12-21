@@ -9,7 +9,7 @@
 //! - the dataset-discovery endpoints (`/api/datasets`, `/api/list-datasets`,
 //!   `/api/dataset-schema`, `/api/total-datasets`).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

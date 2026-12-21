@@ -7,6 +7,9 @@ rust-version.workspace = true
 # The whole repository is AGPL-3.0, from the root LICENSE. This crate restates it because it is
 # publishable, and a published crate needs the field.
 license = "AGPL-3.0-only"
+# Each test binary links the full stack, so the integration tests share one binary.
+autotests = false
+
 [target.'cfg(not(windows))'.dependencies]
 # jemalloc is a production allocator; building its C source costs ~23s. Gate it
 # behind a non-default feature so dev/CI builds skip it. Release images enable
@@ -21,6 +24,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "beacon-server"
 path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [features]
 jemalloc = ["dep:tikv-jemallocator"]

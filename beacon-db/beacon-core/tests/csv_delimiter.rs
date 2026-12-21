@@ -6,7 +6,7 @@
 //! requiring a raw tab in the SQL. External tables honour the same `OPTIONS
 //! ('delimiter' …)` value (which the factory used to ignore entirely).
 
-mod common;
+use crate::common;
 
 use common::{column_strings, runtime, scalar_i64, total_rows, write_file, TestRuntime};
 

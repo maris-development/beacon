@@ -4,7 +4,7 @@
 //! These tests pin the results against the Rust mapping, the pushdown of an
 //! inlined body to Parquet, the restart, and the refused bodies, names and users.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

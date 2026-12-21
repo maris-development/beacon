@@ -23,7 +23,7 @@
 //! which the same list checks against the router itself — the alias is not in
 //! the OpenAPI document.
 
-mod common;
+use crate::common;
 
 use ::axum::{
     body::{to_bytes, Body},

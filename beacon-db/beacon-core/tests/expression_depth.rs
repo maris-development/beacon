@@ -2,7 +2,7 @@
 //! expression tree recursively, so a deep enough one overflows the thread stack and ends the
 //! process.
 
-mod common;
+use crate::common;
 
 use common::runtime;
 

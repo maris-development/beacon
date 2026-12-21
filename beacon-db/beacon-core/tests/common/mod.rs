@@ -11,7 +11,7 @@
 //! datasets directory the test wrote its files into — no dependence on the
 //! process cwd, so tests stay isolated under parallelism.
 
-#![allow(dead_code)] // each test binary uses a different subset of these helpers.
+#![allow(dead_code)] // each test module uses a different subset of these helpers.
 
 /// Builds Iceberg tables for the tests that read them.
 pub mod iceberg_fixture;
@@ -271,6 +271,14 @@ pub async fn runtime_with(
         rebuild: None,
         storage,
     }
+}
+
+/// A runtime with its own storage and `plugins_dir` as its plugins directory.
+pub async fn runtime_on(tag: &str, plugins_dir: PathBuf) -> TestRuntime {
+    let dir = plugins_dir.clone();
+    let mut rt = runtime_with(tag, move |b| b.with_plugins_dir(dir)).await;
+    rt.storage.plugins_dir = plugins_dir;
+    rt
 }
 
 /// The default test runtime: isolated storage and ephemeral tables.

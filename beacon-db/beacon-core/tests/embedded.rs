@@ -4,20 +4,23 @@
 //! with full access for the process that opens it. They go through `Database` only, never
 //! `RuntimeBuilder`, because that is exactly what an embedder sees.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use beacon_core::embedded::{Database, DbPath, OpenOptions};
+use beacon_core::embedded::{
+    versioned_plugins_dir, Database, DbPath, OpenOptions, PluginsOption,
+};
 use futures::TryStreamExt;
 use tempfile::TempDir;
 
 /// Opens an in-memory database. Crawlers are disabled: nothing here needs them, and a test
-/// process should spawn no background schedulers.
+/// process should spawn no background schedulers. Plugins are disabled, so no test reads the
+/// plugins folder of the user.
 async fn open_memory() -> Database {
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
     Database::open(DbPath::Memory, options)
         .await
@@ -93,7 +96,7 @@ async fn file_database_persists_across_reopen() {
     let root = TempDir::new().expect("temp root");
     let db_file: PathBuf = root.path().join("beacon.db");
 
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
 
     {
@@ -132,7 +135,7 @@ async fn registered_table_is_queryable_but_not_persisted() {
     let root = TempDir::new().expect("temp root");
     let db_file: PathBuf = root.path().join("beacon.db");
 
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
 
     let arrow_schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
@@ -175,7 +178,7 @@ async fn persisted_batches_survive_a_reopen() {
     let root = TempDir::new().expect("temp root");
     let db_file: PathBuf = root.path().join("beacon.db");
 
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
 
     let arrow_schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
@@ -212,7 +215,7 @@ async fn second_open_of_a_locked_file_fails_with_a_useful_message() {
     let root = TempDir::new().expect("temp root");
     let db_file = root.path().join("beacon.db");
 
-    let mut options = OpenOptions::new();
+    let mut options = OpenOptions::new().with_plugins(PluginsOption::Disabled);
     options.crawlers.enable = false;
 
     let _held = Database::open(db_file.clone(), options.clone())
@@ -257,4 +260,130 @@ async fn the_embedded_default_reads_hdf5_with_the_rust_reader() {
         3,
         "netcdf-c reports only the root group, so a nested column would be absent"
     );
+}
+
+// --------------------------------------------------------------------------------------------
+// Plugins
+// --------------------------------------------------------------------------------------------
+
+/// Writes the SQL-only `demo` plugin into a new folder and returns the folder.
+fn demo_plugin_dir() -> TempDir {
+    let dir = TempDir::new().expect("plugin source dir");
+    std::fs::create_dir_all(dir.path().join("sql")).unwrap();
+    std::fs::write(
+        dir.path().join("beacon-plugin.toml"),
+        "[plugin]\nname = \"demo\"\nversion = \"0.1.0\"\nbeacon = \">=2\"\n\n[sql]\nfiles = [\"sql/functions.sql\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sql").join("functions.sql"),
+        "CREATE FUNCTION demo_double(x BIGINT) RETURNS BIGINT RETURN x * 2",
+    )
+    .unwrap();
+    dir
+}
+
+fn install_demo_sql(source: &TempDir) -> String {
+    let url = url::Url::from_file_path(source.path()).expect("an absolute path");
+    format!("INSTALL demo FROM '{url}'")
+}
+
+/// Options with no crawlers and `plugins` as the plugins option.
+fn plugin_options(plugins: PluginsOption) -> OpenOptions {
+    let mut options = OpenOptions::new().with_plugins(plugins);
+    options.crawlers.enable = false;
+    options
+}
+
+async fn demo_double_21(db: &Database) -> i64 {
+    let batches = sql(db, "SELECT demo_double(21)").await;
+    batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .expect("a BIGINT column")
+        .value(0)
+}
+
+async fn sql_error(db: &Database, sql_text: &str) -> String {
+    match try_sql(db, sql_text).await {
+        Ok(_) => panic!("expected an error for `{sql_text}`"),
+        Err(error) => format!("{error:#}"),
+    }
+}
+
+#[test]
+fn the_versioned_folder_has_version_and_platform() {
+    let dir = versioned_plugins_dir(Path::new("base"));
+    let version = format!(
+        "v{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
+    );
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    assert_eq!(dir, Path::new("base").join(version).join(platform));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_installs_and_loads_in_a_new_database() {
+    let plugins = TempDir::new().expect("plugins dir");
+    let source = demo_plugin_dir();
+    let options = plugin_options(PluginsOption::Dir(plugins.path().to_path_buf()));
+    {
+        let db = Database::open(DbPath::Memory, options.clone())
+            .await
+            .expect("open the first database");
+        sql(&db, &install_demo_sql(&source)).await;
+        assert_eq!(demo_double_21(&db).await, 42);
+    }
+    assert!(plugins.path().join("demo").join("install.json").exists());
+
+    let db2 = Database::open(DbPath::Memory, options)
+        .await
+        .expect("open the second database");
+    assert_eq!(demo_double_21(&db2).await, 42);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_creates_no_plugins_folder() {
+    let root = TempDir::new().expect("temp root");
+    let plugins = root.path().join("plugins");
+    let _db = Database::open(DbPath::Memory, plugin_options(PluginsOption::Dir(plugins.clone())))
+        .await
+        .expect("open the database");
+    assert!(!plugins.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_plugins_refuse_install() {
+    let source = demo_plugin_dir();
+    let db = Database::open(DbPath::Memory, plugin_options(PluginsOption::Disabled))
+        .await
+        .expect("open the database");
+    let error = sql_error(&db, &install_demo_sql(&source)).await;
+    assert!(error.contains("plugins are disabled"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_database_loads_plugins_and_refuses_install() {
+    let root = TempDir::new().expect("temp root");
+    let db_file = root.path().join("beacon.db");
+    let plugins = root.path().join("plugins");
+    let source = demo_plugin_dir();
+    let options = plugin_options(PluginsOption::Dir(plugins.clone()));
+    {
+        let db = Database::open(db_file.clone(), options.clone())
+            .await
+            .expect("create the database");
+        sql(&db, &install_demo_sql(&source)).await;
+    }
+
+    let ro = Database::open(db_file, options.with_read_only(true))
+        .await
+        .expect("reopen read-only");
+    assert_eq!(demo_double_21(&ro).await, 42);
+    let error = sql_error(&ro, "UNINSTALL demo").await;
+    assert!(error.contains("read-only"), "{error}");
+    assert!(plugins.join("demo").exists());
 }

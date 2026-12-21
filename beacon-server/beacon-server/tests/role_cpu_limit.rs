@@ -3,7 +3,7 @@
 //! a query has no CPU limit.
 //! The generic key-value behavior is in `role_settings.rs`.
 
-mod common;
+use crate::common;
 
 use beacon_auth::AuthIdentity;
 use common::{test_server, TestServer};

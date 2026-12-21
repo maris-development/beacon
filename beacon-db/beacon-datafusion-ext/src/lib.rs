@@ -17,6 +17,8 @@ pub mod listing_factory;
 pub mod located_table;
 pub mod listing_url_resolver;
 pub mod nd;
+pub mod prefetch;
 pub mod read_access;
+pub mod session_cell;
 pub mod table_ext;
 pub mod unique_values;

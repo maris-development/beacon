@@ -81,3 +81,9 @@ openssl = { version = "0.10", features = ["vendored"], optional = true }
 # Not on Windows: `proj-sys` gives cmake a Unix name that MSVC never writes, so that job uses vcpkg.
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 libsqlite3-sys = { version = "=0.35.0", optional = true }
+
+# Windows wheels use mimalloc, because jemalloc does not build for MSVC.
+# The Windows heap made a long-lived process 1.5-2 times slower after a minute of scans.
+[target.'cfg(target_env = "msvc")'.dependencies]
+mimalloc = { workspace = true }
+libmimalloc-sys = { workspace = true }

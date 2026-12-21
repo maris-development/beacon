@@ -26,7 +26,7 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-use crate::statement_plan::SessionCell;
+use beacon_datafusion_ext::session_cell::SessionCell;
 
 /// Applies the `implied` and `propagate` hooks to every filter.
 #[derive(Debug)]
@@ -642,7 +642,7 @@ mod tests {
         writer.write(&batch).unwrap();
         writer.close().unwrap();
 
-        let cell = crate::statement_plan::new_session_cell();
+        let cell = beacon_datafusion_ext::session_cell::new_session_cell();
         let state = SessionStateBuilder::new()
             .with_default_features()
             .with_analyzer_rule(Arc::new(FunctionHooksRule::new(cell.clone())))

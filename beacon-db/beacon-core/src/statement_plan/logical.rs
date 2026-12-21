@@ -20,6 +20,7 @@ use datafusion::{
     sql::sqlparser::ast::{AlterTableOperation, ObjectName},
 };
 
+pub(crate) use super::functions::show_create_function_arrow_schema;
 
 /// Shared empty schema returned by beacon's side-effecting statement nodes,
 /// which produce no rows. `schema()` must return a reference, so the schema is
@@ -1109,19 +1110,6 @@ impl UserDefinedLogicalNodeCore for CreateFunctionNode {
             definition: self.definition.clone(),
         })
     }
-}
-
-/// Arrow schema produced by `SHOW CREATE FUNCTION`.
-pub(crate) fn show_create_function_arrow_schema() -> Arc<Schema> {
-    static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
-    SCHEMA
-        .get_or_init(|| {
-            Arc::new(Schema::new(vec![
-                Field::new("function_name", DataType::Utf8, false),
-                Field::new("definition", DataType::Utf8, false),
-            ]))
-        })
-        .clone()
 }
 
 fn show_create_function_df_schema() -> &'static DFSchemaRef {

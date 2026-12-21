@@ -5,7 +5,7 @@
 //! per-test. Table names are still suffixed with a uuid so a scenario's own statements never
 //! collide.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

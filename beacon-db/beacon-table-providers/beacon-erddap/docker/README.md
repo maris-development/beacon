@@ -32,14 +32,14 @@ Run the pushdown test:
 
 ```sh
 BEACON_ERDDAP_URL=http://localhost:8089/erddap \
-  cargo test -p beacon-core --no-default-features --test erddap_tables -- --ignored local_erddap
+  cargo test -p beacon-core --no-default-features --test integration -- --ignored erddap_tables::local_erddap
 ```
 
 Run the live test on the same server:
 
 ```sh
 BEACON_ERDDAP_URL=http://localhost:8089/erddap BEACON_ERDDAP_TABLEDAP_ID=beaconTest \
-  cargo test -p beacon-core --no-default-features --test erddap_tables -- --ignored live
+  cargo test -p beacon-core --no-default-features --test integration -- --ignored erddap_tables::live
 ```
 
 Add `--nocapture` to see each query, its counts and its request URL.

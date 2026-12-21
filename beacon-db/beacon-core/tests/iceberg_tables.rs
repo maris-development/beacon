@@ -9,7 +9,7 @@
 //! absolute paths inside the metadata never match where Beacon reads them —
 //! which is the normal case for a table produced by another system.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -25,8 +25,8 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 /// committed table only needs to change when the fixture does.
 ///
 /// ```text
-/// cargo test -p beacon-core --test iceberg_tables -- --ignored --exact \
-///     regenerate_the_committed_fixture
+/// cargo test -p beacon-core --test integration -- --ignored --exact \
+///     iceberg_tables::regenerate_the_committed_fixture
 /// ```
 ///
 /// The warehouse path is fixed (`/tmp/beacon-iceberg-fixture`) so the absolute

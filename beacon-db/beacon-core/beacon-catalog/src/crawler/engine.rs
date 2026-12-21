@@ -1,7 +1,7 @@
 //! The crawl engine: turn a [`CrawlerDefinition`] into registered external tables.
 //!
 //! Reuses Beacon's existing primitives end-to-end:
-//! - [`beacon_functions::listing::list_datasets`] for scan +
+//! - [`beacon_functions::listing::list_datasets()`] for scan +
 //!   per-format classification,
 //! - [`ExternalTableDefinition::build_provider`] for schema inference + partition
 //!   validation (the same code path used when loading persisted tables),
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use beacon_functions::listing::list_datasets;
 
-use crate::statement_plan::{upgrade_session, SessionCell};
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
 use super::definition::{CrawlerDefinition, CRAWLER_OWNER_OPTION};
 use super::discovery::{

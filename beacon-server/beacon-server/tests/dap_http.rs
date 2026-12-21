@@ -1,7 +1,7 @@
 //! HTTP tests for the DAP2 endpoint (`/dap/{table}.dds|.das|.dods|.csv|.nc`), driven
 //! through the real router with `tower::ServiceExt::oneshot`.
 
-mod common;
+use crate::common;
 
 use ::axum::{
     body::{to_bytes, Body},

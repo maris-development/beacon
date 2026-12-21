@@ -144,6 +144,30 @@ pub fn sql_plugin(name: &str, version: &str, beacon: &str, sql: &str) -> Vec<u8>
     ])
 }
 
+/// The one function of the SQL-only `demo` plugin.
+pub const DEMO_SQL: &str = "CREATE FUNCTION demo_double(x BIGINT) RETURNS BIGINT RETURN x * 2";
+
+/// The SQL-only `demo` plugin as an unpacked directory.
+pub fn demo_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = sql_manifest("demo", "0.1.0", ">=2", &["sql/functions.sql"]);
+    super::write_file(&dir.path().join("beacon-plugin.toml"), &manifest);
+    super::write_file(&dir.path().join("sql").join("functions.sql"), DEMO_SQL);
+    dir
+}
+
+/// `path` as a `file://` URL.
+pub fn file_url(path: &Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("an absolute path")
+        .to_string()
+}
+
+/// The `INSTALL` statement for plugin `name` from the local `path`.
+pub fn install_sql(name: &str, path: &Path) -> String {
+    format!("INSTALL {name} FROM '{}'", file_url(path))
+}
+
 /// Serves the files of a directory over HTTP/1.1 on 127.0.0.1 until it drops.
 pub struct FileServer {
     pub base_url: String,

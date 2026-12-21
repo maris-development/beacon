@@ -2,7 +2,7 @@
 //!
 //! The slow queries here run for minutes without a cancel, so each wait has a deadline.
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

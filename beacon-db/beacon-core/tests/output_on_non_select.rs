@@ -3,7 +3,7 @@
 //! `COPY TO` wrapping fail with a cryptic planner error — while still honoring an
 //! output format on a row-producing `SELECT`.
 
-mod common;
+use crate::common;
 
 use beacon_core::query::output::{Output, OutputFormat};
 use beacon_core::query::{InnerQuery, Query};

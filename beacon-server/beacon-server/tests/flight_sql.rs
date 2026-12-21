@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use std::{net::SocketAddr, time::Duration};
 
@@ -191,10 +191,12 @@ impl std::ops::Deref for LocalDatabase {
 
 /// Open an in-memory embedded database with its own temp folder.
 async fn open_local() -> LocalDatabase {
-    use beacon_core::embedded::{Database, DbPath, OpenOptions};
+    use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption};
 
     let tmp = tempfile::tempdir().expect("create the temp folder");
-    let options = OpenOptions::default().with_tmp_dir(tmp.path().to_path_buf());
+    let options = OpenOptions::default()
+        .with_tmp_dir(tmp.path().to_path_buf())
+        .with_plugins(PluginsOption::Disabled);
     let db = Database::open(DbPath::Memory, options)
         .await
         .expect("open local embedded database");

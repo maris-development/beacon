@@ -377,7 +377,7 @@ impl Runtime {
         }
         // A statement without rows executes inside the next call.
         live.set_running(metrics.clone());
-        let (stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
+        let (stream, physical_plan) = crate::run_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             plan,
             Some(&cpu_meter),
@@ -437,7 +437,7 @@ impl Runtime {
             metrics.set_optimized_logical_plan(&optimized);
         }
         live.set_running(metrics.clone());
-        let (mut stream, physical_plan) = crate::statement_plan::execute_statement_plan_tracked(
+        let (mut stream, physical_plan) = crate::run_plan::execute_statement_plan_tracked(
             &self.session_ctx,
             copy_plan,
             Some(&cpu_meter),
@@ -656,7 +656,7 @@ impl Runtime {
         // Bound to a local: the `Display` wrapper borrows `plan`, so formatting
         // it inline would drop `plan` while the temporary still holds the borrow.
         let pg_json = plan.display_pg_json().to_string();
-        Ok(pg_json)
+        Ok(crate::short_lists::shorten_plan(&pg_json))
     }
 
     /// Run a query and return its physical plan as pgjson annotated with
@@ -758,7 +758,7 @@ impl Runtime {
         inner: crate::query::InnerQuery,
         allow_url_schemes: bool,
     ) -> anyhow::Result<datafusion::logical_expr::LogicalPlan> {
-        scope_url_schemes(allow_url_schemes, async {
+        let lowered = scope_url_schemes(allow_url_schemes, async {
             match inner {
                 crate::query::InnerQuery::Sql(sql) => self.lower_sql(&sql).await,
                 crate::query::InnerQuery::Json(body) => {
@@ -772,7 +772,8 @@ impl Runtime {
                 }
             }
         })
-        .await
+        .await;
+        lowered.map_err(crate::short_lists::shorten_query_error)
     }
 
     /// Lower a SQL statement (SELECT, DDL/DML, or a beacon custom statement) to a

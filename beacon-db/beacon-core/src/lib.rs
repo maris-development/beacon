@@ -1,8 +1,5 @@
-pub mod crawler;
 pub mod embedded;
-pub mod comments;
 pub mod metrics;
-mod name_rule;
 pub mod plan_validator;
 pub mod plugins;
 pub mod query;
@@ -13,14 +10,18 @@ mod query_log_text;
 pub mod query_registry;
 pub(crate) mod query_metrics_store;
 pub mod query_result;
+mod run_plan;
 pub mod runtime;
 pub mod runtime_builder;
-pub mod schema_persistence;
-pub(crate) mod secret_persistence;
-pub mod settings;
+mod short_lists;
 mod statement_plan;
-mod table_name;
+mod stream_coalescer;
 pub(crate) mod system_schema;
+
+pub use beacon_catalog::{comments, crawler, schema_persistence, settings};
+pub(crate) use beacon_catalog::{
+    metadata_names, name_rule, remote_catalog, secret_persistence, table_name,
+};
 
 /// The building block of a `beacon.system` table, for
 /// [`Runtime::register_system_table`](runtime::Runtime::register_system_table).

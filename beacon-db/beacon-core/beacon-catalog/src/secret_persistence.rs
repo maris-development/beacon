@@ -8,7 +8,8 @@
 //! the key). Persistence therefore requires a master key — beacon refuses to write a plaintext
 //! secret to disk.
 //!
-//! This lives in beacon-core (not beside the [`SecretStore`] in beacon-datafusion-ext) because
+//! This lives in beacon-catalog (not beside the
+//! [`SecretStore`](beacon_datafusion_ext::secrets::SecretStore) in beacon-datafusion-ext) because
 //! [`EncryptedSecret`] is defined in beacon-sql-databases, which already depends on
 //! beacon-datafusion-ext — owning the encryption here avoids a dependency cycle.
 
@@ -41,7 +42,7 @@ fn secret_path(name: &str) -> Path {
 }
 
 /// Encrypt and write `secret` into `store`.
-pub(crate) async fn persist_secret(
+pub async fn persist_secret(
     store: &Arc<dyn ObjectStore>,
     secret: &Secret,
     key: &[u8; 32],
@@ -63,7 +64,7 @@ pub(crate) async fn persist_secret(
 
 /// Remove a persisted secret's object. A missing object is not an error (the secret may have been
 /// session-only, or already removed).
-pub(crate) async fn remove_persisted_secret(
+pub async fn remove_persisted_secret(
     store: &Arc<dyn ObjectStore>,
     name: &str,
 ) -> anyhow::Result<()> {
@@ -78,7 +79,7 @@ pub(crate) async fn remove_persisted_secret(
 /// Load and decrypt every persisted secret from `store`. Each returned [`Secret`] is marked
 /// `persistent`. An individual secret that fails to parse or decrypt (e.g. a wrong master key) is
 /// logged and skipped, so one bad entry cannot stop the database from opening.
-pub(crate) async fn load_persisted_secrets(
+pub async fn load_persisted_secrets(
     store: &Arc<dyn ObjectStore>,
     key: &[u8; 32],
 ) -> anyhow::Result<Vec<Secret>> {
