@@ -3,11 +3,12 @@
 //!
 //! Statements and queries alike are lowered to a DataFusion `LogicalPlan` —
 //! standard DDL/DML nodes for what DataFusion can represent, and
-//! [`LogicalPlan::Extension`] nodes (see [`logical`] / [`physical`]) for what it
+//! [`LogicalPlan::Extension`] nodes (see `logical` / `physical`) for what it
 //! cannot (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
-//! `DELETE`/`UPDATE`) — then validated ([`validate_query_plan`]) and executed
-//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module of `beacon-core`),
-//! with the [`BeaconQueryPlanner`] turning beacon's nodes into execution plans.
+//! `DELETE`/`UPDATE`) — then validated (`validate_query_plan`) and executed
+//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module of
+//! `beacon-core`), with the [`BeaconQueryPlanner`] turning beacon's nodes into
+//! execution plans.
 //!
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
 
@@ -34,16 +35,15 @@ use datafusion::{
 
 use beacon_sql_parser::beacon_parser::BeaconParser;
 use beacon_sql_parser::statement::{
-    BeaconStatement,
-    AttachStatement, CompactTableStatement, CreateCrawlerStatement, CreateIndexStatement,
-    CreateMaterializedViewStatement, CreateSecretStatement, DetachStatement, DropCrawlerStatement,
-    DropIndexStatement, DropSecretStatement, RefreshStatement,
-    AnalyzeFilesStatement, RunCrawlerStatement, ShowIndexesStatement,
-    SummarizeStatement, InstallStatement, UninstallStatement,
+    AnalyzeFilesStatement, AttachStatement, BeaconStatement, CompactTableStatement,
+    CreateCrawlerStatement, CreateIndexStatement, CreateMaterializedViewStatement,
+    CreateSecretStatement, DetachStatement, DropCrawlerStatement, DropIndexStatement,
+    DropSecretStatement, InstallStatement, RefreshStatement, RunCrawlerStatement,
+    ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
-pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
 pub use lower::lower_df_statement;
+pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
 pub use query_planner::BeaconQueryPlanner;
 
 /// The values of the caller that [`plan_sql`] needs.
