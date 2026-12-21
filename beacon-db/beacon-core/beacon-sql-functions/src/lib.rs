@@ -710,7 +710,7 @@ pub fn show_create_function_arrow_schema() -> Arc<Schema> {
 
 /// Convert SQL column definitions to an Arrow schema with the session's parser
 /// options, so names and string types match the planner.
-pub fn sql_columns_to_arrow_schema(
+fn sql_columns_to_arrow_schema(
     options: &datafusion::config::ConfigOptions,
     columns: Vec<ColumnDef>,
 ) -> anyhow::Result<arrow::datatypes::Schema> {
@@ -723,9 +723,10 @@ pub fn sql_columns_to_arrow_schema(
         .map_err(|error| anyhow::anyhow!("Unsupported type: {error}"))
 }
 
-/// Minimal [`ContextProvider`](datafusion::sql::planner::ContextProvider) used only to convert SQL column types to Arrow
-/// types (via `SqlToRel::build_schema`); type conversion never touches the
-/// catalog, functions, or variables.
+/// Minimal [`ContextProvider`](datafusion::sql::planner::ContextProvider) used
+/// only to convert SQL column types to Arrow types (via
+/// `SqlToRel::build_schema`); type conversion never touches the catalog,
+/// functions, or variables.
 #[derive(Default)]
 pub struct AlterTypeContextProvider {
     options: datafusion::config::ConfigOptions,
