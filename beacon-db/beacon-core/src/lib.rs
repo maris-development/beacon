@@ -1,7 +1,7 @@
 pub mod embedded;
 pub mod metrics;
 pub mod plan_validator;
-pub mod plugins;
+pub use beacon_plugin_loader::plugins;
 pub mod query;
 pub mod query_cpu;
 pub mod query_row_limit;

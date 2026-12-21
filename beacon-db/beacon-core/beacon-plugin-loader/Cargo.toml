@@ -1,0 +1,29 @@
+[package]
+name = "beacon-plugin-loader"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+datafusion = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+# `default-features = false` keeps PROJ off here. `beacon-core` holds the one switch.
+beacon-functions = { path = "../../beacon-functions", default-features = false }
+beacon-plugin-formats = { path = "../../beacon-plugin/beacon-plugin-formats" }
+beacon-plugin-registry = { path = "../../beacon-plugin/beacon-plugin-registry" }
+beacon-plugin-sdk = { path = "../../beacon-plugin/beacon-plugin-sdk" }
+beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
+beacon-remote = { path = "../../beacon-remote" }
+beacon-sql-functions = { path = "../beacon-sql-functions" }
+
+[dev-dependencies]
+arrow = { workspace = true }
+tempfile = { workspace = true }

@@ -92,9 +92,9 @@ jobs:
           - group: server
             packages: -p beacon-server
           - group: core
-            packages: -p beacon-core -p beacon-catalog
+            packages: -p beacon-core -p beacon-catalog -p beacon-sql-functions -p beacon-plugin-loader
           - group: other
-            packages: --workspace --exclude beacon-server --exclude beacon-core --exclude beacon-catalog
+            packages: --workspace --exclude beacon-server --exclude beacon-core --exclude beacon-catalog --exclude beacon-sql-functions --exclude beacon-plugin-loader
 
     steps:
       - name: Checkout

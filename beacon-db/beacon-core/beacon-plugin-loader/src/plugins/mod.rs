@@ -1,5 +1,5 @@
-pub(crate) mod hooks_rule;
-pub(crate) mod loader;
+pub mod hooks_rule;
+pub mod loader;
 
 pub use beacon_plugin_registry::manifest::{
     beacon_version, NativeSection, PluginKind, PluginManifest, SqlSection, MANIFEST_FILE,
@@ -13,7 +13,7 @@ use beacon_plugin_registry::names::PluginFunctionNames;
 
 /// The loaded native plugin functions, which never go to a remote Beacon.
 #[derive(Debug)]
-pub(crate) struct NativePluginFunctions(pub(crate) PluginFunctionNames);
+pub struct NativePluginFunctions(pub PluginFunctionNames);
 
 impl LocalFunctions for NativePluginFunctions {
     fn contains(&self, name: &str) -> bool {

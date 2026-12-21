@@ -1,9 +1,9 @@
 //! Runtime-owned settings.
 //!
-//! Settings are supplied to `RuntimeBuilder`
-//! by the embedder — never read from a process-global — and are published on the
-//! session config as extensions, so plan- and execution-time code (where no
-//! `Runtime` handle exists) can recover them from the `SessionContext`.
+//! Settings are supplied to `RuntimeBuilder` by the embedder — never read from a
+//! process-global — and are published on the session config as extensions, so
+//! plan- and execution-time code (where no `Runtime` handle exists) can recover
+//! them from the `SessionContext`.
 
 use std::time::Duration;
 

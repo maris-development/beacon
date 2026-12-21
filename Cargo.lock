@@ -1507,12 +1507,14 @@ dependencies = [
  "beacon-nd-execution",
  "beacon-nd-scan",
  "beacon-plugin-formats",
+ "beacon-plugin-loader",
  "beacon-plugin-registry",
  "beacon-plugin-sdk",
  "beacon-plugin-tables",
  "beacon-redb-store",
  "beacon-remote",
  "beacon-sql-databases",
+ "beacon-sql-functions",
  "beacon-sql-parser",
  "beacon-type-widening",
  "bytes",
@@ -2120,6 +2122,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "beacon-plugin-loader"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "beacon-datafusion-ext",
+ "beacon-functions",
+ "beacon-plugin-formats",
+ "beacon-plugin-registry",
+ "beacon-plugin-sdk",
+ "beacon-plugin-tables",
+ "beacon-remote",
+ "beacon-sql-functions",
+ "bytes",
+ "chrono",
+ "datafusion",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "beacon-plugin-registry"
 version = "2.1.0"
 dependencies = [
@@ -2319,6 +2344,24 @@ dependencies = [
  "tempfile",
  "tokio",
  "typetag",
+]
+
+[[package]]
+name = "beacon-sql-functions"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "beacon-datafusion-ext",
+ "beacon-plugin-registry",
+ "datafusion",
+ "futures",
+ "object_store 0.13.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

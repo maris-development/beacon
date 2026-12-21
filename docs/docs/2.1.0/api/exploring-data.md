@@ -203,6 +203,28 @@ This helps a UI. It can be slow on a large installation:
 GET /api/tables-with-schema
 ```
 
+Each entry has the table name, the columns and the schema metadata:
+
+```json
+[
+  {
+    "table_name": "ctd",
+    "columns": [
+      {
+        "name": "depth",
+        "data_type": "Float64",
+        "nullable": true,
+        "metadata": { "comment": "Depth below the sea surface. Unit: m" }
+      }
+    ],
+    "metadata": { "comment": "CTD casts in the North Sea, 2024" }
+  }
+]
+```
+
+`metadata` holds the same keys as the schema metadata of
+[`/api/table-schema`](#table-schema), for example the table comment.
+
 ### Table configuration
 
 ::: warning Deprecated. No longer supported

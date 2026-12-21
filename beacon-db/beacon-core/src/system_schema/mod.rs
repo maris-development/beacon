@@ -22,10 +22,10 @@
 //! The server adds its users and roles this way.
 //!
 //! This schema and `information_schema` describe the instance rather than hold
-//! user data (see `metadata_names::is_metadata_schema`): `query_metrics` carries the text and
-//! plans of queries other users ran, and `information_schema` names every table
-//! in every catalog. A [`PlanValidator`](crate::plan_validator::PlanValidator)
-//! can refuse them through
+//! user data (see `metadata_names::is_metadata_schema`): `query_metrics` carries
+//! the text and plans of queries other users ran, and `information_schema` names
+//! every table in every catalog. A
+//! [`PlanValidator`](crate::plan_validator::PlanValidator) can refuse them through
 //! [`PlanFacts::metadata_surface`](crate::plan_validator::PlanFacts::metadata_surface).
 
 mod comments;
