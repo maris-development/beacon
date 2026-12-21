@@ -145,6 +145,9 @@ pub(crate) struct TableWithSchema {
     /// `nullable`, `metadata` (see [`crate::api::SCHEMA_RESPONSE`]).
     #[schema(value_type = Vec<Object>)]
     columns: Vec<arrow::datatypes::FieldRef>,
+    /// The table's Arrow schema metadata, for example the table comment under
+    /// the key `comment`.
+    metadata: std::collections::HashMap<String, String>,
 }
 
 /// Returns every registered table along with its Arrow schema fields.
@@ -174,6 +177,7 @@ pub(crate) async fn list_tables_with_schema(
             result.push(TableWithSchema {
                 table_name,
                 columns: schema.fields().to_vec(),
+                metadata: schema.metadata().clone(),
             });
         }
     }
