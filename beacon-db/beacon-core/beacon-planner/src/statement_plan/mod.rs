@@ -3,18 +3,19 @@
 //!
 //! Statements and queries alike are lowered to a DataFusion `LogicalPlan` —
 //! standard DDL/DML nodes for what DataFusion can represent, and
-//! [`LogicalPlan::Extension`] nodes (see [`logical`] / [`physical`]) for what it
+//! [`LogicalPlan::Extension`] nodes (see `logical` / `physical`) for what it
 //! cannot (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
-//! `DELETE`/`UPDATE`) — then validated ([`validate_query_plan`]) and executed
-//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module),
-//! with the [`BeaconQueryPlanner`] turning beacon's nodes into execution plans.
+//! `DELETE`/`UPDATE`) — then validated (`validate_query_plan`) and executed
+//! through `create_physical_plan` -> `execute_stream` (the `run_plan` module of
+//! `beacon-core`), with the [`BeaconQueryPlanner`] turning beacon's nodes into
+//! execution plans.
 //!
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
 
 mod actions;
 pub(crate) mod crawler;
 mod definition;
-pub(crate) use beacon_sql_functions as functions;
+pub use beacon_sql_functions as functions;
 mod logical;
 mod lower;
 pub(crate) mod materialized_view;
@@ -32,17 +33,71 @@ use datafusion::{
     prelude::{SQLOptions, SessionContext},
 };
 
+use beacon_sql_parser::beacon_parser::BeaconParser;
 use beacon_sql_parser::statement::{
-    AttachStatement, CompactTableStatement, CreateCrawlerStatement, CreateIndexStatement,
-    CreateMaterializedViewStatement, CreateSecretStatement, DetachStatement, DropCrawlerStatement,
-    DropIndexStatement, DropSecretStatement, RefreshStatement,
-    AnalyzeFilesStatement, RunCrawlerStatement, ShowIndexesStatement,
-    SummarizeStatement, InstallStatement, UninstallStatement,
+    AnalyzeFilesStatement, AttachStatement, BeaconStatement, CompactTableStatement,
+    CreateCrawlerStatement, CreateIndexStatement, CreateMaterializedViewStatement,
+    CreateSecretStatement, DetachStatement, DropCrawlerStatement, DropIndexStatement,
+    DropSecretStatement, InstallStatement, RefreshStatement, RunCrawlerStatement,
+    ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
+pub use lower::lower_df_statement;
 pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
-pub(crate) use lower::lower_df_statement;
-pub(crate) use query_planner::BeaconQueryPlanner;
+pub use query_planner::BeaconQueryPlanner;
+
+/// The values of the caller that [`plan_sql`] needs.
+#[derive(Debug, Clone, Default)]
+pub struct PlanSqlOptions {
+    /// The plugins folder of the instance, for `INSTALL` and `UNINSTALL`.
+    pub plugins_dir: Option<std::path::PathBuf>,
+}
+
+/// Lower one SQL statement (SELECT, DDL/DML, or a beacon custom statement) to a
+/// `LogicalPlan`. The caller validates the plan before execution.
+pub async fn plan_sql(
+    session: &Arc<SessionContext>,
+    sql: &str,
+    options: &PlanSqlOptions,
+) -> anyhow::Result<LogicalPlan> {
+    match parse_beacon_statement(sql)? {
+        BeaconStatement::CreateMaterializedView(statement) => {
+            Ok(create_materialized_view_plan(statement))
+        }
+        BeaconStatement::Refresh(statement) => Ok(refresh_plan(statement)),
+        BeaconStatement::CreateCrawler(statement) => Ok(create_crawler_plan(statement)),
+        BeaconStatement::RunCrawler(statement) => Ok(run_crawler_plan(statement)),
+        BeaconStatement::DropCrawler(statement) => Ok(drop_crawler_plan(statement)),
+        BeaconStatement::ShowCrawlers => Ok(show_crawlers_plan()),
+        BeaconStatement::AnalyzeFiles(statement) => Ok(analyze_files_plan(statement)),
+        BeaconStatement::CreateIndex(statement) => Ok(create_index_plan(statement)),
+        BeaconStatement::DropIndex(statement) => Ok(drop_index_plan(statement)),
+        BeaconStatement::ShowIndexes(statement) => Ok(show_indexes_plan(statement)),
+        BeaconStatement::CompactTable(statement) => Ok(compact_table_plan(statement)),
+        BeaconStatement::Attach(statement) => attach_plan(statement),
+        BeaconStatement::Detach(statement) => Ok(detach_plan(statement)),
+        BeaconStatement::Install(statement) => {
+            Ok(install_plan(statement, options.plugins_dir.clone()))
+        }
+        BeaconStatement::Uninstall(statement) => {
+            Ok(uninstall_plan(statement, options.plugins_dir.clone()))
+        }
+        BeaconStatement::CreateSecret(statement) => create_secret_plan(statement),
+        BeaconStatement::DropSecret(statement) => Ok(drop_secret_plan(statement)),
+        BeaconStatement::ShowSecrets => Ok(show_secrets_plan()),
+        BeaconStatement::Summarize(statement) => summarize_plan(session, statement).await,
+        BeaconStatement::DFStatement(statement) => {
+            beacon_sql_parser::expression_depth::check_expression_depth(&statement)?;
+            lower_df_statement(session, *statement).await
+        }
+    }
+}
+
+// A function of its own, so the `!Send` parser is gone before the first `.await`.
+fn parse_beacon_statement(sql: &str) -> anyhow::Result<BeaconStatement> {
+    let mut parser = BeaconParser::new(sql)?;
+    parser.parse_single_statement().map_err(Into::into)
+}
 
 /// Validate a lowered query plan against the caller's privileges, just before
 /// execution — the single place permissions are enforced (rather than in the SQL
@@ -80,14 +135,14 @@ pub(crate) fn validate_query_plan(plan: &LogicalPlan, is_super_user: bool) -> an
 /// Whether `plan` produces a result set that can be exported in an output format.
 ///
 /// A requested output format wraps the plan in a `COPY TO` (see
-/// [`Output::parse`](crate::query::output::Output::parse)), which only accepts a
+/// `Output::parse` in `beacon-core`), which only accepts a
 /// row-producing input. Side-effecting / administrative statements return no rows,
 /// so they cannot be exported: standard DDL, DML (`INSERT`/`UPDATE`/`DELETE`),
 /// `COPY`, and `SET`, plus beacon's side-effecting extension nodes (materialized
 /// views, `REFRESH`, `ALTER TABLE`, copy-on-write `DELETE`/`UPDATE`, crawler/index
 /// DDL), which all expose an empty schema. Row-producing statements (`SELECT`,
 /// `SHOW CRAWLERS`, `SHOW INDEXES`, ...) do produce an exportable result set.
-pub(crate) fn plan_produces_result_set(plan: &LogicalPlan) -> bool {
+pub fn plan_produces_result_set(plan: &LogicalPlan) -> bool {
     match plan {
         LogicalPlan::Ddl(_)
         | LogicalPlan::Dml(_)
@@ -524,7 +579,7 @@ mod tests {
     use beacon_sql_parser::beacon_parser::BeaconParser;
     use beacon_sql_parser::statement::BeaconStatement;
 
-    /// Lower a beacon statement the way `Runtime::lower_sql` does for the
+    /// Lower a beacon statement the way `plan_sql` does for the
     /// non-DataFusion arms, so the tests exercise the real node shapes.
     fn beacon_plan(sql: &str) -> LogicalPlan {
         let statement = BeaconParser::new(sql)

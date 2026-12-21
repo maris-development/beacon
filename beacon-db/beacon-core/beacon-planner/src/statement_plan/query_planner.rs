@@ -25,16 +25,16 @@ use super::{logical, physical, SessionCell};
 /// them against in-memory tables rather than beacon's Iceberg/catalog backends.
 /// This planner therefore intercepts those standard nodes and builds beacon's own
 /// execution plans (planning their inputs with the default planner), and wires in
-/// [`BeaconExtensionPlanner`] for the few operations DataFusion has no logical
+/// `BeaconExtensionPlanner` for the few operations DataFusion has no logical
 /// plan for (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
 /// replacement). Everything else — `SELECT`, `COPY`, the planned inputs — is left
 /// to the default planner.
-pub(crate) struct BeaconQueryPlanner {
+pub struct BeaconQueryPlanner {
     session: SessionCell,
 }
 
 impl BeaconQueryPlanner {
-    pub(crate) fn new(session: SessionCell) -> Self {
+    pub fn new(session: SessionCell) -> Self {
         Self { session }
     }
 
