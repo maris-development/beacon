@@ -30,13 +30,13 @@ use beacon_datafusion_ext::session_cell::SessionCell;
 
 /// Applies the `implied` and `propagate` hooks to every filter.
 #[derive(Debug)]
-pub(crate) struct FunctionHooksRule {
+pub struct FunctionHooksRule {
     session: SessionCell,
 }
 
 impl FunctionHooksRule {
     /// A rule that decodes hook expressions with the functions of `session`.
-    pub(crate) fn new(session: SessionCell) -> Self {
+    pub fn new(session: SessionCell) -> Self {
         Self { session }
     }
 

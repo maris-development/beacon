@@ -1507,6 +1507,7 @@ dependencies = [
  "beacon-nd-execution",
  "beacon-nd-scan",
  "beacon-plugin-formats",
+ "beacon-plugin-loader",
  "beacon-plugin-registry",
  "beacon-plugin-sdk",
  "beacon-plugin-tables",
@@ -2105,6 +2106,29 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "beacon-plugin-loader"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "beacon-datafusion-ext",
+ "beacon-functions",
+ "beacon-plugin-formats",
+ "beacon-plugin-registry",
+ "beacon-plugin-sdk",
+ "beacon-plugin-tables",
+ "beacon-remote",
+ "beacon-sql-functions",
+ "bytes",
+ "chrono",
+ "datafusion",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

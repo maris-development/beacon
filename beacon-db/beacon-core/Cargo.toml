@@ -64,6 +64,7 @@ tracing = { workspace=true}
 beacon-common = { path = "../beacon-common" }
 beacon-catalog = { path = "beacon-catalog" }
 beacon-sql-functions = { path = "beacon-sql-functions" }
+beacon-plugin-loader = { path = "beacon-plugin-loader" }
 beacon-arrow-netcdf = { path = "../beacon-file-formats/beacon-arrow-netcdf" }
 beacon-arrow-hdf5 = { path = "../beacon-file-formats/beacon-arrow-hdf5" }
 beacon-arrow-odv = { path = "../beacon-file-formats/beacon-arrow-odv" }
