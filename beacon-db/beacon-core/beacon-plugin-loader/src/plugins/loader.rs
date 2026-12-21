@@ -27,19 +27,17 @@ use super::{
     store::{self, InstallRecord, Listing, TEMP_PREFIX},
     PluginManifest, MANIFEST_FILE,
 };
-use beacon_sql_functions::{
-    as_macro, is_built_in, plan_plugin_sql, stored_function_names,
-};
 use beacon_functions::file_formats::schema_function::SchemaTableFunc;
 use beacon_functions::file_formats::BeaconTableFunctionImpl as _;
 use beacon_plugin_formats::{
     check_formats, function_names, import_formats, install_formats, uninstall_formats,
     InstalledFormats, PluginFileFormatFactory,
 };
+use beacon_plugin_sdk::host::ffi::FFI_Host;
 use beacon_plugin_tables::{
     check_table_types, import_table_types, InstalledTableTypes, PluginHostInfo, PluginTableType,
 };
-use beacon_plugin_sdk::host::ffi::FFI_Host;
+use beacon_sql_functions::{as_macro, is_built_in, plan_plugin_sql, stored_function_names};
 use tokio::runtime::Handle;
 
 /// A plugin that passed every check and has registered nothing yet.
