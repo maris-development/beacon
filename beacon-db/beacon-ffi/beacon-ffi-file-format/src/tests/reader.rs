@@ -18,8 +18,8 @@ use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use tokio::runtime::Handle;
 
-use super::tests::{a_greater_than, batch, two_columns, unbounded_pool};
-use super::*;
+use super::{a_greater_than, batch, two_columns, unbounded_pool};
+use crate::*;
 
 extern "C" fn foreign_marker_id() -> usize {
     get_library_marker_id() + 1

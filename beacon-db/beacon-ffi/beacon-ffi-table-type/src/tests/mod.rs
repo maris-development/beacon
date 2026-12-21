@@ -27,6 +27,9 @@ use super::*;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_plan::PhysicalExpr;
 
+#[cfg(target_pointer_width = "64")]
+mod layout;
+
 #[derive(Debug)]
 enum Mode {
     Memory,

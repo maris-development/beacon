@@ -18,8 +18,8 @@ use tokio::runtime::Handle;
 
 use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
 
-use super::tests::two_columns;
-use super::*;
+use super::two_columns;
+use crate::*;
 
 extern "C" fn foreign_marker_id() -> usize {
     get_library_marker_id() + 1

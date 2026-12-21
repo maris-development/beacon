@@ -1,6 +1,6 @@
 //! The layout of ABI 8. A change here is a break: see BEACON_PLUGIN_SDK_ABI.
 
-#[path = "../tests/support/layout.rs"]
+#[path = "../../tests/support/layout.rs"]
 #[macro_use]
 mod layout;
 

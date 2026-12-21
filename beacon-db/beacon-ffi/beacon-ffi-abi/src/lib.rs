@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 mod extension;
 
 #[cfg(all(test, target_pointer_width = "64"))]
+#[path = "tests/layout.rs"]
 mod layout_tests;
 
 pub use extension::{

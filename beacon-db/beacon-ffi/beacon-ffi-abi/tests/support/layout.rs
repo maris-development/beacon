@@ -1,6 +1,6 @@
 //! The line format of the layout tests of the `beacon-ffi-*` crates.
 //!
-//! Each crate includes this file with `#[path]` in its `layout_tests` module.
+//! Each crate includes this file with `#[path]` in its `src/tests/layout.rs`.
 
 /// Appends one line to `$out`: the type, its size, its alignment and the offset of each field.
 ///

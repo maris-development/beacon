@@ -23,6 +23,11 @@ use beacon_ffi_abi::extension_id;
 
 use super::*;
 
+mod factory;
+#[cfg(target_pointer_width = "64")]
+mod layout;
+mod reader;
+
 /// A memory pool without a limit, for a request that reserves nothing.
 pub(crate) fn unbounded_pool() -> Arc<dyn MemoryPool> {
     Arc::new(UnboundedMemoryPool::default())

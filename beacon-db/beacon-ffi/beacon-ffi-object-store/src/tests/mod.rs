@@ -27,6 +27,9 @@ use beacon_ffi_abi::{FFI_EchoFunctions, extension_id};
 
 use super::*;
 
+#[cfg(target_pointer_width = "64")]
+mod layout;
+
 pub(crate) extern "C" fn foreign_marker_id() -> usize {
     get_library_marker_id() + 1
 }
