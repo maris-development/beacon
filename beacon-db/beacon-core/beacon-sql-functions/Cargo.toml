@@ -1,0 +1,24 @@
+[package]
+name = "beacon-sql-functions"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+arrow = { workspace = true }
+datafusion = { workspace = true }
+futures = { workspace = true }
+object_store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
+beacon-plugin-registry = { path = "../../beacon-plugin/beacon-plugin-registry" }
+
+[dev-dependencies]
+tokio = { workspace = true }
+# Captures the error log of a stored function that a built-in replaced.
+tracing-subscriber = { workspace = true }
