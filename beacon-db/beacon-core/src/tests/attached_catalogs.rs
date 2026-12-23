@@ -9,7 +9,7 @@ use crate::query::Query;
 use crate::runtime::test_support::test_runtime;
 use crate::runtime::Runtime;
 
-#[path = "../tests/support/counting_catalog.rs"]
+#[path = "../../tests/support/counting_catalog.rs"]
 mod counting_catalog;
 
 use counting_catalog::CountingCatalog;

@@ -10,8 +10,6 @@
 //!
 //! This crate re-exports the public modules of the lower crates at their `beacon_core::` paths.
 
-#[cfg(test)]
-mod attached_catalog_tests;
 pub mod embedded;
 pub mod metrics;
 pub mod plan_validator;
@@ -31,6 +29,8 @@ mod short_lists;
 pub(crate) use beacon_planner::statement_plan;
 mod stream_coalescer;
 pub(crate) mod system_schema;
+#[cfg(test)]
+mod tests;
 
 pub use beacon_catalog::{comments, crawler, schema_persistence, settings};
 pub(crate) use beacon_catalog::{
