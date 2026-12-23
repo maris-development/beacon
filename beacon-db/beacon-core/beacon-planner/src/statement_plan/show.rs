@@ -68,10 +68,14 @@ pub(super) async fn show_tables(
         .await?
         .context("information_schema has no table 'tables'")?;
     let plan = scan(&default, "tables", tables)?;
-    if catalog == default && schema.is_none() {
+    // DataFusion adds the rows of `information_schema` to each catalog.
+    let with_metadata = match &schema {
+        Some(schema) => schema == INFORMATION_SCHEMA,
+        None => catalog == default,
+    };
+    if with_metadata {
         return Ok(plan.build()?);
     }
-    // DataFusion adds the rows of `information_schema` to each catalog.
     let own_tables = col("table_schema").not_eq(lit(INFORMATION_SCHEMA));
     Ok(plan.filter(own_tables)?.build()?)
 }
@@ -141,10 +145,14 @@ fn only_schema(
     catalog: &str,
     schema: &str,
 ) -> anyhow::Result<Arc<dyn CatalogProvider>> {
+    let only = MemoryCatalogProvider::new();
+    // No catalog holds this schema. DataFusion adds its rows to the listing.
+    if schema == INFORMATION_SCHEMA {
+        return Ok(Arc::new(only));
+    }
     let Some(tables) = provider.schema(schema) else {
         anyhow::bail!("no schema named '{schema}' in catalog '{catalog}'");
     };
-    let only = MemoryCatalogProvider::new();
     only.register_schema(schema, tables)?;
     Ok(Arc::new(only))
 }

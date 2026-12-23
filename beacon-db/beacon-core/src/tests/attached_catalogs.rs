@@ -259,6 +259,21 @@ async fn show_tables_lists_only_the_default_catalog() {
     assert_eq!(run_sql(runtime, "SHOW TABLES").await, before);
     assert_eq!(run_sql(runtime, "SHOW TABLES FROM beacon").await, before);
     assert_eq!(lake.listings(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_tables_from_a_schema_lists_only_that_schema() {
+    let rt = test_runtime().await;
+    let runtime = &rt.runtime;
+    run_sql(runtime, "CREATE TABLE local_t (id BIGINT)").await;
+
+    for schema in ["public", "system", "information_schema"] {
+        let shown = run_sql(runtime, &format!("SHOW TABLES FROM beacon.{schema}")).await;
+        let query = format!("SELECT * FROM information_schema.tables WHERE table_schema = '{schema}'");
+        let expected = run_sql(runtime, &query).await;
+        assert!(total_rows(&expected) > 0, "{schema}");
+        assert_eq!(shown, expected, "{schema}");
+    }
     assert!(shown(runtime, "SHOW TABLES FROM beacon.public")
         .await
         .contains(&"beacon.public.local_t".to_string()));

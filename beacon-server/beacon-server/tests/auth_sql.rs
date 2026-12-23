@@ -604,6 +604,20 @@ async fn enforcement_off_allows_ungranted_reads() {
         total_rows(&result.expect("read allowed when enforce=off")),
         1
     );
+
+    // The catalog and table names stay with the super-user.
+    for sql in [
+        "SHOW TABLES",
+        "SHOW TABLES FROM beacon",
+        "SHOW TABLES FROM beacon.public",
+        "SHOW CATALOGS",
+    ] {
+        let error = ts
+            .try_sql_as(sql, AuthIdentity::empty())
+            .await
+            .expect_err("the names are for the super-user only");
+        assert!(error.to_string().contains("super-user"), "{sql}: {error}");
+    }
 }
 
 /// The metadata schemas are the super-user's, and a regular caller's catalog
