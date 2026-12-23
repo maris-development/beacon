@@ -431,6 +431,39 @@ async fn table_comments_reject_an_unknown_column_or_table() {
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn table_comments_take_a_full_table_name() {
+    let (router, harness, cfg) = app(config(false)).await;
+    let admin = admin(&cfg);
+    harness.server
+        .run_query(
+            beacon_core::query::Query::sql("CREATE TABLE obs (id BIGINT)".to_string()),
+            beacon_auth::AuthIdentity::system(),
+        )
+        .await
+        .expect("create table");
+    let body = json!({ "table": "observations", "columns": { "id": "row id" } });
+
+    let put = send(
+        &router,
+        json_req("PUT", "/api/admin/table-comments/beacon.public.obs", body.clone(), Some(&admin)),
+    )
+    .await;
+    assert_eq!(put.status, StatusCode::OK);
+    for name in ["obs", "public.obs", "beacon.public.obs", "%22beacon%22.%22public%22.%22obs%22"] {
+        let uri = format!("/api/admin/table-comments/{name}");
+        let got = send(&router, req("GET", &uri, Some(&admin), Body::empty())).await;
+        assert_eq!(json(&got.body), body, "{name}");
+    }
+    for name in ["lake.public.obs", "a.b.c.d"] {
+        let uri = format!("/api/admin/table-comments/{name}");
+        let got = send(&router, req("GET", &uri, Some(&admin), Body::empty())).await;
+        assert_eq!(got.status, StatusCode::NOT_FOUND, "{name}");
+        let deleted = send(&router, req("DELETE", &uri, Some(&admin), Body::empty())).await;
+        assert_eq!(deleted.status, StatusCode::BAD_REQUEST, "{name}");
+    }
+}
+
 // --------------------------------------------------------------------------
 // Chunked-upload abort
 // --------------------------------------------------------------------------

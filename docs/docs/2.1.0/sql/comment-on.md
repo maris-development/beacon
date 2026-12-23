@@ -6,7 +6,7 @@ description: COMMENT ON TABLE and COMMENT ON COLUMN add metadata to a table or a
 
 Use a comment to add metadata to a table or to a column. A comment is free text. It can give a
 description, a unit, a source, a license or a contact. A comment changes neither the data nor the
-schema. Beacon stores the comment with the table, so it survives a restart.
+schema. Beacon stores the comments in its own database, so they survive a restart.
 
 ```sql
 COMMENT ON TABLE ctd IS 'CTD casts in the North Sea, 2024. Source: RV Pelagia. License: CC-BY 4.0';
@@ -33,6 +33,7 @@ COMMENT [IF EXISTS] ON COLUMN <table_name>.<column_name> IS '<text>' | NULL
 - Each table and each column has one comment. A new comment replaces the old comment.
 - `IS NULL` deletes the comment. An empty text `''` also deletes it.
 - `IF EXISTS` gives no error when the table does not exist.
+- `<table_name>` can be a full name, such as `lake.public.ctd`.
 - `COMMENT ON COLUMN` checks that the column exists. An unknown column gives an error, such as
   `column 'temp' does not exist in the table schema`.
 
@@ -46,9 +47,30 @@ Only the super-user can set a comment. Send the statement over any SQL interface
 | External table | Yes |
 | Managed table | Yes |
 | View and materialized view | Yes. Use `COMMENT ON TABLE` for the view. |
-| `information_schema`, `beacon.system` and an attached catalog | No |
+| Table of an [attached catalog](/docs/2.1.0/data-sources/attach) | Yes. See [Comments on an attached table](#comments-on-an-attached-table). |
+| `information_schema` and `beacon.system` | No |
 
-Only tables in the default schema `beacon.public` take comments.
+### Comments on an attached table
+
+Use the full name of the table:
+
+```sql
+COMMENT ON TABLE lake.public.obs IS 'Observations of the lake sensors';
+COMMENT ON COLUMN lake.public.obs.depth IS 'Depth in meters';
+```
+
+- The comment stays in your Beacon. Beacon writes nothing to the remote server.
+- Your comment replaces the comment of the remote table in the schema. Without a comment of your
+  own, the comment of the remote table shows.
+- The comments stay after `DETACH` and after a restart. They belong to the catalog name, so they
+  apply again to the next catalog with that name.
+- To delete the comments of a catalog that is gone, use `IS NULL` with the full name. The table does
+  not have to exist:
+
+```sql
+COMMENT ON TABLE lake.public.obs IS NULL;
+COMMENT ON COLUMN lake.public.obs.depth IS NULL;
+```
 
 ## Write useful comments
 
@@ -144,6 +166,8 @@ The super-user can list every comment:
 SELECT table_name, column_name, comment FROM beacon.system.comments;
 ```
 
+The columns `table_catalog` and `table_schema` give the rest of the table name.
+
 After the statements on this page, the result is:
 
 ```text
@@ -158,7 +182,7 @@ After the statements on this page, the result is:
 ```
 
 `column_name` is `NULL` for a table comment. This table also shows the comment of a column that no
-longer exists.
+longer exists, and the comments of a detached catalog.
 
 ### Over MCP <Badge type="warning" text="beta" />
 
@@ -190,7 +214,7 @@ no longer exists.
 |---|---|
 | `ALTER TABLE ... RENAME COLUMN a TO b` | The comment of `a` moves to `b`. |
 | `ALTER TABLE ... DROP COLUMN a` | Beacon deletes the comment of `a`. |
-| `DROP TABLE` | Beacon deletes all comments of the table. |
+| `DROP TABLE` and `DROP VIEW` | Beacon deletes all comments of the table or view. |
 | `REFRESH` of a materialized view | The comments stay. |
 
 A file of an external table can add or delete a column. Beacon then ignores the comment of the
@@ -219,6 +243,14 @@ comments to another table, or to keep them in a file under version control:
 
 `PUT` checks each column before it writes. An unknown column gives `400 Bad Request` and changes
 nothing.
+
+`{table}` can be a full name, such as `lake.public.obs`. `DELETE` also works for a table of a
+detached catalog.
+
+## Upgrade from 2.1.0 or earlier
+
+Beacon does not take over the comments of 2.1.0 or earlier. Run your `COMMENT ON` statements again
+after the upgrade. To save the comments, query `beacon.system.comments` before the upgrade.
 
 ## Replace presets with views
 

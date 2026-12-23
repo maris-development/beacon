@@ -39,9 +39,21 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   catalogs. `SHOW TABLES FROM lake` lists the tables of one catalog, and `SHOW TABLES FROM lake.public`
   lists the tables of one schema. See
   [List catalogs and tables](docs/docs/2.1.0/data-sources/attach.md#list-catalogs-and-tables).
+- **Comments on the tables of an attached catalog.** `COMMENT ON TABLE lake.public.obs` and
+  `COMMENT ON COLUMN lake.public.obs.depth` work. The comment stays in the local Beacon and replaces
+  the comment of the remote table. It stays after a `DETACH` and a restart. `COMMENT ON ... IS NULL`
+  also deletes the comments of a table that no longer exists. The
+  `/api/admin/table-comments/{table}` routes take a full table name. See
+  [Comments on an attached table](docs/docs/2.1.0/sql/comment-on.md#comments-on-an-attached-table).
+  ([#801](https://github.com/maris-development/beacon/issues/801))
 
 ### Changed
 
+- **Comments are in one internal table.** Beacon keeps all comments in `__beacon_comments`. It
+  does not take over the comments of 2.1.0 or earlier, so run your `COMMENT ON` statements again
+  after the upgrade. `beacon.system.comments` has the new first columns `table_catalog` and
+  `table_schema`.
+  ([#801](https://github.com/maris-development/beacon/issues/801))
 - **Short errors and plans for wide tables.** An unknown column in a query on an input with more
   than 20 columns gives a short error. The error shows the unknown name, at most 5 near names and
   the column count. Before, the error showed each column name. `EXPLAIN`, `EXPLAIN ANALYZE`,
