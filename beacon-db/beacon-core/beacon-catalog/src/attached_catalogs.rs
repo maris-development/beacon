@@ -60,6 +60,7 @@ pub fn detach_catalog(session: &SessionContext, name: &str) -> anyhow::Result<bo
         "the default catalog '{name}' cannot be detached"
     );
     let list = session.state().catalog_list().clone();
+    // TODO: DataFusion 56 has `CatalogProviderList::deregister_catalog`, which needs no downcast.
     Ok(catalogs(&list)?.catalogs.remove(name).is_some())
 }
 

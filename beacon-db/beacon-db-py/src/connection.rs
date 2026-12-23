@@ -344,8 +344,6 @@ impl Connection {
     /// remote requires them, are either a bearer `token`, a `username`/`password` pair, or the name
     /// of a stored `TYPE BEACON` `secret` — exactly one of these. The remote is contacted now — its
     /// schemas and tables are enumerated — so an unreachable or unauthorized endpoint raises here.
-    ///
-    /// The name `beacon` and a name in use raise too. Call `detach` first to attach a name again.
     #[pyo3(signature = (name, url, *, token=None, username=None, password=None, secret=None, tls=false))]
     #[allow(clippy::too_many_arguments)]
     fn attach(
@@ -381,14 +379,13 @@ impl Connection {
         .map_err(map_engine_error)
     }
 
-    /// Detaches an attached catalog. Returns `True` if it was attached. The default catalog
-    /// `beacon` raises.
+    /// Detaches a catalog attached with [`Self::attach`]. Returns `True` if it was attached.
     fn detach(&self, name: &str) -> PyResult<bool> {
         self.require_writer()?;
         self.database()?.detach(name).map_err(map_engine_error)
     }
 
-    /// The names of the attached catalogs, sorted.
+    /// The names of the remote Beacon instances currently attached as catalogs.
     fn attached(&self) -> PyResult<Vec<String>> {
         Ok(self.database()?.attached_catalogs())
     }
