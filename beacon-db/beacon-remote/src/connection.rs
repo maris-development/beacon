@@ -8,6 +8,9 @@ use base64::Engine as _;
 use futures::TryStreamExt as _;
 use tonic::transport::{Channel, Endpoint};
 
+/// The default catalog of each Beacon server.
+const REMOTE_DEFAULT_CATALOG: &str = "beacon";
+
 /// How a remote-Beacon connection authenticates to the remote's Flight SQL server.
 ///
 /// The remote accepts either form directly in the `authorization` header: a Beacon-issued bearer
@@ -133,7 +136,10 @@ impl RemoteConnection {
         drain(&mut client, info).await
     }
 
-    /// List the remote's tables through Flight SQL's `GetTables` metadata command.
+    /// List the remote's own tables through Flight SQL's `GetTables` metadata command.
+    ///
+    /// The list leaves out the catalogs that the remote has attached itself. The queries name a
+    /// table as `schema.table`, which the remote resolves in its default catalog.
     ///
     /// The supported way to enumerate a remote: the remote answers from its own catalog, filtered
     /// to what the credential this connection carries is allowed to see. Reading its
@@ -143,7 +149,7 @@ impl RemoteConnection {
         let mut client = self.connect().await?;
         let info = client
             .get_tables(arrow_flight::sql::CommandGetTables {
-                catalog: None,
+                catalog: Some(REMOTE_DEFAULT_CATALOG.to_string()),
                 db_schema_filter_pattern: None,
                 table_name_filter_pattern: None,
                 table_types: Vec::new(),

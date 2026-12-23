@@ -112,8 +112,8 @@ method. A new function appears without a client update. Each reader returns a la
 
 | Method | Description |
 | --- | --- |
-| `attach(name, url, *, token=None, username=None, password=None, secret=None, tls=False)` | Mirror the catalog of a remote Beacon server under `name`. You can then query every remote table as `name.schema.table`. You can also join it against local data. Beacon contacts the remote server at once. A bad endpoint therefore fails here, not at the first query. `secret=` names a `TYPE BEACON` secret instead of inline credentials. |
-| `detach(name)` | Remove the attached catalog. Returns `True` if it existed. |
+| `attach(name, url, *, token=None, username=None, password=None, secret=None, tls=False)` | Mirror the catalog of a remote Beacon server under `name`. You can then query every remote table as `name.schema.table`. You can also join it against local data. Beacon contacts the remote server at once. A bad endpoint therefore fails here, not at the first query. The name `beacon` and a name in use also fail. `secret=` names a `TYPE BEACON` secret instead of inline credentials. |
+| `detach(name)` | Remove the attached catalog. Returns `True` if it existed. The default catalog `beacon` gives an error. |
 | `attached()` | The names of the attached catalogs. |
 
 ### Engine extras

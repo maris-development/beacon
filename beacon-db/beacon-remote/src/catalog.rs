@@ -5,9 +5,9 @@
 //! demand. Because every table shares one endpoint (compute context), the federation optimizer
 //! pushes joins and aggregates *between* remote tables down to the remote, not just single scans.
 //!
-//! The listing is a snapshot taken at attach time; re-attach to pick up tables created on the
-//! remote afterward. Each table's schema and provider are resolved lazily on first access and
-//! cached.
+//! The listing is a snapshot taken at attach time; detach and attach again to pick up tables
+//! created on the remote afterward. Each table's schema and provider are resolved lazily on first
+//! access and cached.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

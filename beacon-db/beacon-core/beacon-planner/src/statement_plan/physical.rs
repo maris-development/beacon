@@ -460,7 +460,7 @@ side_effect_exec!(DetachExec, "DetachExec", |exec: &DetachExec| {
     let session = upgrade_session(&exec.session)?;
     let name = exec.name.clone();
     Ok(side_effect_stream(async move {
-        actions::detach_remote(&session, &name)
+        actions::detach(&session, &name)
             .await
             .map_err(to_df_err)
     }))

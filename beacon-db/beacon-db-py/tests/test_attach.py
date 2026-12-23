@@ -56,7 +56,7 @@ def test_sql_attach_is_reachable_and_fails_clearly_when_unreachable(con):
 
 
 def test_sql_detach_of_an_unattached_name_errors(con):
-    # SQL DETACH is strict: a name that is not an attached remote catalog is a clear error.
+    # SQL DETACH is strict: a name that is not an attached catalog is a clear error.
     with pytest.raises(beacondb.Error):
         con.execute("DETACH nope")
 
@@ -76,3 +76,12 @@ def test_sql_attach_username_requires_password(con):
     # The same credential validation applies to the SQL WITH (...) form.
     with pytest.raises(beacondb.Error, match="password"):
         con.execute("ATTACH 'beacon://127.0.0.1:1' AS r WITH ('username' 'u')")
+
+
+def test_the_default_catalog_cannot_be_attached_or_detached(con):
+    # The name check runs before the connect, so the closed port gives no connect error.
+    with pytest.raises(beacondb.Error, match="reserved for the default catalog"):
+        con.attach("beacon", "beacon://127.0.0.1:1")
+    with pytest.raises(beacondb.Error, match="cannot be detached"):
+        con.detach("beacon")
+    assert con.sql("SELECT 1").fetchall() == [(1,)]

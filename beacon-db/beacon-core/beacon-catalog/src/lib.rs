@@ -5,6 +5,7 @@
 //! settings. It is the bottom layer of the `beacon-core` stack. It does not
 //! plan or run a statement.
 
+pub mod attached_catalogs;
 pub mod comments;
 pub mod crawler;
 pub mod metadata_names;

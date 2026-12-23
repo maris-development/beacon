@@ -63,9 +63,18 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   with an older SDK ABI. Plugin test code that implements `HostApi` must add `memory_pool`, and
   code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
   ([#710](https://github.com/maris-development/beacon/issues/710))
+- **`ATTACH` never replaces a catalog.** `ATTACH` with a name in use fails, and `ATTACH ... AS beacon`
+  fails too. Before, both replaced the catalog. To see new remote tables, run `DETACH` and then
+  `ATTACH`. A name holds only letters, digits, `_` and `-`. See
+  [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
+- **The default catalog is fixed.** `SET` and `RESET` of `datafusion.catalog.default_catalog` fail.
+  `DETACH beacon` stays an error. In Python, `detach("beacon")` raises instead of `False`.
 
 ### Fixed
 
+- **`DETACH` removes the catalog.** The name stayed as an empty catalog in the listings.
+- **`ATTACH` lists only the tables of the remote itself.** For a remote with an attached
+  catalog of its own, the table `lake.public.obs` of that remote showed as its `public.obs`.
 - **The catalog listings check an attached table under its full name.** `GET /api/catalogs` and the
   metadata commands of Flight SQL checked `public.obs` for the table `lake.public.obs`. A grant on
   the local table then showed the attached table, and a grant on `lake.public.obs` did not show it.

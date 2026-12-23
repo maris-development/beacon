@@ -368,6 +368,40 @@ async fn sql_attach_and_detach_a_remote_catalog() {
     server.handle.abort();
 }
 
+/// The outer server has an attached catalog of its own. A `schema.table` name on the outer server
+/// always means its own table, so the mirror must not list the tables of the inner server.
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_lists_only_the_tables_of_the_remote_itself() {
+    let inner = spawn_server(true).await;
+    run_sql_rows(&inner.harness.server, "CREATE TABLE inner_t (id BIGINT)").await;
+    let outer = spawn_server(true).await;
+    run_sql_rows(&outer.harness.server, "CREATE TABLE outer_t (id BIGINT)").await;
+    let attach_inner = format!("ATTACH 'beacon://127.0.0.1:{}' AS lake", inner.addr.port());
+    run_sql_rows(&outer.harness.server, &attach_inner).await;
+
+    let local = open_local().await;
+    let attach_outer = format!("ATTACH 'beacon://127.0.0.1:{}' AS remote", outer.addr.port());
+    run_local(&local, &attach_outer).await;
+
+    let batches = run_local(
+        &local,
+        "SELECT table_name FROM information_schema.tables \
+         WHERE table_catalog = 'remote' AND table_schema = 'public' ORDER BY table_name",
+    )
+    .await;
+    let mut names = Vec::new();
+    for batch in &batches {
+        for name in batch.column(0).as_string::<i32>().iter().flatten() {
+            names.push(name.to_string());
+        }
+    }
+    // Each server has the table `default`.
+    assert_eq!(names, ["default", "outer_t"]);
+
+    inner.handle.abort();
+    outer.handle.abort();
+}
+
 /// Attaching a remote that requires authentication: username/password (HTTP Basic) authenticates
 /// and lets the catalog resolve, while an anonymous attach is refused. Proves the `RemoteCredential`
 /// path end to end against a server with anonymous access disabled.

@@ -133,6 +133,9 @@ each scan and matches each file against the rules:
   Read the allowed folders by name instead.
 - **A read of a table** needs a grant on the table only. Path rules do not apply to a table or to
   a view. They apply to the read functions and to file sources in a query.
+- **An attached table needs its full name.** Write `GRANT SELECT ON TABLE lake.public.obs`. A grant
+  on `public.obs` covers only the local table. The grant stays after `DETACH lake`, and it applies to
+  the next catalog with the name `lake`.
 - **A deny matches a path in any case.** A disk that ignores case reads `SECRET/x` from
   `secret/x`, so a deny on `secret/**` also stops `SECRET/x`. A grant matches in its own case.
 - **A read function with a URL scheme is for the super-user only.** `read_parquet('s3://other/x')`

@@ -7,7 +7,7 @@
 pub mod statement_plan;
 
 use beacon_catalog::{
-    comments, crawler, metadata_names, name_rule, remote_catalog, schema_persistence,
-    secret_persistence, table_name,
+    attached_catalogs, comments, crawler, metadata_names, name_rule, remote_catalog,
+    schema_persistence, secret_persistence, table_name,
 };
 use beacon_plugin_loader::plugins;

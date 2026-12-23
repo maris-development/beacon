@@ -36,6 +36,20 @@ DETACH lake;
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
+- The snapshot holds the tables of the remote itself. It leaves out each catalog that the remote
+  attached.
+
+### Rules for the name
+
+- Use only letters, digits, `_` and `-`.
+- Put a name with `-`, or a name that starts with a digit, in double quotes.
+- The name cannot be `beacon`, in any case. That is the default catalog.
+- The name cannot be in use. Run `DETACH` first.
+
+### The default catalog stays `beacon`
+
+A table name without a catalog always means a table of `beacon`. You cannot detach `beacon`.
+`SET datafusion.catalog.default_catalog` and `RESET datafusion.catalog.default_catalog` fail.
 
 ## How queries federate
 
@@ -53,7 +67,13 @@ DETACH lake;
 ```
 
 `DETACH` removes the mirrored catalog from the local session. It changes nothing on the remote
-server.
+server. A query that runs at that moment continues to its end.
+
+- **To see new remote tables**, run `DETACH` and then `ATTACH`. A second `ATTACH` with the same name
+  fails.
+- **An attached catalog does not survive a restart.** Run `ATTACH` again after a restart.
+- **A grant stays after `DETACH`.** A grant on `lake.public.obs` applies again to the next catalog
+  with the name `lake`. See [Access control](/docs/2.1.0/security/access-control).
 
 ## From a client
 
