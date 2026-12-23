@@ -16,6 +16,7 @@ use arrow::array::{Array, StringArray};
 use async_trait::async_trait;
 use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::catalog::TableProvider;
+use datafusion::datasource::TableType;
 use datafusion::error::{DataFusionError, Result as DFResult};
 use datafusion_federation::sql::{RemoteTableRef, SQLFederationProvider, SQLTable, SQLTableSource};
 use datafusion_federation::FederatedTableProviderAdaptor;
@@ -130,6 +131,14 @@ impl SchemaProvider for RemoteSchemaProvider {
             .insert(name.to_string(), Arc::clone(&provider));
         Ok(Some(provider))
     }
+
+    // The default loads the table, which contacts the remote.
+    async fn table_type(&self, name: &str) -> DFResult<Option<TableType>> {
+        if self.table_exist(name) {
+            return Ok(Some(TableType::Base));
+        }
+        Ok(None)
+    }
 }
 
 /// Build a federated provider for one remote table (`schema.table`), resolving its schema from the
@@ -240,5 +249,18 @@ mod tests {
         assert!(!public.table_exist("missing"));
 
         assert!(catalog.schema("nope").is_none());
+    }
+
+    /// Port 1 refuses each connection, so a request makes this test fail.
+    #[tokio::test]
+    async fn the_table_type_needs_no_request() {
+        let catalog = RemoteCatalogProvider::from_listing(
+            RemoteConnection::new("http://127.0.0.1:1".to_string()),
+            listing(),
+        );
+        let public = catalog.schema("public").expect("public schema exists");
+
+        assert_eq!(public.table_type("obs").await.unwrap(), Some(TableType::Base));
+        assert_eq!(public.table_type("missing").await.unwrap(), None);
     }
 }

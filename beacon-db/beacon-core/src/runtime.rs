@@ -562,13 +562,17 @@ impl Runtime {
                     .column_by_name(name)
                     .map(|array| array.as_string::<i32>())
             };
-            let (Some(schemas), Some(names)) = (column("table_schema"), column("table_name"))
-            else {
+            let (Some(catalogs), Some(schemas), Some(names)) = (
+                column("table_catalog"),
+                column("table_schema"),
+                column("table_name"),
+            ) else {
                 anyhow::bail!("information_schema.tables is missing an expected column");
             };
             let mask: arrow::array::BooleanArray = (0..batch.num_rows())
                 .map(|row| {
-                    let reference = datafusion::common::TableReference::partial(
+                    let reference = datafusion::common::TableReference::full(
+                        catalogs.value(row),
                         schemas.value(row),
                         names.value(row),
                     );
@@ -786,7 +790,7 @@ impl Runtime {
 }
 
 #[cfg(test)]
-mod test_support {
+pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
 
     use beacon_datafusion_ext::listing_factory::RootStore;

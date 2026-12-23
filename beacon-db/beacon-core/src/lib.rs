@@ -29,6 +29,8 @@ mod short_lists;
 pub(crate) use beacon_planner::statement_plan;
 mod stream_coalescer;
 pub(crate) mod system_schema;
+#[cfg(test)]
+mod tests;
 
 pub use beacon_catalog::{comments, crawler, schema_persistence, settings};
 pub(crate) use beacon_catalog::{
