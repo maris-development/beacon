@@ -2,8 +2,11 @@ use crate::common;
 
 use std::{net::SocketAddr, time::Duration};
 
+use arrow::array::AsArray;
+use arrow::datatypes::Schema;
 use arrow_flight::sql::{CommandGetDbSchemas, CommandGetTables};
 use arrow_flight::sql::client::FlightSqlServiceClient;
+use arrow_flight::IpcMessage;
 use futures::TryStreamExt;
 use tonic::transport::{Channel, Endpoint, Server};
 
@@ -1096,7 +1099,7 @@ async fn get_tables_metadata_includes_a_created_table() {
         .get_tables(CommandGetTables {
             catalog: None,
             db_schema_filter_pattern: None,
-            table_name_filter_pattern: None,
+            table_name_filter_pattern: Some(table.clone()),
             table_types: vec![],
             include_schema: true,
         })
@@ -1117,6 +1120,13 @@ async fn get_tables_metadata_includes_a_created_table() {
         rendered.contains(&table),
         "get_tables should list the created table `{table}`, got:\n{rendered}"
     );
+    let schemas = batches[0]
+        .column_by_name("table_schema")
+        .expect("a table_schema column")
+        .as_binary::<i32>();
+    let message = IpcMessage(schemas.value(0).to_vec().into());
+    let schema = Schema::try_from(message).expect("a valid schema message");
+    assert_eq!(schema.field(0).name(), "a");
 
     run_sql_rows(runtime, &format!("DROP TABLE {table}")).await;
     server.handle.abort();
