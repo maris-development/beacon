@@ -1,15 +1,20 @@
-//! Remote Beacon catalogs: attach, detach and list.
+//! The attach of a remote Beacon as a catalog.
 //!
-//! The embedded API and the SQL `ATTACH` and `DETACH` statements share these
-//! functions, so both register the same catalog provider.
+//! The embedded API and the SQL `ATTACH` statement share this function, so both register the same
+//! catalog provider.
 
 use std::sync::Arc;
+
+use crate::attached_catalogs::{attach_catalog, check_catalog_name};
 
 /// Attach a remote Beacon as a catalog named `name` on `session_ctx`.
 ///
 /// Shared by `Database::attach_remote` (the embedded API) and the SQL `ATTACH` statement, so both
-/// register the identical [`RemoteCatalogProvider`](beacon_remote::RemoteCatalogProvider)
-/// and are observed the same way by [`attached_remote_catalogs`].
+/// register the identical [`RemoteCatalogProvider`](beacon_remote::RemoteCatalogProvider).
+///
+/// # Errors
+///
+/// Returns an error when the name is not free or not valid, or when the remote does not answer.
 pub async fn attach_remote_catalog(
     session_ctx: &datafusion::prelude::SessionContext,
     name: &str,
@@ -17,56 +22,12 @@ pub async fn attach_remote_catalog(
     credential: beacon_remote::RemoteCredential,
     tls: bool,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(!name.trim().is_empty(), "attach name must not be empty");
+    // Check the name first, so a bad name fails without a connect.
+    check_catalog_name(session_ctx, name)?;
     let endpoint = normalize_remote_endpoint(url, tls)?;
     let connection = beacon_remote::RemoteConnection::with_credential(endpoint, credential);
     let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
-    session_ctx.register_catalog(name.to_string(), Arc::new(catalog));
-    Ok(())
-}
-
-/// Detach a remote catalog by shadowing it with an empty one (DataFusion cannot deregister a
-/// catalog). Returns whether a *remote* catalog was attached under that name — detaching a
-/// non-remote catalog (e.g. `beacon`) is refused by returning `false`.
-pub fn detach_remote_catalog(
-    session_ctx: &datafusion::prelude::SessionContext,
-    name: &str,
-) -> anyhow::Result<bool> {
-    if !is_remote_catalog(session_ctx, name) {
-        return Ok(false);
-    }
-    session_ctx.register_catalog(
-        name.to_string(),
-        Arc::new(datafusion::catalog::MemoryCatalogProvider::new()),
-    );
-    Ok(true)
-}
-
-/// The names of the remote Beacon catalogs currently attached — derived from the session's
-/// registered catalogs (those that are a `RemoteCatalogProvider`), so it is a single source of
-/// truth shared by the embedded API and SQL `ATTACH`.
-pub fn attached_remote_catalogs(
-    session_ctx: &datafusion::prelude::SessionContext,
-) -> Vec<String> {
-    let mut names: Vec<String> = session_ctx
-        .catalog_names()
-        .into_iter()
-        .filter(|name| is_remote_catalog(session_ctx, name))
-        .collect();
-    names.sort();
-    names
-}
-
-/// Whether the catalog registered under `name` is a remote-Beacon catalog.
-fn is_remote_catalog(session_ctx: &datafusion::prelude::SessionContext, name: &str) -> bool {
-    session_ctx
-        .catalog(name)
-        .map(|catalog| {
-            catalog
-                .downcast_ref::<beacon_remote::RemoteCatalogProvider>()
-                .is_some()
-        })
-        .unwrap_or(false)
+    attach_catalog(session_ctx, name, Arc::new(catalog))
 }
 
 /// Normalize an attach URL into a tonic gRPC endpoint (`http(s)://host:port`).

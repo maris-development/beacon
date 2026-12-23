@@ -37,8 +37,11 @@ only the answer.
 
 `attach` contacts the remote server at once. It lists the schemas and tables. An unreachable or
 unauthorized endpoint therefore fails at that moment, not at the first query. The list is a
-snapshot. Attach again to get the tables that the remote server creates later. Beacon resolves the
-schema of each table at the first use.
+snapshot. To get the tables that the remote server creates later, call `detach` and then `attach`.
+Beacon resolves the schema of each table at the first use.
+
+The name cannot be `beacon` or a name in use. Use only letters, digits, `_` and `-`. An
+attach is not stored in `beacon.db`. Call `attach` again in the next session.
 
 ## Credentials
 

@@ -34,7 +34,7 @@ mod tests;
 
 pub use beacon_catalog::{comments, crawler, schema_persistence, settings};
 pub(crate) use beacon_catalog::{
-    metadata_names, name_rule, remote_catalog, secret_persistence, table_name,
+    attached_catalogs, metadata_names, name_rule, remote_catalog, secret_persistence, table_name,
 };
 
 /// The building block of a `beacon.system` table, for

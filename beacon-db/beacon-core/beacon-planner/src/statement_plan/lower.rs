@@ -29,7 +29,7 @@ use datafusion::{
     datasource::provider_as_source,
     logical_expr::{
         dml::CopyTo, not, when, DdlStatement, DmlStatement, DropFunction, Expr, Extension, Filter,
-        LogicalPlan, LogicalPlanBuilder, WriteOp,
+        LogicalPlan, LogicalPlanBuilder, Statement, WriteOp,
     },
     prelude::{lit, SessionContext},
     sql::{
@@ -201,7 +201,24 @@ pub async fn lower_df_statement(
     let factory = state.config().get_extension::<ListingFactory>();
     let plan = state.statement_to_plan(statement).await?;
     refuse_nested_describe(&plan)?;
+    refuse_default_catalog_change(&plan)?;
     rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
+}
+
+/// Refuses `SET` and `RESET` of the default catalog.
+///
+/// `DETACH`, the grants and the short table names depend on a default catalog that stays the same.
+fn refuse_default_catalog_change(plan: &LogicalPlan) -> anyhow::Result<()> {
+    let variable = match plan {
+        LogicalPlan::Statement(Statement::SetVariable(set)) => &set.variable,
+        LogicalPlan::Statement(Statement::ResetVariable(reset)) => &reset.variable,
+        _ => return Ok(()),
+    };
+    anyhow::ensure!(
+        !variable.eq_ignore_ascii_case("datafusion.catalog.default_catalog"),
+        "the default catalog cannot be changed"
+    );
+    Ok(())
 }
 
 /// Refuses a `DESCRIBE` inside another statement, such as `EXPLAIN DESCRIBE t`.

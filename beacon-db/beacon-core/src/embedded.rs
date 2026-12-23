@@ -20,12 +20,11 @@ use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
 use datafusion::scalar::ScalarValue;
 use tokio::runtime::Handle;
 
+use crate::attached_catalogs;
 use crate::crawler::CrawlerConfig;
 use crate::query::Query;
 use crate::query_result::QueryResult;
-use crate::remote_catalog::{
-    attach_remote_catalog, attached_remote_catalogs, detach_remote_catalog,
-};
+use crate::remote_catalog::attach_remote_catalog;
 use crate::runtime::Runtime;
 use crate::runtime_builder::RuntimeBuilder;
 use crate::schema_persistence::PersistentSchemaProvider;
@@ -396,15 +395,18 @@ impl Database {
         attach_remote_catalog(&self.runtime.session_ctx, name, url, credential, tls).await
     }
 
-    /// Detach a previously [`attach_remote`](Self::attach_remote)ed catalog. Returns whether one
-    /// was attached under that name.
+    /// Detach an attached catalog. Returns whether one was attached under that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for the default catalog.
     pub fn detach(&self, name: &str) -> anyhow::Result<bool> {
-        detach_remote_catalog(&self.runtime.session_ctx, name)
+        attached_catalogs::detach_catalog(&self.runtime.session_ctx, name)
     }
 
-    /// The names of the remote Beacon instances currently attached as catalogs.
+    /// The names of the attached catalogs, sorted.
     pub fn attached_catalogs(&self) -> Vec<String> {
-        attached_remote_catalogs(&self.runtime.session_ctx)
+        attached_catalogs::attached_catalogs(&self.runtime.session_ctx)
     }
 
     /// Resolve a stored `TYPE BEACON` secret into a remote credential, for
