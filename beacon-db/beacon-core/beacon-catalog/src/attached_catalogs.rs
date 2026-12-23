@@ -77,7 +77,8 @@ pub fn attached_catalogs(session: &SessionContext) -> Vec<String> {
     names
 }
 
-fn default_catalog(session: &SessionContext) -> String {
+/// The name of the default catalog.
+pub fn default_catalog(session: &SessionContext) -> String {
     session
         .copied_config()
         .options()

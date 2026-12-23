@@ -637,6 +637,9 @@ async fn metadata_schemas_are_super_user_only_and_listings_are_role_filtered() {
     for sql in [
         "SELECT table_name FROM information_schema.tables",
         "SHOW TABLES",
+        "SHOW TABLES FROM beacon",
+        "SHOW TABLES FROM beacon.public",
+        "SHOW CATALOGS",
         "SELECT count(*) FROM beacon.system.query_metrics",
     ] {
         let err = ts

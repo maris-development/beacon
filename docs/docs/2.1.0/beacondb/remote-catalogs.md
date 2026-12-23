@@ -23,6 +23,7 @@ con.sql("SELECT platform, avg(temperature) AS t "
 # join LOCAL data against a REMOTE table in one statement
 con.sql("SELECT l.*, r.temp FROM local_tbl l JOIN lake.public.ctd r ON l.id = r.id").df()
 
+con.sql("SHOW TABLES FROM lake").df()   # the tables of one catalog
 con.attached()        # ['lake']
 con.detach("lake")    # True
 ```

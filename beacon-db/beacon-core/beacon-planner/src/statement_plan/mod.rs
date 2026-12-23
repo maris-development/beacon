@@ -22,6 +22,7 @@ pub(crate) mod materialized_view;
 mod physical;
 mod plan_facts;
 mod query_planner;
+mod show;
 
 use std::collections::HashMap;
 use std::sync::Arc;

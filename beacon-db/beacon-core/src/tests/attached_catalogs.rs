@@ -209,3 +209,118 @@ async fn detach_removes_the_listing_and_keeps_an_open_stream() {
     .await;
     assert_eq!(total_rows(&listing), 0);
 }
+
+/// The `catalog.schema.table` names that a `SHOW TABLES` statement returns, sorted.
+///
+/// It leaves out the rows of `information_schema`.
+async fn shown(runtime: &Runtime, sql: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for batch in &run_sql(runtime, sql).await {
+        let catalogs = batch.column(0).as_string::<i32>();
+        let schemas = batch.column(1).as_string::<i32>();
+        let tables = batch.column(2).as_string::<i32>();
+        for row in 0..batch.num_rows() {
+            if schemas.value(row) != "information_schema" {
+                names.push(format!(
+                    "{}.{}.{}",
+                    catalogs.value(row),
+                    schemas.value(row),
+                    tables.value(row)
+                ));
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+/// The texts of the first column, in the order of the result.
+async fn first_column(runtime: &Runtime, sql: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    for batch in &run_sql(runtime, sql).await {
+        for text in batch.column(0).as_string::<i32>().iter().flatten() {
+            texts.push(text.to_string());
+        }
+    }
+    texts
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_tables_lists_only_the_default_catalog() {
+    let rt = test_runtime().await;
+    let runtime = &rt.runtime;
+    run_sql(runtime, "CREATE TABLE local_t (id BIGINT)").await;
+    let before = run_sql(runtime, "SHOW TABLES").await;
+    assert!(total_rows(&before) > 0);
+    let lake = CountingCatalog::new();
+    attach_catalog(&runtime.session_ctx, "lake", lake.clone()).unwrap();
+
+    // The attach changes no row and no column of the local listing.
+    assert_eq!(run_sql(runtime, "SHOW TABLES").await, before);
+    assert_eq!(run_sql(runtime, "SHOW TABLES FROM beacon").await, before);
+    assert_eq!(lake.listings(), 0);
+    assert!(shown(runtime, "SHOW TABLES FROM beacon.public")
+        .await
+        .contains(&"beacon.public.local_t".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_tables_from_lists_one_attached_catalog() {
+    let rt = test_runtime().await;
+    let runtime = &rt.runtime;
+    let lake = CountingCatalog::new();
+    let other = CountingCatalog::new();
+    attach_catalog(&runtime.session_ctx, "lake", lake.clone()).unwrap();
+    attach_catalog(&runtime.session_ctx, "my-lake", other.clone()).unwrap();
+
+    let tables = ["lake.public.Mixed", "lake.public.obs"];
+    for sql in [
+        "SHOW TABLES FROM lake",
+        "SHOW TABLES IN lake",
+        "SHOW TABLES FROM lake.public",
+    ] {
+        assert_eq!(shown(runtime, sql).await, tables, "{sql}");
+        // An attached catalog shows no rows for `information_schema`.
+        assert_eq!(total_rows(&run_sql(runtime, sql).await), 2, "{sql}");
+    }
+    assert_eq!(lake.loads(), 0);
+    assert_eq!(other.listings(), 0);
+    assert_eq!(
+        shown(runtime, "SHOW TABLES FROM \"my-lake\"").await,
+        ["my-lake.public.Mixed", "my-lake.public.obs"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_tables_names_what_is_missing() {
+    let rt = test_runtime().await;
+    attach_catalog(&rt.runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+    let wrong_name = "SHOW TABLES FROM takes a catalog, or a catalog and a schema";
+    for (sql, expected) in [
+        ("SHOW TABLES FROM nolake", "no catalog named 'nolake'"),
+        ("SHOW TABLES FROM Lake", "no catalog named 'Lake'"),
+        ("SHOW TABLES FROM lake.nope", "no schema named 'nope' in catalog 'lake'"),
+        ("SHOW TABLES FROM lake.public.obs", wrong_name),
+        ("SHOW TABLES FROM SCHEMA public", wrong_name),
+        ("SHOW TABLES FROM lake LIKE 'o%'", "SHOW TABLES takes no filter and no limit"),
+        ("SHOW TABLES LIKE 'o%'", "SHOW TABLES takes no filter and no limit"),
+        ("SHOW TABLES LIMIT 1", "SHOW TABLES takes no filter and no limit"),
+        ("SHOW CATALOGS LIKE 'l%'", "SHOW CATALOGS takes no options"),
+    ] {
+        let error = sql_error(&rt.runtime, sql).await;
+        assert!(error.contains(expected), "{sql}: {error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_catalogs_lists_the_names() {
+    let rt = test_runtime().await;
+    assert_eq!(first_column(&rt.runtime, "SHOW CATALOGS").await, ["beacon"]);
+    for name in ["lake", "archive"] {
+        attach_catalog(&rt.runtime.session_ctx, name, CountingCatalog::new()).unwrap();
+    }
+    assert_eq!(
+        first_column(&rt.runtime, "SHOW CATALOGS").await,
+        ["beacon", "archive", "lake"]
+    );
+}

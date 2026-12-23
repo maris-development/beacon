@@ -51,6 +51,23 @@ DETACH lake;
 A table name without a catalog always means a table of `beacon`. You cannot detach `beacon`.
 `SET datafusion.catalog.default_catalog` and `RESET datafusion.catalog.default_catalog` fail.
 
+## List catalogs and tables
+
+```sql
+SHOW CATALOGS;                  -- beacon, and each attached catalog
+
+SHOW TABLES;                    -- the tables of beacon
+SHOW TABLES FROM lake;          -- the tables of lake, in each schema
+SHOW TABLES FROM lake.public;   -- the tables of one schema
+```
+
+- `SHOW TABLES` does not list the tables of an attached catalog. Name the catalog after `FROM`.
+- One name after `FROM` is always a catalog. For a schema, write `beacon.public` or `lake.public`.
+- `IN` works as `FROM`.
+- `information_schema.tables` lists the tables of each catalog.
+- On a server, only the super-user can run these statements. See
+  [Access control](/docs/2.1.0/security/access-control#metadata-schemas-are-the-super-user-s).
+
 ## How queries federate
 
 A query over attached tables pushes down like a remote table. Beacon runs the filters, the projected

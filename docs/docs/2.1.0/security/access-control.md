@@ -89,8 +89,8 @@ does not matter:
 | `beacon.system` | The auth directory with `users` and `roles`. It also holds `query_metrics`: the caller, the end time, the text and the plans of every query. Beacon keeps them across a restart |
 
 The internal `__beacon_*` tables need the super-user too. Another principal gets
-`permission denied` on a read. This also holds for `SHOW TABLES`, because
-DataFusion rewrites that statement onto `information_schema.tables`.
+`permission denied` on a read. This also holds for `SHOW TABLES`, with or without `FROM`, and for
+`SHOW CATALOGS`. Beacon runs these statements as reads of `information_schema`.
 
 Beacon builds a catalog listing for those principals instead. `GET /api/tables`,
 `GET /api/catalogs` and the metadata commands of Flight SQL read the catalog as the engine. They return only what the
