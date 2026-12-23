@@ -86,24 +86,30 @@ impl FlightSqlMetadata {
         query: CommandGetTables,
         identity: beacon_auth::AuthIdentity,
     ) -> Result<RecordBatch, tonic::Status> {
+        let include_schema = query.include_schema;
         let mut builder = GetTablesBuilder::from(query);
 
         let tables = catalog::list_qualified_tables(&self.server, identity.clone())
             .await
             .map_err(to_internal_status)?;
         for (catalog_name, schema_name, table_name) in tables {
-            // The three parts go to the catalog as-is, so no quoting is needed —
-            // the reference is never re-parsed as SQL.
-            let table_ref = datafusion::common::TableReference::full(
-                catalog_name.clone(),
-                schema_name.clone(),
-                table_name.clone(),
-            );
-            let table_schema = catalog::table_arrow_schema(&self.server, table_ref, identity.clone())
-                .await
-                // A table the caller cannot read still appears in the listing,
-                // with an empty schema rather than failing the whole response.
-                .unwrap_or_else(|_| Arc::new(Schema::empty()));
+            // A schema load can contact a remote server, so load it only when the client asks.
+            let table_schema = if include_schema {
+                // The three parts go to the catalog as-is, so no quoting is needed —
+                // the reference is never re-parsed as SQL.
+                let table_ref = datafusion::common::TableReference::full(
+                    catalog_name.clone(),
+                    schema_name.clone(),
+                    table_name.clone(),
+                );
+                catalog::table_arrow_schema(&self.server, table_ref, identity.clone())
+                    .await
+                    // A table the caller cannot read still appears in the listing,
+                    // with an empty schema rather than failing the whole response.
+                    .unwrap_or_else(|_| Arc::new(Schema::empty()))
+            } else {
+                Arc::new(Schema::empty())
+            };
 
             builder
                 .append(

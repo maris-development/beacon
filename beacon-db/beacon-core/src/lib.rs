@@ -10,6 +10,8 @@
 //!
 //! This crate re-exports the public modules of the lower crates at their `beacon_core::` paths.
 
+#[cfg(test)]
+mod attached_catalog_tests;
 pub mod embedded;
 pub mod metrics;
 pub mod plan_validator;

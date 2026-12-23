@@ -66,6 +66,15 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **The table listings check an attached table under its full name.** `GET /api/tables`,
+  `GET /api/catalogs` and the metadata commands of Flight SQL checked `public.obs` for the table
+  `lake.public.obs`. A grant on the local table then showed the attached table, and a grant on
+  `lake.public.obs` did not show it.
+- **A table listing contacts no attached remote.** `SHOW TABLES` and `information_schema.tables`
+  loaded each table of an attached Beacon, so one remote that was down made them fail. The tables
+  now show the type `BASE TABLE`.
+- **Flight SQL `GetTables` loads the table schemas only when the client asks for them.** `ATTACH`
+  uses this command, so it no longer makes the remote server load each of its tables.
 - **`/api/tables-with-schema` returns the table metadata.** Each entry has the new field
   `metadata` with the schema metadata of the table, for example the table comment. The endpoint
   returned only the columns, so the table comment showed only in `/api/table-schema`.
