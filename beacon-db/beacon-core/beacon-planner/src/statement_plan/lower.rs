@@ -214,8 +214,10 @@ fn refuse_default_catalog_change(plan: &LogicalPlan) -> anyhow::Result<()> {
         LogicalPlan::Statement(Statement::ResetVariable(reset)) => &reset.variable,
         _ => return Ok(()),
     };
+    // DataFusion ignores the text after a complete key, so `default_catalog.x` sets the same value.
+    let variable = format!("{}.", variable.to_ascii_lowercase());
     anyhow::ensure!(
-        !variable.eq_ignore_ascii_case("datafusion.catalog.default_catalog"),
+        !variable.starts_with("datafusion.catalog.default_catalog."),
         "the default catalog cannot be changed"
     );
     Ok(())

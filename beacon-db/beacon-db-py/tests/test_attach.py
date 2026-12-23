@@ -56,7 +56,7 @@ def test_sql_attach_is_reachable_and_fails_clearly_when_unreachable(con):
 
 
 def test_sql_detach_of_an_unattached_name_errors(con):
-    # SQL DETACH is strict: a name that is not an attached remote catalog is a clear error.
+    # SQL DETACH is strict: a name that is not an attached catalog is a clear error.
     with pytest.raises(beacondb.Error):
         con.execute("DETACH nope")
 

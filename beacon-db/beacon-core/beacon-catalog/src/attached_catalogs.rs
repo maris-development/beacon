@@ -86,7 +86,7 @@ fn default_catalog(session: &SessionContext) -> String {
 }
 
 fn name_in_use(name: &str) -> String {
-    format!("a catalog named '{name}' is attached already; run DETACH {name} first")
+    format!("a catalog named '{name}' is attached already; run DETACH \"{name}\" first")
 }
 
 // `CatalogProviderList` has no function that removes a catalog, so this needs the concrete type.
@@ -142,7 +142,7 @@ mod tests {
         let first = lake();
         attach_catalog(&ctx, "lake", first.clone()).unwrap();
         let error = error(attach_catalog(&ctx, "lake", lake()));
-        assert!(error.contains("run DETACH lake first"), "{error}");
+        assert!(error.contains("run DETACH \"lake\" first"), "{error}");
         assert_eq!(attached_catalogs(&ctx), ["lake"]);
         assert!(Arc::ptr_eq(&ctx.catalog("lake").unwrap(), &first));
     }

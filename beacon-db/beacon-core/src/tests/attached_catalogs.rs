@@ -131,6 +131,9 @@ async fn the_default_catalog_setting_cannot_change() {
     for sql in [
         "SET datafusion.catalog.default_catalog = 'lake'",
         "SET DataFusion.Catalog.Default_Catalog = 'lake'",
+        // DataFusion ignores the text after a complete key.
+        "SET datafusion.catalog.default_catalog.x = 'lake'",
+        "SET \"datafusion.catalog.default_catalog.x\" = 'lake'",
         "RESET datafusion.catalog.default_catalog",
     ] {
         let error = sql_error(&rt.runtime, sql).await;
@@ -158,11 +161,16 @@ async fn sql_cannot_replace_or_detach_the_default_catalog() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_attach_keeps_the_first_catalog() {
     let rt = test_runtime().await;
-    attach_catalog(&rt.runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+    attach_catalog(&rt.runtime.session_ctx, "my-lake", CountingCatalog::new()).unwrap();
 
-    let error = sql_error(&rt.runtime, "ATTACH 'beacon://127.0.0.1:1' AS lake").await;
-    assert!(error.contains("run DETACH lake first"), "{error}");
-    assert_eq!(total_rows(&run_sql(&rt.runtime, "SELECT id FROM lake.public.obs").await), 3);
+    let error = sql_error(&rt.runtime, "ATTACH 'beacon://127.0.0.1:1' AS \"my-lake\"").await;
+    assert!(error.contains("run DETACH \"my-lake\" first"), "{error}");
+    let rows = run_sql(&rt.runtime, "SELECT id FROM \"my-lake\".public.obs").await;
+    assert_eq!(total_rows(&rows), 3);
+
+    // The statement in the error text works for each valid name.
+    run_sql(&rt.runtime, "DETACH \"my-lake\"").await;
+    assert!(attached_catalogs(&rt.runtime.session_ctx).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

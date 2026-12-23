@@ -43,6 +43,9 @@ Beacon resolves the schema of each table at the first use.
 The name cannot be `beacon` or a name in use. Use only letters, digits, `_` and `-`. An
 attach is not stored in `beacon.db`. Call `attach` again in the next session.
 
+Connections to the same file in one process share the attached catalogs. A second `attach` with the
+same name therefore fails. Check `con.attached()` first.
+
 ## Credentials
 
 Authenticate with a `username` and `password` pair for HTTP Basic, or with a bearer `token`. Do not

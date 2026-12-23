@@ -41,7 +41,8 @@ DETACH lake;
 
 ### Rules for the name
 
-- Use only letters, digits, `_` and `-`. Put a name with `-` in double quotes.
+- Use only letters, digits, `_` and `-`.
+- Put a name with `-`, or a name that starts with a digit, in double quotes.
 - The name cannot be `beacon`, in any case. That is the default catalog.
 - The name cannot be in use. Run `DETACH` first.
 

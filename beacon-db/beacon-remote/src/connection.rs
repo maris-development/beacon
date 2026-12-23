@@ -8,7 +8,7 @@ use base64::Engine as _;
 use futures::TryStreamExt as _;
 use tonic::transport::{Channel, Endpoint};
 
-/// The default catalog of each Beacon server. A server cannot change this name.
+/// The default catalog of each Beacon server.
 const REMOTE_DEFAULT_CATALOG: &str = "beacon";
 
 /// How a remote-Beacon connection authenticates to the remote's Flight SQL server.
