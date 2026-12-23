@@ -40,4 +40,4 @@ SELECT * FROM read_netcdf(['ctd/**/*.nc']) LIMIT 100
 
 **Friendly SQL.** Beacon also supports these DataFusion extensions: `SELECT * EXCLUDE (col)`,
 `REPLACE (…)`, `GROUP BY ALL`, `QUALIFY`, `UNION BY NAME`, `FROM` first (`FROM t SELECT …`),
-`DESCRIBE`, `SHOW TABLES`, `SHOW COLUMNS`, list literals and trailing commas.
+`DESCRIBE`, `SHOW TABLES`, `SHOW COLUMNS`, `SHOW CATALOGS`, list literals and trailing commas.

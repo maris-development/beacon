@@ -1,4 +1,4 @@
-//! A catalog that counts how often a caller loads one of its tables.
+//! A catalog that counts how often a caller lists its names or loads one of its tables.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -23,11 +23,17 @@ impl CountingCatalog {
     pub fn new() -> Arc<Self> {
         let schema = CountingSchema {
             tables: [("obs", id_table()), ("Mixed", id_table())],
+            listings: AtomicUsize::new(0),
             loads: AtomicUsize::new(0),
         };
         Arc::new(Self {
             schema: Arc::new(schema),
         })
+    }
+
+    /// The number of times that a caller read the schema names or the table names.
+    pub fn listings(&self) -> usize {
+        self.schema.listings.load(Ordering::SeqCst)
     }
 
     /// The number of table loads until now.
@@ -38,6 +44,7 @@ impl CountingCatalog {
 
 impl CatalogProvider for CountingCatalog {
     fn schema_names(&self) -> Vec<String> {
+        self.schema.listings.fetch_add(1, Ordering::SeqCst);
         vec![SCHEMA.to_string()]
     }
 
@@ -52,12 +59,14 @@ impl CatalogProvider for CountingCatalog {
 #[derive(Debug)]
 struct CountingSchema {
     tables: [(&'static str, Arc<MemTable>); 2],
+    listings: AtomicUsize,
     loads: AtomicUsize,
 }
 
 #[async_trait::async_trait]
 impl SchemaProvider for CountingSchema {
     fn table_names(&self) -> Vec<String> {
+        self.listings.fetch_add(1, Ordering::SeqCst);
         let mut names = Vec::new();
         for (name, _) in &self.tables {
             names.push(name.to_string());
@@ -66,7 +75,12 @@ impl SchemaProvider for CountingSchema {
     }
 
     fn table_exist(&self, name: &str) -> bool {
-        self.table_names().contains(&name.to_string())
+        for (table, _) in &self.tables {
+            if *table == name {
+                return true;
+            }
+        }
+        false
     }
 
     async fn table(&self, name: &str) -> Result<Option<Arc<dyn TableProvider>>> {

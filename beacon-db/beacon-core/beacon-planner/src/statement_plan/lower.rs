@@ -14,6 +14,7 @@
 //! - `CREATE TABLE` / `CREATE EXTERNAL TABLE` — the node gets the full statement
 //!   text, which Beacon stores with the table.
 //! - `SHOW CREATE TABLE` / `SHOW CREATE VIEW` — reads only the named table.
+//! - `SHOW TABLES` / `SHOW CATALOGS` — reads the names of one catalog, see [`super::show`].
 //! - `DESCRIBE <table>` / `DESCRIBE <query>` — the node keeps the described read
 //!   as its input, so a plan validator checks it as a `SELECT`.
 //! - `CREATE FUNCTION` / `DROP FUNCTION` / `SHOW CREATE FUNCTION` — SQL macro
@@ -151,6 +152,20 @@ pub async fn lower_df_statement(
                 let name = function_name(session_ctx, obj_name)?;
                 return Ok(extension(Arc::new(ShowCreateFunctionNode { name })));
             }
+            // DataFusion lists the tables of each catalog, and takes no `FROM`.
+            SqlAstStatement::ShowTables {
+                terse: false,
+                history: false,
+                extended: false,
+                full: false,
+                external: false,
+                show_options,
+            } => return super::show::show_tables(session_ctx, show_options).await,
+            SqlAstStatement::ShowCatalogs {
+                terse: false,
+                history: false,
+                show_options,
+            } => return super::show::show_catalogs(session_ctx, show_options),
             // DataFusion parses `COMMENT ON` but cannot plan it.
             SqlAstStatement::Comment {
                 object_type,

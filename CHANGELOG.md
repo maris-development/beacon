@@ -35,6 +35,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   columns have no common grid. `skip_inferred_unbroadcastable` keeps the grid with the most columns
   and gives null for the other columns. `read_dimensions` gives the grid as a list of dimensions.
   Enable only one of the three options.
+- **`SHOW CATALOGS` and `SHOW TABLES FROM`.** `SHOW CATALOGS` lists `beacon` and the attached
+  catalogs. `SHOW TABLES FROM lake` lists the tables of one catalog, and `SHOW TABLES FROM lake.public`
+  lists the tables of one schema. See
+  [List catalogs and tables](docs/docs/2.1.0/data-sources/attach.md#list-catalogs-and-tables).
 
 ### Changed
 
@@ -69,6 +73,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
 - **The default catalog is fixed.** `SET` and `RESET` of `datafusion.catalog.default_catalog` fail.
   `DETACH beacon` stays an error. In Python, `detach("beacon")` raises instead of `False`.
+- **`SHOW TABLES` lists only the catalog `beacon`.** Before, it also listed the tables of each attached
+  catalog. Use `SHOW TABLES FROM <catalog>` for those.
 
 ### Fixed
 

@@ -118,6 +118,7 @@ GRANT SELECT ON TABLE "with space" TO ROLE reader   -- covers SELECT * FROM "wit
 The catalog holds the spelling. Ask it before you guess:
 
 ```sql
-SHOW TABLES              -- every table name
+SHOW TABLES              -- every table name of the catalog beacon
+SHOW TABLES FROM lake    -- every table name of an attached catalog
 DESCRIBE ocean_profiles  -- every column name
 ```
