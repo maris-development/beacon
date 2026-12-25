@@ -384,6 +384,14 @@ impl RuntimeBuilder {
         // so a read-only database gets the table too.
         crate::statement_plan::comments::ensure_comments_table(&session_ctx).await?;
 
+        // The migrations need the loaded tables and the internal tables above. No user query runs yet.
+        let migrations = beacon_planner::migrations::all();
+        if let Err(error) =
+            beacon_planner::migrations::run_pending(&session_ctx, &migrations).await
+        {
+            tracing::error!("Beacon starts without all migrations, and the next start tries again: {error:#}");
+        }
+
         // `beacon.system` — the runtime state and the query metrics as SQL tables.
         let queries = Arc::new(crate::query_registry::QueryRegistry::default());
         let system_schema = register_system_schema(

@@ -4,6 +4,8 @@
 //! physical operators of Beacon's own statements. It is the top layer below
 //! `beacon-core`. It holds no query limit. The run of a user query stays in `beacon-core`.
 
+mod internal_sql;
+pub mod migrations;
 pub mod statement_plan;
 
 use beacon_catalog::{
