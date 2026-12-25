@@ -1,4 +1,4 @@
-//! Tests for the startup migrations: the runner, and the move of the old comment files.
+//! Tests for the startup migrations: the runner, and the move of the old comment and crawler files.
 
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex};
@@ -55,14 +55,11 @@ fn db_store(runtime: &Runtime) -> Arc<dyn ObjectStore> {
         .expect("the db store")
 }
 
-async fn write_comment_file(runtime: &Runtime, table: &str, json: &str) {
+async fn write_db_file(runtime: &Runtime, path: &str, text: &str) {
     db_store(runtime)
-        .put(
-            &Path::from(format!("{table}/comments.json")),
-            json.to_string().into_bytes().into(),
-        )
+        .put(&Path::from(path), text.to_string().into_bytes().into())
         .await
-        .expect("write the comment file");
+        .expect("write the file");
 }
 
 /// Starts Beacon over the database file in `dir`.
@@ -70,13 +67,41 @@ async fn open(dir: &FsPath) -> Runtime {
     build_runtime(dir, Some(dir.join("beacon.db"))).await
 }
 
-/// A database that has the comment files of 2.1.0 and no record of a migration.
+/// A database that has the `files` of 2.1.0 and no record of a migration.
 async fn old_database(dir: &FsPath, files: &[(&str, &str)]) {
     let runtime = open(dir).await;
-    for (table, json) in files {
-        write_comment_file(&runtime, table, json).await;
+    for (path, text) in files {
+        write_db_file(&runtime, path, text).await;
     }
     rows(&runtime, "DROP TABLE __beacon_migrations").await;
+}
+
+/// The `name|target_prefix|options` of each loaded crawler.
+async fn crawlers(runtime: &Runtime) -> Vec<String> {
+    let batches: Vec<_> = runtime
+        .run_query(Query::sql("SHOW CRAWLERS".to_string()), allow_all())
+        .await
+        .expect("SHOW CRAWLERS should run")
+        .into_record_stream()
+        .expect("streamed result")
+        .try_collect()
+        .await
+        .expect("SHOW CRAWLERS should drain");
+    let mut crawlers = Vec::new();
+    for batch in &batches {
+        let names = batch["name"].as_string::<i32>();
+        let prefixes = batch["target_prefix"].as_string::<i32>();
+        let options = batch["options"].as_string::<i32>();
+        for row in 0..batch.num_rows() {
+            crawlers.push(format!(
+                "{}|{}|{}",
+                names.value(row),
+                prefixes.value(row),
+                options.value(row)
+            ));
+        }
+    }
+    crawlers
 }
 
 /// Adds its name to the log. It fails while `fails` is set.
@@ -166,8 +191,11 @@ async fn a_failure_stops_the_later_migrations_until_the_next_run() {
 async fn the_start_records_the_migration_and_its_time() {
     let rt = test_runtime().await;
     let sql = "SELECT name FROM __beacon_migrations \
-               WHERE applied_at > now() - INTERVAL '1 hour' AND applied_at <= now()";
-    assert_eq!(rows(&rt.runtime, sql).await, ["comment_files_to_table"]);
+               WHERE applied_at > now() - INTERVAL '1 hour' AND applied_at <= now() ORDER BY name";
+    assert_eq!(
+        rows(&rt.runtime, sql).await,
+        ["comment_files_to_table", "crawler_files_to_table"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -177,10 +205,13 @@ async fn the_start_moves_the_old_comment_files() {
         dir.path(),
         &[
             (
-                "obs",
+                "obs/comments.json",
                 r#"{"version":1,"table":"it's old","columns":{"depth":"in m","Odd \"x\"":"é"}}"#,
             ),
-            ("café obs#1", r#"{"version":1,"table":"old name"}"#),
+            (
+                "café obs#1/comments.json",
+                r#"{"version":1,"table":"old name"}"#,
+            ),
         ],
     )
     .await;
@@ -210,7 +241,7 @@ async fn a_newer_comment_wins_over_the_old_file() {
     old_database(
         dir.path(),
         &[(
-            "obs",
+            "obs/comments.json",
             r#"{"version":1,"table":"old","columns":{"depth":"in m"}}"#,
         )],
     )
@@ -226,7 +257,11 @@ async fn a_newer_comment_wins_over_the_old_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_comment_does_not_come_back() {
     let dir = tempfile::tempdir().unwrap();
-    old_database(dir.path(), &[("obs", r#"{"version":1,"table":"old"}"#)]).await;
+    old_database(
+        dir.path(),
+        &[("obs/comments.json", r#"{"version":1,"table":"old"}"#)],
+    )
+    .await;
 
     let runtime = open(dir.path()).await;
     assert_eq!(rows(&runtime, COMMENTS).await, ["obs||old"]);
@@ -243,16 +278,19 @@ async fn an_unreadable_file_does_not_stop_the_other_files() {
     old_database(
         dir.path(),
         &[
-            ("bad", "not json"),
-            ("future", r#"{"version":9,"table":"unknown"}"#),
-            ("obs", r#"{"version":1,"table":"old"}"#),
+            ("bad/comments.json", "not json"),
+            ("future/comments.json", r#"{"version":9,"table":"unknown"}"#),
+            ("obs/comments.json", r#"{"version":1,"table":"old"}"#),
         ],
     )
     .await;
 
     let runtime = open(dir.path()).await;
     assert_eq!(rows(&runtime, COMMENTS).await, ["obs||old"]);
-    assert_eq!(rows(&runtime, APPLIED).await, ["comment_files_to_table"]);
+    assert_eq!(
+        rows(&runtime, APPLIED).await,
+        ["comment_files_to_table", "crawler_files_to_table"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -263,10 +301,74 @@ async fn many_comments_move_together() {
         columns.push(format!(r#""c{index}":"text {index}""#));
     }
     let json = format!(r#"{{"version":1,"columns":{{{}}}}}"#, columns.join(","));
-    old_database(dir.path(), &[("wide", &json)]).await;
+    old_database(dir.path(), &[("wide/comments.json", &json)]).await;
 
     let runtime = open(dir.path()).await;
     let moved = rows(&runtime, COMMENTS).await;
     assert_eq!(moved.len(), 2500);
     assert!(moved.contains(&"wide|c2499|text 2499".to_string()));
+}
+
+/// A crawler file as Beacon 2.1.0 writes it.
+const ARGO_FILE: &str = r#"{
+  "name": "argo",
+  "target_prefix": "argo/",
+  "format_filter": ["parquet", "nc"],
+  "table_naming": "crawler_prefixed",
+  "detect_partitions": false,
+  "schedule_secs": 3600,
+  "event_driven": false,
+  "options": { "null_value": "it's \\N \"x\"" }
+}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_moves_the_old_crawler_files() {
+    let dir = tempfile::tempdir().unwrap();
+    old_database(
+        dir.path(),
+        &[
+            ("__crawlers__/argo.json", ARGO_FILE),
+            ("__crawlers__/bad.json", "not json"),
+        ],
+    )
+    .await;
+
+    let expected = [r#"argo|argo/|{"null_value":"it's \\N \"x\""}"#];
+    let runtime = open(dir.path()).await;
+    assert_eq!(crawlers(&runtime).await, expected);
+    // An older Beacon can still read the file.
+    let file = Path::from("__crawlers__/argo.json");
+    assert!(db_store(&runtime).head(&file).await.is_ok());
+    drop(runtime);
+
+    // The second start has the crawler from the table.
+    let runtime = open(dir.path()).await;
+    assert_eq!(crawlers(&runtime).await, expected);
+    let stored = "SELECT name FROM __beacon_crawlers";
+    assert_eq!(rows(&runtime, stored).await, ["argo"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_crawler_does_not_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    old_database(dir.path(), &[("__crawlers__/argo.json", ARGO_FILE)]).await;
+
+    let runtime = open(dir.path()).await;
+    rows(&runtime, "DROP CRAWLER argo").await;
+    drop(runtime);
+
+    let runtime = open(dir.path()).await;
+    assert!(crawlers(&runtime).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_crawler_wins_over_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = open(dir.path()).await;
+    rows(&runtime, "CREATE CRAWLER argo ON 'new/'").await;
+    drop(runtime);
+    old_database(dir.path(), &[("__crawlers__/argo.json", ARGO_FILE)]).await;
+
+    let runtime = open(dir.path()).await;
+    assert_eq!(crawlers(&runtime).await, ["argo|new/|{}"]);
 }

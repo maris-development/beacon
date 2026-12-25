@@ -54,6 +54,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   records this change. `beacon.system.comments` has the new first columns `table_catalog` and
   `table_schema`.
   ([#801](https://github.com/maris-development/beacon/issues/801))
+- **Crawlers are in one internal table.** Beacon keeps the crawler definitions in
+  `__beacon_crawlers`. The first start copies the crawlers of 2.1.0 or earlier. After a downgrade,
+  the older version shows the crawlers from before the upgrade.
 - **Short errors and plans for wide tables.** An unknown column in a query on an input with more
   than 20 columns gives a short error. The error shows the unknown name, at most 5 near names and
   the column count. Before, the error showed each column name. `EXPLAIN`, `EXPLAIN ANALYZE`,

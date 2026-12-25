@@ -380,11 +380,13 @@ impl RuntimeBuilder {
         ));
         query_metrics.ensure_table().await?;
 
-        // The comments table always exists. `read_only` refuses only the statements of a caller,
-        // so a read-only database gets the table too.
+        // The comments and crawlers tables always exist. `read_only` refuses only the statements of a caller,
+        // so a read-only database gets the tables too.
         crate::statement_plan::comments::ensure_comments_table(&session_ctx).await?;
+        beacon_planner::crawler_table::ensure_crawlers_table(&session_ctx).await?;
 
-        // The migrations need the loaded tables and the internal tables above. No user query runs yet.
+        // The migrations need the loaded tables and the internal tables above. No user query runs
+        // yet, and the crawlers load later.
         let migrations = beacon_planner::migrations::all();
         if let Err(error) =
             beacon_planner::migrations::run_pending(&session_ctx, &migrations).await
@@ -449,9 +451,9 @@ async fn init_crawler_manager(
     }
 
     let crawler_manager = CrawlerManager::new(
-        session_cell,
+        session_cell.clone(),
         file_formats,
-        DEFAULT_DB_STORE_URL_OBJECT_URL.clone(),
+        Arc::new(beacon_planner::crawler_table::CrawlerTable::new(session_cell)),
         builder.crawler.clone(),
     );
     crawler_manager.init().await?;

@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use beacon_common::CrawlerConfig;
 use beacon_datafusion_ext::format_ext::FileFormatFactoryExt;
-use datafusion::execution::object_store::ObjectStoreUrl;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
@@ -19,7 +18,7 @@ use beacon_datafusion_ext::session_cell::SessionCell;
 
 use super::definition::CrawlerDefinition;
 use super::engine::{CrawlEngine, CrawlReport};
-use super::persistence::CrawlerPersistence;
+use super::store::CrawlerStore;
 
 /// Shared, late-filled handle to the manager, registered as a session extension so
 /// DDL actions (`CREATE/RUN/DROP CRAWLER`) can reach it. Mirrors the `SessionCell`
@@ -47,7 +46,7 @@ struct CrawlerEntry {
 
 pub struct CrawlerManager {
     engine: CrawlEngine,
-    persistence: CrawlerPersistence,
+    store: Arc<dyn CrawlerStore>,
     config: CrawlerConfig,
     crawlers: Mutex<HashMap<String, CrawlerEntry>>,
 }
@@ -56,14 +55,13 @@ impl CrawlerManager {
     pub fn new(
         session: SessionCell,
         file_formats: Vec<Arc<dyn FileFormatFactoryExt>>,
-        db_store_url: ObjectStoreUrl,
+        store: Arc<dyn CrawlerStore>,
         config: CrawlerConfig,
     ) -> Arc<Self> {
-        let engine = CrawlEngine::new(session.clone(), file_formats);
-        let persistence = CrawlerPersistence::new(session, db_store_url);
+        let engine = CrawlEngine::new(session, file_formats);
         Arc::new(Self {
             engine,
-            persistence,
+            store,
             config,
             crawlers: Mutex::new(HashMap::new()),
         })
@@ -71,7 +69,7 @@ impl CrawlerManager {
 
     /// Load persisted crawlers and start their triggers.
     pub async fn init(self: &Arc<Self>) -> anyhow::Result<()> {
-        let persisted = self.persistence.load_all().await?;
+        let persisted = self.store.load_all().await?;
         for mut def in persisted {
             self.apply_event_driven_fallback(&mut def);
             self.insert_and_start(def);
@@ -99,7 +97,7 @@ impl CrawlerManager {
             );
         }
         self.apply_event_driven_fallback(&mut def);
-        self.persistence.save(&def).await?;
+        self.store.save(&def).await?;
         self.stop_tasks(&def.name);
         self.insert_and_start(def);
         Ok(())
@@ -124,7 +122,7 @@ impl CrawlerManager {
     pub async fn drop_crawler(&self, name: &str) -> anyhow::Result<()> {
         self.stop_tasks(name);
         let existed = self.crawlers.lock().remove(name).is_some();
-        self.persistence.delete(name).await?;
+        self.store.delete(name).await?;
         if !existed {
             return Err(anyhow::anyhow!("crawler '{name}' does not exist"));
         }

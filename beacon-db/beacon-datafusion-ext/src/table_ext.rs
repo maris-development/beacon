@@ -52,8 +52,7 @@ pub trait TableDefinition: Debug + Send + Sync {
 
 /// Reserved prefix in the tables store under which materialized-view Parquet
 /// data is persisted, keeping it clear of user tables (which live at
-/// `<name>/table.json` in the same store). Mirrors the crawler definitions'
-/// `__crawlers__/` prefix convention.
+/// `<name>/table.json` in the same store).
 pub const MATERIALIZED_VIEW_PREFIX: &str = "__materialized__";
 
 /// Reserved prefix for beacon's internal auth tables (`__beacon_users`,

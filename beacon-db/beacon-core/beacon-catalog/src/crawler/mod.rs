@@ -13,7 +13,7 @@ pub mod definition;
 pub mod discovery;
 pub mod engine;
 pub mod manager;
-pub mod persistence;
+pub mod store;
 
 pub use beacon_common::CrawlerConfig;
 pub use definition::{CrawlerDefinition, TableNaming, CRAWLER_OWNER_OPTION};
@@ -23,4 +23,4 @@ pub use discovery::{
 };
 pub use engine::{CrawlEngine, CrawlReport};
 pub use manager::{new_crawler_manager_handle, CrawlerManager, CrawlerManagerHandle};
-pub use persistence::CrawlerPersistence;
+pub use store::CrawlerStore;
