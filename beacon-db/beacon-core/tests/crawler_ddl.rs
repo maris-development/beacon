@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use common::{column_strings, runtime, scalar_i64, total_rows, write_file};
+use common::{column_strings, restartable_runtime, runtime, scalar_i64, total_rows, write_file};
 use datafusion::arrow::array::UInt64Array;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -151,4 +151,58 @@ async fn create_crawler_refuses_a_taken_name_unless_it_replaces() {
     rt.sql("CREATE OR REPLACE CRAWLER dupc ON 'second/'").await;
     let shown = rt.sql("SHOW CRAWLERS").await;
     assert!(column_strings(&shown, 1).contains(&"second/".to_string()), "OR REPLACE swaps it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_crawler_has_one_stored_row() {
+    let rt = restartable_runtime("crawler-replace", |b| b).await;
+    rt.sql("CREATE CRAWLER c ON 'one/' WITH (null_value 'it''s \\N \"x\"')")
+        .await;
+    rt.sql("CREATE CRAWLER other ON 'other/'").await;
+    rt.sql("CREATE OR REPLACE CRAWLER c ON 'two/' WITH (null_value 'it''s \\N \"y\"')")
+        .await;
+    let count = "SELECT count(*) FROM __beacon_crawlers WHERE name = 'c'";
+    assert_eq!(scalar_i64(&rt.sql(count).await), 1);
+
+    let rt = rt.restart().await;
+    let shown = rt.sql("SHOW CRAWLERS").await;
+    assert_eq!(column_strings(&shown, 0), ["c", "other"]);
+    assert_eq!(column_strings(&shown, 1), ["two/", "other/"]);
+    let options: serde_json::Value = serde_json::from_str(&column_strings(&shown, 7)[0]).unwrap();
+    assert_eq!(options["null_value"], "it's \\N \"y\"");
+
+    rt.sql("DROP CRAWLER c").await;
+    let rt = rt.restart().await;
+    assert_eq!(column_strings(&rt.sql("SHOW CRAWLERS").await, 0), ["other"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crawlers_made_at_the_same_time_all_stay() {
+    let rt = restartable_runtime("crawler-parallel", |b| b).await;
+    let mut statements = Vec::new();
+    for index in 0..8 {
+        statements.push(format!("CREATE OR REPLACE CRAWLER c{} ON 'p/'", index % 4));
+    }
+    let mut runs = Vec::new();
+    for statement in &statements {
+        runs.push(rt.sql(statement));
+    }
+    futures::future::join_all(runs).await;
+
+    let count = "SELECT count(*) FROM __beacon_crawlers";
+    assert_eq!(scalar_i64(&rt.sql(count).await), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_crawlers_table_always_exists() {
+    let rt = restartable_runtime("crawler-table", |b| {
+        let crawler = beacon_core::crawler::CrawlerConfig {
+            enable: false,
+            ..Default::default()
+        };
+        b.with_read_only(true).with_crawler(crawler)
+    })
+    .await;
+    let count = "SELECT count(*) FROM __beacon_crawlers";
+    assert_eq!(scalar_i64(&rt.sql(count).await), 0);
 }

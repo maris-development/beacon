@@ -8,6 +8,7 @@
 //! thus cannot be a migration here.
 
 mod comment_files;
+mod crawler_files;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,7 +34,10 @@ pub trait Migration: Send + Sync {
 
 /// Every migration, in the order in which they run.
 pub fn all() -> Vec<Box<dyn Migration>> {
-    vec![Box::new(comment_files::CommentFilesToTable)]
+    vec![
+        Box::new(comment_files::CommentFilesToTable),
+        Box::new(crawler_files::CrawlerFilesToTable),
+    ]
 }
 
 /// Run each of `migrations` that this database does not have yet, in order.

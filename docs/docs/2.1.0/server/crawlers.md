@@ -82,8 +82,8 @@ WITH (
 );
 ```
 
-`CREATE CRAWLER` **stores** the crawler. Beacon reloads it after a restart. The statement also starts
-the triggers. It does not crawl at once. Run `RUN CRAWLER` for the first pass, or wait for the first
+`CREATE CRAWLER` **stores** the crawler in `beacon.db`. Beacon reloads it after a restart. The
+statement also starts the triggers. It does not crawl at once. Run `RUN CRAWLER` for the first pass, or wait for the first
 scheduled run.
 
 ## RUN CRAWLER
