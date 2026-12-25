@@ -21,6 +21,7 @@
 
 use std::time::Duration;
 
+use beacon_datafusion_ext::catalog::CompactionReport;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::optimize::{compact_files, CompactionOptions};
 
@@ -125,24 +126,6 @@ fn parse_cleanup_age(value: &str) -> Result<Option<Duration>, String> {
         .checked_mul(unit_secs)
         .ok_or_else(|| format!("cleanup_older_than '{value}' is too large"))?;
     Ok(Some(Duration::from_secs(seconds)))
-}
-
-/// What one `COMPACT TABLE` run did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CompactionReport {
-    /// Fragments merged away.
-    pub fragments_removed: u64,
-    /// Fragments written in their place.
-    pub fragments_added: u64,
-    /// Files (data and deletion) the compaction superseded.
-    pub files_removed: u64,
-    /// Files the compaction wrote.
-    pub files_added: u64,
-    /// Superseded dataset versions the cleanup pass removed.
-    pub versions_removed: u64,
-    /// Bytes the cleanup pass freed. Zero when no version was old enough, even
-    /// after a compaction that rewrote everything.
-    pub bytes_removed: u64,
 }
 
 /// Compact the Lance table at `uri`, then remove the versions the options allow.

@@ -35,12 +35,10 @@ use datafusion::execution::SendableRecordBatchStream;
 use futures::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt};
 
-pub use alter::{SchemaChange, alter_table};
-pub use compact::{CompactOptions, CompactionReport, compact_table};
+pub use alter::alter_table;
+pub use compact::{CompactOptions, compact_table};
 pub use definition::LanceTableDefinition;
-pub use index::{
-    IndexInfo, ScalarIndexKind, create_default_indexes, create_index, drop_index, list_indices,
-};
+pub use index::{ScalarIndexKind, create_default_indexes, create_index, drop_index, list_indices};
 pub use io::WriteKind;
 pub use mutate::{delete_rows, update_rows};
 pub use provider::LanceTable;
@@ -131,6 +129,7 @@ pub async fn replace_table_contents(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beacon_datafusion_ext::catalog::SchemaChange;
     use datafusion::arrow::array::Int64Array;
     use datafusion::arrow::datatypes::{DataType, Field};
     use datafusion::prelude::{SessionConfig, SessionContext};

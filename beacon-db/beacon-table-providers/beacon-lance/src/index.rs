@@ -14,6 +14,7 @@
 //! finds anything in pre-2.1 files. A zone map is the explicit equivalent, and
 //! without one a selective filter over a Lance table decodes every row.
 
+use beacon_datafusion_ext::catalog::IndexInfo;
 use lance::dataset::builder::DatasetBuilder;
 use lance::index::DatasetIndexExt;
 use lance_index::scalar::inverted::InvertedIndexParams;
@@ -78,13 +79,6 @@ impl std::str::FromStr for ScalarIndexKind {
             )),
         }
     }
-}
-
-/// A listed index on a managed Lance table.
-#[derive(Debug, Clone)]
-pub struct IndexInfo {
-    pub name: String,
-    pub columns: Vec<String>,
 }
 
 /// Create a scalar index named `name` on `column` of the Lance table at
