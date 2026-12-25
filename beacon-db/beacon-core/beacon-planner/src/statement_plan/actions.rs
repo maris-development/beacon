@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
+use beacon_datafusion_ext::catalog::SchemaChange;
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
 use beacon_remote::{unresolved_schema, RemoteTableDefinition};
@@ -821,14 +822,14 @@ pub(crate) async fn alter_table(
     for operation in &spec.operations {
         match operation {
             AlterTableOperation::AddColumn { column_def, .. } => {
-                changes.push(beacon_lance::SchemaChange::AddColumn {
+                changes.push(SchemaChange::AddColumn {
                     name: column_def.name.value.clone(),
                     data_type: sql_column_type_to_arrow(column_def)?,
                 });
             }
             AlterTableOperation::DropColumn { column_names, .. } => {
                 for column_name in column_names {
-                    changes.push(beacon_lance::SchemaChange::DropColumn {
+                    changes.push(SchemaChange::DropColumn {
                         name: column_name.value.clone(),
                     });
                 }
@@ -837,7 +838,7 @@ pub(crate) async fn alter_table(
                 old_column_name,
                 new_column_name,
             } => {
-                changes.push(beacon_lance::SchemaChange::RenameColumn {
+                changes.push(SchemaChange::RenameColumn {
                     from: old_column_name.value.clone(),
                     to: new_column_name.value.clone(),
                 });
@@ -849,7 +850,7 @@ pub(crate) async fn alter_table(
                         data_type: data_type.clone(),
                         options: Vec::new(),
                     };
-                    changes.push(beacon_lance::SchemaChange::AlterColumnType {
+                    changes.push(SchemaChange::AlterColumnType {
                         name: column_name.value.clone(),
                         data_type: sql_column_type_to_arrow(&column_def)?,
                     });
@@ -877,10 +878,10 @@ pub(crate) async fn alter_table(
     let mut comment_changes = Vec::new();
     for change in changes {
         match change {
-            beacon_lance::SchemaChange::RenameColumn { from, to } => {
+            SchemaChange::RenameColumn { from, to } => {
                 comment_changes.push(super::comments::Change::Rename { from, to });
             }
-            beacon_lance::SchemaChange::DropColumn { name } => {
+            SchemaChange::DropColumn { name } => {
                 comment_changes.push(super::comments::Change::Set(Some(name), None));
             }
             _ => {}

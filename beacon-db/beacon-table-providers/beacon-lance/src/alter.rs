@@ -7,25 +7,13 @@
 
 use std::sync::Arc;
 
-use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use arrow::datatypes::{Field, Schema as ArrowSchema};
+use beacon_datafusion_ext::catalog::SchemaChange;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::{ColumnAlteration, NewColumnTransform};
 
 use crate::io::lance_compatible_type;
 use crate::warehouse::LanceWarehouse;
-
-/// A single schema change to apply to a Lance table.
-#[derive(Debug, Clone)]
-pub enum SchemaChange {
-    /// Add a new, initially all-null column.
-    AddColumn { name: String, data_type: DataType },
-    /// Drop an existing column.
-    DropColumn { name: String },
-    /// Rename a column (values preserved).
-    RenameColumn { from: String, to: String },
-    /// Cast a column to a new data type.
-    AlterColumnType { name: String, data_type: DataType },
-}
 
 /// Apply `changes` in order to the Lance table at `uri`. Serialized against
 /// concurrent writers via the warehouse's per-dataset lock.
