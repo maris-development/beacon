@@ -4,7 +4,7 @@
 
 <h1>Beacon - An Open Source Data Lake Query Engine</h1>
 
-<p><b>Query millions of files with one SQL statement</b></p>
+<p><b>SQL on the archive of millions of files you already have</b></p>
 
 <p>
 Beacon is a data lake query engine for scientific data. One server serves your whole community over SQL and JSON.<br>
