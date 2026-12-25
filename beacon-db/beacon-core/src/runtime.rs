@@ -481,7 +481,6 @@ impl Runtime {
     ///
     /// The schema carries the table's comments (`COMMENT ON`) as `comment`
     /// metadata; see [`TableComments::apply`](crate::comments::TableComments::apply).
-    /// To get them, Beacon reads the small `comments.json` sidecar of the table.
     ///
     /// A schema is metadata about data the caller may not read, so the same check
     /// applies as for the rows.
@@ -509,7 +508,7 @@ impl Runtime {
             .await
             .map_err(|e| anyhow::anyhow!("table '{table}' could not be resolved: {e}"))?;
         // Unreadable comments must not hide the schema; `COMMENT ON` reports the error.
-        let comments = crate::comments::load_comments(&self.session_ctx, &table)
+        let comments = crate::statement_plan::comments::load_comments(&self.session_ctx, &table)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%table, %error, "ignored unreadable table comments");

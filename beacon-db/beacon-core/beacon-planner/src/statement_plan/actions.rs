@@ -55,6 +55,7 @@ pub(crate) async fn drop_table(
     });
 
     session.deregister_table(name.clone())?;
+    super::comments::remove_dropped(session, name).await;
 
     // The file statistics of an external table go with it.
     let external = provider
@@ -638,6 +639,7 @@ pub(crate) async fn drop_view(
         anyhow::bail!("'{name}' is not a view; use DROP TABLE");
     }
     session.deregister_table(name.clone())?;
+    super::comments::remove_dropped(session, name).await;
     Ok(())
 }
 
@@ -872,21 +874,19 @@ pub(crate) async fn alter_table(
     let fresh = definition.build_provider(session.clone()).await?;
     session.register_table(table_ref.clone(), fresh)?;
 
-    use crate::comments::ColumnChange;
-    let column_changes: Vec<ColumnChange> = changes
-        .iter()
-        .filter_map(|change| match change {
-            beacon_lance::SchemaChange::RenameColumn { from, to } => Some(ColumnChange::Rename {
-                from: from.clone(),
-                to: to.clone(),
-            }),
-            beacon_lance::SchemaChange::DropColumn { name } => {
-                Some(ColumnChange::Drop(name.clone()))
+    let mut comment_changes = Vec::new();
+    for change in changes {
+        match change {
+            beacon_lance::SchemaChange::RenameColumn { from, to } => {
+                comment_changes.push(super::comments::Change::Rename { from, to });
             }
-            _ => None,
-        })
-        .collect();
-    crate::comments::alter_columns(session, &table_ref, &column_changes)
+            beacon_lance::SchemaChange::DropColumn { name } => {
+                comment_changes.push(super::comments::Change::Set(Some(name), None));
+            }
+            _ => {}
+        }
+    }
+    super::comments::change(session, &table_ref, &comment_changes)
         .await
         .map_err(|error| {
             anyhow::anyhow!("the schema change is applied, but the comment update failed: {error}")

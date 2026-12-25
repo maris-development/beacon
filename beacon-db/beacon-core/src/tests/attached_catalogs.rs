@@ -7,7 +7,7 @@ use futures::TryStreamExt;
 
 use crate::plan_validator::{allow_all, PlanFacts, PlanRead, PlanValidator, QueryLimits, TableFacts};
 use crate::query::Query;
-use crate::runtime::test_support::test_runtime;
+use crate::runtime::test_support::{build_runtime, test_runtime};
 use crate::runtime::Runtime;
 
 #[path = "../../tests/support/counting_catalog.rs"]
@@ -338,4 +338,77 @@ async fn show_catalogs_lists_the_names() {
         first_column(&rt.runtime, "SHOW CATALOGS").await,
         ["beacon", "archive", "lake"]
     );
+}
+
+/// `beacon.system.comments` as `catalog.schema.table|column|comment` lines.
+async fn comments(runtime: &Runtime) -> Vec<String> {
+    first_column(
+        runtime,
+        "SELECT table_catalog || '.' || table_schema || '.' || table_name || '|' \
+         || coalesce(column_name, '') || '|' || comment AS line \
+         FROM beacon.system.comments ORDER BY line",
+    )
+    .await
+}
+
+/// The comment on `lake.public.obs` and on its column `id`, from the table schema.
+async fn lake_comments(runtime: &Runtime) -> (Option<String>, Option<String>) {
+    let schema = runtime
+        .table_arrow_schema(
+            datafusion::common::TableReference::full("lake", "public", "obs"),
+            &crate::plan_validator::AllowAll,
+        )
+        .await
+        .expect("the schema of lake.public.obs");
+    let table = schema.metadata().get("comment").cloned();
+    let column = schema.field(0).metadata().get("comment").cloned();
+    (table, column)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_on_an_attached_table_stay_after_detach_and_restart() {
+    let root = tempfile::TempDir::new().unwrap();
+    let db_path = root.path().join("beacon.db");
+    let expected = (Some("lake sensors".to_string()), Some("key".to_string()));
+
+    let runtime = build_runtime(root.path(), Some(db_path.clone())).await;
+    attach_catalog(&runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+    run_sql(&runtime, "CREATE TABLE obs (id BIGINT)").await;
+    run_sql(&runtime, "COMMENT ON TABLE lake.public.obs IS 'lake sensors'").await;
+    run_sql(&runtime, "COMMENT ON COLUMN lake.public.obs.id IS 'key'").await;
+    let error = sql_error(&runtime, "COMMENT ON COLUMN lake.public.obs.ghost IS 'x'").await;
+    assert!(error.contains("ghost"), "{error}");
+    assert_eq!(lake_comments(&runtime).await, expected);
+
+    run_sql(&runtime, "DETACH lake").await;
+    let lines = ["lake.public.obs|id|key", "lake.public.obs||lake sensors"];
+    assert_eq!(comments(&runtime).await, lines);
+
+    // A drop of the local table with the same name leaves the comments of the lake.
+    run_sql(&runtime, "COMMENT ON TABLE obs IS 'local'").await;
+    run_sql(&runtime, "DROP TABLE obs").await;
+    assert_eq!(comments(&runtime).await, lines);
+
+    drop(runtime);
+    let runtime = build_runtime(root.path(), Some(db_path)).await;
+    attach_catalog(&runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+    assert_eq!(lake_comments(&runtime).await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn null_removes_the_comments_of_a_detached_catalog() {
+    let rt = test_runtime().await;
+    let runtime = &rt.runtime;
+    attach_catalog(&runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+    run_sql(runtime, "COMMENT ON TABLE lake.public.obs IS 'lake sensors'").await;
+    run_sql(runtime, "COMMENT ON COLUMN lake.public.obs.id IS 'key'").await;
+    run_sql(runtime, "DETACH lake").await;
+
+    let error = sql_error(runtime, "COMMENT ON TABLE lake.public.obs IS 'x'").await;
+    assert!(error.contains("not found"), "{error}");
+    run_sql(runtime, "COMMENT ON TABLE lake.public.obs IS NULL").await;
+    run_sql(runtime, "COMMENT ON COLUMN lake.public.obs.id IS NULL").await;
+    assert!(comments(runtime).await.is_empty());
+    let error = sql_error(runtime, "COMMENT ON TABLE lake.public.obs IS NULL").await;
+    assert!(error.contains("not found"), "{error}");
 }

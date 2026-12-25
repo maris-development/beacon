@@ -1,35 +1,18 @@
-//! Free-text comments on tables and columns (`COMMENT ON TABLE | COLUMN`).
+//! The comments of one table (`COMMENT ON TABLE | COLUMN`), as a value.
 //!
-//! Comments are stored in a `db://<table>/comments.json` sidecar, next to the
-//! table's `table.json`, so they:
-//!
-//! - apply to every table type (listing/Lance/Iceberg/Delta/SQL/remote/view),
-//! - survive provider re-registration (materialized-view refresh, Iceberg alter),
-//! - are removed automatically on `DROP TABLE` (the table directory is deleted).
-//!
-//! Readers do not open the sidecar themselves. [`TableComments::apply`] merges
-//! the comments into the Arrow schema under the [`COMMENT_METADATA_KEY`]: the
-//! table comment goes into the schema metadata, each column comment into the
-//! metadata of its field.
+//! [`TableComments::apply`] merges the comments into the Arrow schema under the
+//! [`COMMENT_METADATA_KEY`]: the table comment goes into the schema metadata, each column
+//! comment into the metadata of its field. The statement planner stores the comments.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::Context;
-use arrow::datatypes::{Field, Fields, Schema, SchemaRef};
-use beacon_datafusion_ext::consts::DEFAULT_DB_STORE_URL_OBJECT_URL;
-use datafusion::prelude::SessionContext;
-use datafusion::common::TableReference;
+use arrow::datatypes::{Field, Fields, Schema};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::schema_persistence::SchemaPersistenceService;
-
 /// The schema and field metadata key that carries a comment.
 pub const COMMENT_METADATA_KEY: &str = "comment";
-
-/// The format version of the stored `comments.json` document.
-const COMMENTS_VERSION: u32 = 1;
 
 /// The comments of one table: an optional table comment and one comment per
 /// column, keyed by the exact column name.
@@ -46,17 +29,6 @@ pub struct TableComments {
     /// The comment on each column, keyed by column name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, String>,
-}
-
-/// The stored form of [`TableComments`], with its format version.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredComments {
-    version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    table: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    columns: BTreeMap<String, String>,
 }
 
 impl TableComments {
@@ -123,238 +95,15 @@ impl TableComments {
         }
         Schema::new_with_metadata(fields, metadata)
     }
-
-    fn decode(json: &str) -> anyhow::Result<Self> {
-        let stored: StoredComments =
-            serde_json::from_str(json).context("stored table comments are not valid")?;
-        anyhow::ensure!(
-            stored.version == COMMENTS_VERSION,
-            "stored table comments have version {}, but this server reads version {COMMENTS_VERSION}",
-            stored.version
-        );
-        Ok(Self {
-            table: stored.table,
-            columns: stored.columns,
-        })
-    }
-
-    fn encode(&self) -> anyhow::Result<String> {
-        let stored = StoredComments {
-            version: COMMENTS_VERSION,
-            table: self.table.clone(),
-            columns: self.columns.clone(),
-        };
-        Ok(serde_json::to_string_pretty(&stored)?)
-    }
 }
 
-fn ensure_column(schema: &Schema, column: &str) -> anyhow::Result<()> {
+/// Check that `column` exists in `schema`.
+pub fn ensure_column(schema: &Schema, column: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         schema.column_with_name(column).is_some(),
         "column '{column}' does not exist in the table schema"
     );
     Ok(())
-}
-
-fn persistence(ctx: &Arc<SessionContext>) -> SchemaPersistenceService {
-    SchemaPersistenceService::new(ctx.clone(), DEFAULT_DB_STORE_URL_OBJECT_URL.clone())
-}
-
-/// The live schema of the provider of `table`, without comments.
-async fn provider_schema(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-) -> anyhow::Result<SchemaRef> {
-    let provider = ctx
-        .table_provider(table.clone())
-        .await
-        .map_err(|_| anyhow::anyhow!("table '{table}' not found"))?;
-    Ok(provider.schema())
-}
-
-/// The sidecar key of `table`, or `None` when the table is not in the default
-/// schema. Only that schema persists its tables, so only its tables have comments.
-fn sidecar_key<'a>(ctx: &SessionContext, table: &'a TableReference) -> Option<&'a str> {
-    let config = ctx.copied_config();
-    let options = &config.options().catalog;
-    let in_catalog = table
-        .catalog()
-        .is_none_or(|catalog| catalog == options.default_catalog);
-    let in_schema = table
-        .schema()
-        .is_none_or(|schema| schema == options.default_schema);
-    (in_catalog && in_schema).then(|| table.table())
-}
-
-/// The comments stored for `table`, or none. Does not check that the table exists.
-pub async fn load_comments(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-) -> anyhow::Result<TableComments> {
-    let Some(key) = sidecar_key(ctx, table) else {
-        return Ok(TableComments::default());
-    };
-    match persistence(ctx).load_table_comments_json(key).await? {
-        Some(json) => {
-            TableComments::decode(&json).with_context(|| format!("comments of table '{table}'"))
-        }
-        None => Ok(TableComments::default()),
-    }
-}
-
-async fn store_comments(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-    comments: &TableComments,
-) -> anyhow::Result<()> {
-    let key = sidecar_key(ctx, table).ok_or_else(|| {
-        anyhow::anyhow!("table '{table}' is not in the default schema, so it cannot have comments")
-    })?;
-    let service = persistence(ctx);
-    if comments.is_empty() {
-        service.remove_table_comments_json(key).await?;
-    } else {
-        service
-            .persist_table_comments_json(key, comments.encode()?)
-            .await?;
-    }
-    Ok(())
-}
-
-/// The comments of a registered table.
-pub async fn get_table_comments(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-) -> anyhow::Result<TableComments> {
-    anyhow::ensure!(ctx.table_exist(table.clone())?, "table '{table}' not found");
-    load_comments(ctx, table).await
-}
-
-/// Replace all comments of a table, after a check against its live schema.
-pub async fn set_table_comments(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-    comments: TableComments,
-) -> anyhow::Result<()> {
-    let schema = provider_schema(ctx, table).await?;
-    let mut normalized = TableComments::default();
-    normalized.set_table(comments.table);
-    for (column, text) in comments.columns {
-        normalized.set_column(&column, Some(text));
-    }
-    normalized.validate(&schema)?;
-    store_comments(ctx, table, &normalized).await
-}
-
-/// Remove all comments of a registered table.
-pub async fn delete_table_comments(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(ctx.table_exist(table.clone())?, "table '{table}' not found");
-    store_comments(ctx, table, &TableComments::default()).await
-}
-
-/// `COMMENT ON TABLE <table> IS '<text>' | NULL`.
-pub async fn comment_on_table(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-    comment: Option<String>,
-    if_exists: bool,
-) -> anyhow::Result<()> {
-    if !ctx.table_exist(table.clone())? {
-        anyhow::ensure!(if_exists, "table '{table}' not found");
-        return Ok(());
-    }
-    let mut comments = load_comments(ctx, table).await?;
-    comments.set_table(comment);
-    store_comments(ctx, table, &comments).await
-}
-
-/// `COMMENT ON COLUMN <table>.<column> IS '<text>' | NULL`.
-///
-/// A `NULL` comment skips the column check, so it also removes the comment of a
-/// column that no longer exists.
-pub async fn comment_on_column(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-    column: &str,
-    comment: Option<String>,
-    if_exists: bool,
-) -> anyhow::Result<()> {
-    if !ctx.table_exist(table.clone())? {
-        anyhow::ensure!(if_exists, "table '{table}' not found");
-        return Ok(());
-    }
-    if comment.is_some() {
-        let schema = provider_schema(ctx, table).await?;
-        ensure_column(&schema, column)?;
-    }
-    let mut comments = load_comments(ctx, table).await?;
-    comments.set_column(column, comment);
-    store_comments(ctx, table, &comments).await
-}
-
-/// A column change of an `ALTER TABLE` that affects the comments.
-pub enum ColumnChange {
-    Rename { from: String, to: String },
-    Drop(String),
-}
-
-/// Apply the column changes of an `ALTER TABLE` to the stored comments, in order.
-pub async fn alter_columns(
-    ctx: &Arc<SessionContext>,
-    table: &TableReference,
-    changes: &[ColumnChange],
-) -> anyhow::Result<()> {
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let mut comments = load_comments(ctx, table).await?;
-    for change in changes {
-        match change {
-            ColumnChange::Rename { from, to } => comments.rename_column(from, to),
-            ColumnChange::Drop(column) => comments.set_column(column, None),
-        }
-    }
-    store_comments(ctx, table, &comments).await
-}
-
-/// One row of `beacon.system.comments`.
-pub struct CommentRow {
-    pub table: String,
-    pub column: Option<String>,
-    pub comment: String,
-}
-
-/// Every stored comment, sorted by table and then column (table comment first).
-pub async fn all_comments(ctx: &Arc<SessionContext>) -> anyhow::Result<Vec<CommentRow>> {
-    let mut rows = Vec::new();
-    for (table, json) in persistence(ctx).list_table_comments_json().await? {
-        let comments = match TableComments::decode(&json) {
-            Ok(comments) => comments,
-            Err(error) => {
-                tracing::warn!(table, %error, "skipped unreadable table comments");
-                continue;
-            }
-        };
-        if let Some(comment) = comments.table {
-            rows.push(CommentRow {
-                table: table.clone(),
-                column: None,
-                comment,
-            });
-        }
-        for (column, comment) in comments.columns {
-            rows.push(CommentRow {
-                table: table.clone(),
-                column: Some(column),
-                comment,
-            });
-        }
-    }
-    rows.sort_by(|a, b| (&a.table, &a.column).cmp(&(&b.table, &b.column)));
-    Ok(rows)
 }
 
 #[cfg(test)]
@@ -455,22 +204,5 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("ghost"), "{error}");
-    }
-
-    #[test]
-    fn stored_form_round_trips_with_a_version() {
-        let original = comments(Some("t"), &[("depth", "meters")]);
-
-        let json = original.encode().unwrap();
-
-        assert!(json.contains("\"version\": 1"), "{json}");
-        assert_eq!(TableComments::decode(&json).unwrap(), original);
-    }
-
-    #[test]
-    fn decode_rejects_an_unknown_version() {
-        let error = TableComments::decode(r#"{"version": 2, "table": "t"}"#).unwrap_err();
-
-        assert!(error.to_string().contains("version 2"), "{error}");
     }
 }

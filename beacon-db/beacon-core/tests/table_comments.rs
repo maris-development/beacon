@@ -1,7 +1,7 @@
 //! `COMMENT ON TABLE | COLUMN`: free-text comments that every consumer reads
 //! from the Arrow schema of `Runtime::table_arrow_schema`.
 //!
-//! Comments live in a `db://<table>/comments.json` sidecar. These tests pin the
+//! Comments live in the internal table `__beacon_comments`. These tests pin the
 //! SQL surface, the schema metadata, the lifecycle (`ALTER`, `DROP`, restart)
 //! and the `beacon.system.comments` listing.
 
@@ -177,7 +177,7 @@ async fn an_unknown_table_errors_unless_if_exists() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_tables_of_the_default_schema_take_comments() {
+async fn a_metadata_table_takes_no_comments() {
     let rt = restartable_runtime("tc-schema", |b| b).await;
     run(
         &rt,
@@ -377,4 +377,142 @@ async fn the_extension_statements_are_gone() {
             "{sql} must no longer run"
         );
     }
+}
+
+/// `beacon.system.comments` as `catalog.schema.table|column|comment` lines.
+async fn listed(rt: &TestRuntime) -> Vec<String> {
+    let batches = rt
+        .sql(
+            "SELECT table_catalog || '.' || table_schema || '.' || table_name || '|' \
+             || coalesce(column_name, '') || '|' || comment AS line \
+             FROM beacon.system.comments ORDER BY line",
+        )
+        .await;
+    let mut lines = Vec::new();
+    for batch in &batches {
+        for line in batch.column(0).as_string::<i32>().iter().flatten() {
+            lines.push(line.to_string());
+        }
+    }
+    lines
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_changes_at_the_same_time_all_stay() {
+    let rt = restartable_runtime("tc-parallel", |b| b).await;
+    let mut statements = Vec::new();
+    for number in 0..40 {
+        run(&rt, &[&format!("CREATE TABLE t{number} (a BIGINT)")]).await;
+        statements.push(format!("COMMENT ON TABLE t{number} IS 'comment {number}'"));
+    }
+    let mut writes = Vec::new();
+    for sql in &statements {
+        writes.push(rt.try_sql(sql));
+    }
+    for result in futures::future::join_all(writes).await {
+        result.expect("a parallel COMMENT ON");
+    }
+    assert_eq!(listed(&rt).await.len(), 40);
+    // Each insert adds a fragment, and the compaction merges them.
+    let fragments = rt
+        .sql(
+            "SELECT CAST(fragment_count AS BIGINT) FROM beacon.system.table_sizes \
+             WHERE table_name = '__beacon_comments'",
+        )
+        .await;
+    let fragments = common::scalar_i64(&fragments);
+    assert!(fragments < 40, "the table is not compacted: {fragments}");
+
+    let rt = rt.restart().await;
+    assert_eq!(listed(&rt).await.len(), 40);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drop_view_deletes_the_comments() {
+    let rt = restartable_runtime("tc-drop-view", |b| b).await;
+    run(
+        &rt,
+        &[
+            "CREATE VIEW v AS SELECT 1 AS a",
+            "COMMENT ON TABLE v IS 'old'",
+            "DROP VIEW v",
+        ],
+    )
+    .await;
+    assert!(listed(&rt).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn or_replace_keeps_the_comments() {
+    let rt = restartable_runtime("tc-or-replace", |b| b).await;
+    run(
+        &rt,
+        &[
+            "CREATE VIEW v AS SELECT 1 AS a",
+            "COMMENT ON TABLE v IS 'kept'",
+            "CREATE OR REPLACE VIEW v AS SELECT 2 AS a",
+        ],
+    )
+    .await;
+    assert_eq!(listed(&rt).await, ["beacon.public.v||kept"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quotes_in_names_and_texts_are_kept() {
+    let rt = restartable_runtime("tc-quotes", |b| b).await;
+    run(
+        &rt,
+        &[
+            r#"CREATE TABLE obs ("o'depth" DOUBLE)"#,
+            "COMMENT ON TABLE obs IS 'first'",
+            r#"COMMENT ON TABLE obs IS 'it''s "new"'"#,
+            r#"COMMENT ON COLUMN obs."o'depth" IS 'a''b'"#,
+            r#"COMMENT ON COLUMN obs."o'depth" IS 'c''d'"#,
+        ],
+    )
+    .await;
+    assert_eq!(
+        listed(&rt).await,
+        [
+            r#"beacon.public.obs|o'depth|c'd"#,
+            r#"beacon.public.obs||it's "new""#,
+        ]
+    );
+    run(&rt, &[r#"COMMENT ON COLUMN obs."o'depth" IS NULL"#]).await;
+    assert_eq!(listed(&rt).await, [r#"beacon.public.obs||it's "new""#]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_comments_table_always_exists() {
+    let rt = restartable_runtime("tc-always", |b| b).await;
+    let count = "SELECT count(*) FROM __beacon_comments";
+    assert_eq!(common::scalar_i64(&rt.sql(count).await), 0);
+
+    run(&rt, &["DROP TABLE __beacon_comments"]).await;
+    assert!(listed(&rt).await.is_empty());
+    let rt = rt.restart().await;
+    assert_eq!(common::scalar_i64(&rt.sql(count).await), 0);
+
+    run(
+        &rt,
+        &[
+            "DROP TABLE __beacon_comments",
+            "CREATE TABLE obs (depth DOUBLE)",
+            "COMMENT ON TABLE obs IS 'kept'",
+        ],
+    )
+    .await;
+    assert_eq!(listed(&rt).await, ["beacon.public.obs||kept"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_database_has_the_comments_table() {
+    let rt = restartable_runtime("tc-read-only", |b| b.with_read_only(true)).await;
+    let count = "SELECT count(*) FROM __beacon_comments";
+    assert_eq!(common::scalar_i64(&rt.sql(count).await), 0);
+    assert!(listed(&rt).await.is_empty());
+    assert!(rt.try_sql("CREATE TABLE obs (depth DOUBLE)").await.is_err());
+
+    let rt = rt.restart().await;
+    assert_eq!(common::scalar_i64(&rt.sql(count).await), 0);
 }

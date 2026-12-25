@@ -91,6 +91,8 @@ server. A query that runs at that moment continues to its end.
 - **An attached catalog does not survive a restart.** Run `ATTACH` again after a restart.
 - **A grant stays after `DETACH`.** A grant on `lake.public.obs` applies again to the next catalog
   with the name `lake`. See [Access control](/docs/2.1.0/security/access-control).
+- **A comment stays after `DETACH`.** It also applies again to the next catalog with the name
+  `lake`. See [Comments on an attached table](/docs/2.1.0/sql/comment-on#comments-on-an-attached-table).
 
 ## From a client
 

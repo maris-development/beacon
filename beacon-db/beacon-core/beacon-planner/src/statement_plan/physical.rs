@@ -36,7 +36,7 @@ use super::{
     },
     materialized_view, SessionCell,
 };
-use crate::comments;
+use super::comments;
 
 /// `PlanProperties` for a single-partition node producing `schema`.
 fn plan_properties(schema: SchemaRef) -> PlanProperties {

@@ -13,6 +13,7 @@
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
 
 mod actions;
+pub mod comments;
 pub(crate) mod crawler;
 mod definition;
 pub use beacon_sql_functions as functions;

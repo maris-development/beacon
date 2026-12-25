@@ -380,6 +380,10 @@ impl RuntimeBuilder {
         ));
         query_metrics.ensure_table().await?;
 
+        // The comments table always exists. `read_only` refuses only the statements of a caller,
+        // so a read-only database gets the table too.
+        crate::statement_plan::comments::ensure_comments_table(&session_ctx).await?;
+
         // `beacon.system` — the runtime state and the query metrics as SQL tables.
         let queries = Arc::new(crate::query_registry::QueryRegistry::default());
         let system_schema = register_system_schema(
@@ -863,6 +867,10 @@ fn build_session_config(
         // Late-filled by `init_crawler_manager` once the data lake and tables exist.
         .with_extension(new_crawler_manager_handle())
         .with_extension(secrets_store.clone())
+        // Runs the `COMMENT ON` changes one by one.
+        .with_extension(Arc::new(
+            crate::statement_plan::comments::CommentWriter::default(),
+        ))
         // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
         .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges

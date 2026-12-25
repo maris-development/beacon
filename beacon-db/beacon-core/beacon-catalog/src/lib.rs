@@ -1,7 +1,7 @@
 //! The catalog state of a Beacon instance.
 //!
 //! This crate holds what the instance stores about its tables: the persisted
-//! table definitions, the secrets, the comments, the crawlers and the SQL
+//! table definitions, the secrets, the crawlers and the SQL
 //! settings. It is the bottom layer of the `beacon-core` stack. It does not
 //! plan or run a statement.
 
