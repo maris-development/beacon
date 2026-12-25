@@ -2,15 +2,14 @@
 
 <img src="docs/public/beacon-logo-small.png" alt="" width="120">
 
-<h1>Beacon - A Data Lake Query Engine</h1>
+<h1>Beacon - An Open Source Data Lake Query Engine</h1>
 
 <p><b>Query millions of files with one SQL statement</b></p>
 
 <p>
 Beacon is a data lake query engine for scientific data. One server serves your whole community over SQL and JSON.<br>
 BeaconDB runs the same engine inside your Python process.<br>
-It reads NetCDF, Zarr, Parquet and many other formats where the files already are, on disk or on S3.<br>
-No download. No conversion. No ETL.
+It natively reads NetCDF, Zarr, Parquet and many other formats without transformation directly where the files already are, on disk or on S3.<br>
 </p>
 
 <p>
@@ -40,11 +39,11 @@ No download. No conversion. No ETL.
 
 ## Try it in 30 seconds
 
-A public Beacon server holds the World Ocean Database: 3.3 billion measurements. The source is the
-set of CF ragged array NetCDF files that NCEI publishes, with
+A public Beacon server holds the World Ocean Database: around 3.3 billion measurements. The source is the
+set of CF ragged array NetCDF files that NCEI publishes,
 [one folder for each year](https://www.ncei.noaa.gov/data/oceans/ncei/wod/). One
 [external table](https://maris-development.github.io/beacon/docs/2.1.0/data-sources/external-tables)
-over those files lets you query them with SQL. You need no account, no server and no download.
+over those files lets you query all of them together at the same time with SQL.
 
 ```bash
 pip install beacon-api
@@ -53,11 +52,11 @@ pip install beacon-api
 ```python
 from beacon_api import Client
 
-client = Client("https://beacon-wod.maris.nl")
+client = Client("https://beacon-wod.maris.nl", user_agent="beacon-repo-example")
 
 df = client.sql_query("""
     SELECT time, latitude, longitude, depth, temperature
-    FROM "easy-wod"
+    FROM easy_wod
     WHERE temperature > 20 AND depth < 10
     LIMIT 5
 """).to_pandas_dataframe()
@@ -74,14 +73,14 @@ print(df)
 4 2013-01-01 03:34:59.999714    18.732    121.966    7.0        25.73
 ```
 
-The query has no `ORDER BY`, so the server can send other rows.
+The query has no `ORDER BY`, so the server can send different rows.
 
-Now get each surface temperature of the year 2010:
+To get the surface temperature of the year 2010:
 
 ```python
 df = client.sql_query("""
     SELECT longitude, latitude, temperature
-    FROM "easy-wod"
+    FROM easy_wod
     WHERE time >= '2010-01-01' AND time < '2011-01-01' AND depth < 10
 """).to_pandas_dataframe()
 ```
@@ -90,7 +89,7 @@ df = client.sql_query("""
 <img src="docs/public/readme-wod-surface-temperature.webp" alt="A globe that turns. It shows 2.4 million sea surface temperature measurements of the year 2010, colored by temperature." width="460">
 </p>
 
-The server found 2,369,690 measurements in 3.3 billion and sent them in about 2 seconds. It sent only
+Beacon found 2,369,690 measurements out of 3.3 billion total and sent them in about 2 seconds. It sent only
 those rows and those three columns. The globe shows the result, with temperature as the color.
 
 ## One engine, two forms
@@ -99,7 +98,7 @@ Both forms read the same formats and run the same SQL.
 
 | | Beacon server | BeaconDB (beta) |
 | --- | --- | --- |
-| What it is | A server. Many clients query it over HTTP and Arrow Flight SQL. | A Python package. The engine runs inside your Python process. |
+| What it is | A server. Many clients query it over HTTP and Arrow Flight SQL. | A Python package. The engine runs inside your Python process like DuckDB. |
 | Use it when | Many users need the same data, or you control who reads which table. | You query files from a script or a notebook, and you want no server. |
 | Install | `docker run ghcr.io/maris-development/beacon` | `pip install beacondb` |
 
@@ -120,12 +119,12 @@ docker run -d --name beacon -p 5001:5001 \
 ```
 
 Port `5001` serves the HTTP API and the admin UI at `/admin`. Add `-p 32011:32011` for Arrow Flight
-SQL. Keep the three volumes: `./datasets` holds your files, `./tables` holds your tables and users,
+SQL. Keep the three volumes: `./datasets` holds your files, `./tables` holds the `beacon.db` file for persistent storage of table configurations,
 and `./plugins` holds the installed plugins. Without them, a new container starts empty.
 
 ### 2. Name your files as tables
 
-Copy files into `./datasets`. Beacon finds them. A path in a query is relative to that directory.
+Copy files into `./datasets`. Beacon exposes all the files by default in that directory as queryable objects. A path in a query is relative to that directory.
 
 ```sql
 -- One file
@@ -203,7 +202,7 @@ Arrow Flight SQL endpoint for JDBC and ADBC tools.
 
 ## Query your own files with BeaconDB (beta)
 
-BeaconDB needs no server and no Docker. A file is a table, on a local disk or on S3. This example
+BeaconDB doesn't need a server and Docker . A file can be queried as a table, on a local disk or on S3. This example
 joins two formats in one query. It reads ship measurements from Parquet files and a satellite grid
 of sea surface temperature from a Zarr store. It gives each measurement the grid value at the same
 position and day.
