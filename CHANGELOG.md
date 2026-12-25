@@ -49,9 +49,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Changed
 
-- **Comments are in one internal table.** Beacon keeps all comments in `__beacon_comments`. It
-  does not take over the comments of 2.1.0 or earlier, so run your `COMMENT ON` statements again
-  after the upgrade. `beacon.system.comments` has the new first columns `table_catalog` and
+- **Comments are in one internal table.** Beacon keeps all comments in `__beacon_comments`. The
+  first start copies the comments of 2.1.0 or earlier. The internal table `__beacon_migrations`
+  records this change. `beacon.system.comments` has the new first columns `table_catalog` and
   `table_schema`.
   ([#801](https://github.com/maris-development/beacon/issues/801))
 - **Short errors and plans for wide tables.** An unknown column in a query on an input with more

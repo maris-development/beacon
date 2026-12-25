@@ -249,8 +249,12 @@ detached catalog.
 
 ## Upgrade from 2.1.0 or earlier
 
-Beacon does not take over the comments of 2.1.0 or earlier. Run your `COMMENT ON` statements again
-after the upgrade. To save the comments, query `beacon.system.comments` before the upgrade.
+The first start after the upgrade copies the comments of 2.1.0 or earlier. You do not have to run
+your `COMMENT ON` statements again.
+
+Beacon copies the comments one time and keeps the old files. If you go back to the older version, it
+shows the old comments. Beacon does not copy a comment that you add in the older version after the
+upgrade.
 
 ## Replace presets with views
 

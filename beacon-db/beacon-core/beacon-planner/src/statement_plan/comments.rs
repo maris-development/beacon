@@ -7,6 +7,7 @@
 //!
 //! Each read and each write is a SQL statement. The start of Beacon creates the table.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -15,11 +16,9 @@ use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use beacon_catalog::comments::{ensure_column, TableComments};
 use datafusion::common::{ResolvedTableReference, TableReference};
-use datafusion::physical_plan::collect;
 use datafusion::prelude::SessionContext;
-use futures::future::BoxFuture;
 
-use super::{plan_sql, PlanSqlOptions};
+use crate::internal_sql::{full_name, internal_table, literal, run};
 use crate::metadata_names::is_metadata_schema;
 
 /// The internal managed table that holds the comments.
@@ -27,6 +26,9 @@ const COMMENTS_TABLE: &str = "__beacon_comments";
 
 /// The number of changes between two compactions of the table.
 const COMPACT_INTERVAL: usize = 32;
+
+/// The largest number of rows in one `INSERT`.
+const INSERT_ROWS: usize = 1000;
 
 /// Runs the comment changes of a session one by one. It holds the number of changes.
 #[derive(Debug, Default)]
@@ -101,6 +103,48 @@ pub async fn load_comments(
         }
     }
     Ok(comments)
+}
+
+/// Add the comments of `tables` that the comments table does not have. A stored comment stays.
+///
+/// The names are tables of the default schema. The tables can be absent.
+pub(crate) async fn add_missing_comments(
+    session: &Arc<SessionContext>,
+    tables: &[(String, TableComments)],
+) -> anyhow::Result<()> {
+    let mut stored = HashSet::new();
+    let batch = all_comments(session).await?;
+    let (catalogs, schemas) = (text_column(&batch, 0)?, text_column(&batch, 1)?);
+    let (names, columns) = (text_column(&batch, 2)?, text_column(&batch, 3)?);
+    for row in 0..batch.num_rows() {
+        let table = TableReference::full(catalogs.value(row), schemas.value(row), names.value(row));
+        let column = columns.is_valid(row).then(|| columns.value(row));
+        stored.insert((full_name(session, &table), column));
+    }
+
+    let mut rows = Vec::new();
+    for (table, comments) in tables {
+        let table = full_name(session, &TableReference::bare(table.as_str()));
+        if let Some(text) = &comments.table {
+            if !stored.contains(&(table.clone(), None)) {
+                rows.push(format!("({})", row_values(&table, None, text)));
+            }
+        }
+        for (column, text) in &comments.columns {
+            if !stored.contains(&(table.clone(), Some(column.as_str()))) {
+                rows.push(format!("({})", row_values(&table, Some(column), text)));
+            }
+        }
+    }
+    let store = store_name(session);
+    for rows in rows.chunks(INSERT_ROWS) {
+        run(
+            session,
+            format!("INSERT INTO {store} VALUES {}", rows.join(", ")),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// `COMMENT ON TABLE <table> IS '<text>' | NULL`.
@@ -266,16 +310,10 @@ impl Change {
                 let after = comment_of(current, column.as_deref());
                 let filter = row_filter(table, column.as_deref());
                 match (before, after) {
-                    (None, Some(text)) => statements.push(Statement::Insert(format!(
-                        "{}, {}, {}, {}, {}",
-                        literal(&table.catalog),
-                        literal(&table.schema),
-                        literal(&table.table),
-                        match column {
-                            Some(column) => literal(column),
-                            None => "NULL".to_string(),
-                        },
-                        literal(text)
+                    (None, Some(text)) => statements.push(Statement::Insert(row_values(
+                        table,
+                        column.as_deref(),
+                        text,
                     ))),
                     (Some(old), Some(text)) if old != *text => statements.push(Statement::Update {
                         set: format!("comment = {}", literal(text)),
@@ -308,6 +346,21 @@ impl Change {
     }
 }
 
+/// The values of one row of the comments table.
+fn row_values(table: &ResolvedTableReference, column: Option<&str>, text: &str) -> String {
+    let column = match column {
+        Some(column) => literal(column),
+        None => "NULL".to_string(),
+    };
+    format!(
+        "{}, {}, {}, {column}, {}",
+        literal(&table.catalog),
+        literal(&table.schema),
+        literal(&table.table),
+        literal(text)
+    )
+}
+
 fn comment_of<'a>(comments: &'a TableComments, column: Option<&str>) -> Option<&'a String> {
     match column {
         Some(column) => comments.columns.get(column),
@@ -315,22 +368,9 @@ fn comment_of<'a>(comments: &'a TableComments, column: Option<&str>) -> Option<&
     }
 }
 
-/// The full name of `table`. A missing part gets the default catalog or schema.
-fn full_name(session: &SessionContext, table: &TableReference) -> ResolvedTableReference {
-    let config = session.copied_config();
-    let options = &config.options().catalog;
-    table
-        .clone()
-        .resolve(&options.default_catalog, &options.default_schema)
-}
-
 /// The full SQL name of the comments table.
 fn store_name(session: &SessionContext) -> String {
-    let name = full_name(session, &TableReference::bare(COMMENTS_TABLE));
-    format!(
-        "\"{}\".\"{}\".\"{}\"",
-        name.catalog, name.schema, name.table
-    )
+    internal_table(session, COMMENTS_TABLE)
 }
 
 /// The SQL name of the comments table, or `None` after the super-user drops it.
@@ -358,27 +398,9 @@ fn row_filter(table: &ResolvedTableReference, column: Option<&str>) -> String {
     format!("{} AND {column}", table_filter(table))
 }
 
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
 fn text_column(batch: &RecordBatch, index: usize) -> anyhow::Result<&StringArray> {
     batch
         .column(index)
         .as_string_opt::<i32>()
         .with_context(|| format!("column {index} of {COMMENTS_TABLE} is not a text column"))
-}
-
-/// Run one internal statement. It is not a user query, so it has no metrics and no access check.
-///
-/// The future is boxed because `COMMENT ON` runs inside a plan that this function can make.
-fn run(
-    session: &Arc<SessionContext>,
-    sql: String,
-) -> BoxFuture<'_, anyhow::Result<Vec<RecordBatch>>> {
-    Box::pin(async move {
-        let plan = plan_sql(session, &sql, &PlanSqlOptions::default()).await?;
-        let plan = session.state().create_physical_plan(&plan).await?;
-        Ok(collect(plan, session.task_ctx()).await?)
-    })
 }
