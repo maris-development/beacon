@@ -103,3 +103,69 @@ async fn every_create_statement_accepts_a_safe_name() {
             .unwrap_or_else(|error| panic!("a table or view takes '-': {statement}: {error}"));
     }
 }
+
+/// The number of rows in `name`, or `error`.
+async fn read(rt: &common::TestRuntime, name: &str) -> String {
+    match rt.try_sql(&format!("SELECT * FROM {name}")).await {
+        Ok(batches) => common::total_rows(&batches).to_string(),
+        Err(_) => "error".to_string(),
+    }
+}
+
+/// Reads each kind of object by its bare name, its full name and its name in one quoted part.
+async fn read_all(rt: &common::TestRuntime, prefix: &str) -> Vec<String> {
+    let mut reads = Vec::new();
+    for object in ["t", "e", "v", "m"] {
+        let bare = read(rt, object).await;
+        let full = read(rt, &format!("beacon.public.{object}")).await;
+        let quoted = read(rt, &format!("\"{prefix}{object}\"")).await;
+        reads.push(format!("{object}: {bare}, {full}, {quoted}"));
+    }
+    reads
+}
+
+/// The names of each object before and after a restart, with each prefix that its `CREATE` accepts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn names_after_a_restart() {
+    for prefix in ["", "public.", "beacon.public."] {
+        let rt = common::restartable_runtime("object-names-restart", |b| b).await;
+        common::write_file(&rt.datasets_dir().join("obs/a.csv"), "id\n1\n2\n");
+        for statement in [
+            format!("CREATE TABLE {prefix}t AS SELECT 1 AS id"),
+            format!("CREATE EXTERNAL TABLE {prefix}e STORED AS CSV LOCATION 'obs/'"),
+            format!("CREATE VIEW {prefix}v AS SELECT 1 AS id"),
+            format!("CREATE MATERIALIZED VIEW {prefix}m AS SELECT 1 AS id"),
+        ] {
+            rt.sql(&statement).await;
+        }
+
+        if prefix.is_empty() {
+            let expected = ["t: 1, 1, 1", "e: 2, 2, 2", "v: 1, 1, 1", "m: 1, 1, 1"];
+            assert_eq!(read_all(&rt, prefix).await, expected);
+            let rt = rt.restart().await;
+            assert_eq!(read_all(&rt, prefix).await, expected, "after a restart");
+            continue;
+        }
+
+        let expected = [
+            "t: 1, 1, error",
+            "e: 2, 2, error",
+            "v: 1, 1, error",
+            "m: 1, 1, error",
+        ];
+        assert_eq!(read_all(&rt, prefix).await, expected, "with '{prefix}'");
+        // TODO: `e` and `m` load under the written name, so only the quoted name reads them.
+        let expected = [
+            "t: 1, 1, error",
+            "e: error, error, 2",
+            "v: 1, 1, error",
+            "m: error, error, 1",
+        ];
+        let rt = rt.restart().await;
+        assert_eq!(
+            read_all(&rt, prefix).await,
+            expected,
+            "after a restart, with '{prefix}'"
+        );
+    }
+}

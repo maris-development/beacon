@@ -93,6 +93,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **Index statements and `COMPACT TABLE` accept each table name.** `CREATE INDEX`, `DROP INDEX`,
+  `SHOW INDEXES` and `COMPACT TABLE` did not find a table such as `public."my-table"`, with a schema
+  and a dash in its name.
 - **`DETACH` removes the catalog.** The name stayed as an empty catalog in the listings.
 - **`ATTACH` lists only the tables of the remote itself.** For a remote with an attached
   catalog of its own, the table `lake.public.obs` of that remote showed as its `public.obs`.

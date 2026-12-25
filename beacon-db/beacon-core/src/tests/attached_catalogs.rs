@@ -1,8 +1,11 @@
 //! Tests for the catalogs beside the default one, over a catalog that counts its table loads.
 
+use std::sync::Arc;
+
 use arrow::array::AsArray;
 use arrow::record_batch::RecordBatch;
-use beacon_catalog::attached_catalogs::{attach_catalog, attached_catalogs};
+use beacon_catalog::attached_catalogs::{attach_catalog, attached_catalogs, catalog_operations};
+use beacon_catalog::table_name::table_reference;
 use futures::TryStreamExt;
 
 use crate::plan_validator::{allow_all, PlanFacts, PlanRead, PlanValidator, QueryLimits, TableFacts};
@@ -141,6 +144,41 @@ async fn the_default_catalog_setting_cannot_change() {
     }
     assert_eq!(rt.runtime.default_catalog_and_schema().0, "beacon");
     run_sql(&rt.runtime, "SET datafusion.execution.batch_size = 1024").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_catalog_has_operations() {
+    let rt = test_runtime().await;
+    let session = &rt.runtime.session_ctx;
+
+    let operations = catalog_operations(session, &table_reference("obs")).unwrap();
+    for name in ["public.obs", "beacon.public.obs"] {
+        let found = catalog_operations(session, &table_reference(name)).unwrap();
+        assert!(Arc::ptr_eq(&found, &operations), "{name}");
+    }
+
+    assert_eq!(session.catalog_names(), ["beacon"]);
+    let mut schemas = session.catalog("beacon").unwrap().schema_names();
+    schemas.sort();
+    assert_eq!(schemas, ["public", "system"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_statements_name_a_catalog_without_them() {
+    let rt = test_runtime().await;
+    attach_catalog(&rt.runtime.session_ctx, "lake", CountingCatalog::new()).unwrap();
+
+    for statement in [
+        "CREATE INDEX i ON {} (id)",
+        "DROP INDEX i ON {}",
+        "SHOW INDEXES ON {}",
+        "COMPACT TABLE {}",
+    ] {
+        let error = sql_error(&rt.runtime, &statement.replace("{}", "lake.public.obs")).await;
+        assert!(error.contains("the catalog 'lake' does not support this statement"), "{error}");
+        let error = sql_error(&rt.runtime, &statement.replace("{}", "nope.public.obs")).await;
+        assert!(error.contains("no catalog named 'nope'"), "{error}");
+    }
 }
 
 /// Port 1 refuses each connection, so a connect error shows that the name check came too late.

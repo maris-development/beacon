@@ -16,7 +16,9 @@ use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_arrow_tiff::datafusion::TiffFormatFactory;
 use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
+use beacon_catalog::local_catalog::LocalCatalog;
 use beacon_datafusion_ext::{
+    catalog::BeaconCatalog,
     consts::{DEFAULT_DB_STORE_URL_OBJECT_URL, TMP_STORE_URL_OBJECT_URL},
     format_ext::{new_file_format_registry_handle, FileFormatFactoryExt, FileFormatRegistry},
     listing_factory::{DefaultStore, ListingFactory, RootStore},
@@ -31,6 +33,7 @@ use beacon_functions::register_functions;
 use beacon_nd_execution::{NdFilterPushdown, NdProjectionPushdown};
 use beacon_redb_store::RedbStore;
 use datafusion::{
+    catalog::CatalogProvider,
     execution::{
         cache::cache_manager::CacheManagerConfig,
         disk_manager::DiskManagerBuilder,
@@ -365,6 +368,7 @@ impl RuntimeBuilder {
         register_schema_provider(
             &runtime_handle,
             &session_ctx,
+            session_cell.clone(),
             self.plugins_dir.as_deref(),
             &self.startup_plugins,
         )
@@ -569,6 +573,7 @@ async fn init_session_ctx(
 async fn register_schema_provider(
     runtime_handle: &Handle,
     session_ctx: &Arc<SessionContext>,
+    session_cell: SessionCell,
     plugins_dir: Option<&Path>,
     startup_plugins: &[(String, String)],
 ) -> anyhow::Result<()> {
@@ -580,10 +585,9 @@ async fn register_schema_provider(
         DEFAULT_DB_STORE_URL_OBJECT_URL.clone(),
     ));
 
-    session_ctx
-        .catalog("beacon")
-        .ok_or(anyhow::anyhow!("Failed to get catalog 'beacon'"))?
-        .register_schema("public", schema_provider.clone())?;
+    let catalog = BeaconCatalog::new(Arc::new(LocalCatalog::new(session_cell)));
+    catalog.register_schema("public", schema_provider.clone())?;
+    session_ctx.register_catalog("beacon", Arc::new(catalog));
 
     // A table load builds the store of its location, so the secrets load first.
     load_persisted_secrets_into_store(session_ctx).await;
