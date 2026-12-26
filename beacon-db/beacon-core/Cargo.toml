@@ -92,6 +92,7 @@ beacon-file-statistics = { path = "../beacon-file-statistics" }
 libc = "=0.2.189"
 
 [dev-dependencies]
+beacon-object-store = { path = "../beacon-object-store" }
 # Writes the Atlas fixtures the read tests read; the atlas writer takes ndarray
 # views, and Beacon itself never writes a collection.
 ndarray = { workspace = true }

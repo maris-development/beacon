@@ -255,11 +255,7 @@ impl ExtensionPlanner for BeaconExtensionPlanner {
 
         if let Some(attach) = any.downcast_ref::<logical::AttachNode>() {
             return Ok(Some(Arc::new(physical::AttachExec::new(
-                attach.name.clone(),
-                attach.url.clone(),
-                attach.credential.clone(),
-                attach.secret.clone(),
-                attach.tls,
+                attach.request.clone(),
                 session,
             ))));
         }

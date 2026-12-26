@@ -92,6 +92,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   fails too. Before, both replaced the catalog. The same `ATTACH` again, with an equal name, URL and
   `'tls'`, connects again and reads the new list of tables. A name holds only letters, digits, `_` and `-`. See
   [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
+- **`ATTACH` refuses an option that it does not know.** Before, Beacon ignored such an option.
+  `'tls'` takes only `'true'` or `'false'`. The new option `'type'` names the type of the catalog, and
+  its only value is `beacon`. See
+  [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
 - **An `ATTACH` URL can hold a username, a password and a path.** Beacon connects with the username
   and the password of `beacon://analyst:…@host:port`, and stores them as it stores the options. The
   path is for a remote behind a reverse proxy. See

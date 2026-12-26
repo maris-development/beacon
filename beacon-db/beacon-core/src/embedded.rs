@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use beacon_common::FileStatsConfig;
 use beacon_datafusion_ext::listing_factory::DefaultStore;
+use beacon_remote_catalog::RemoteCatalogType;
 use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
 use datafusion::scalar::ScalarValue;
 use tokio::runtime::Handle;
@@ -399,13 +400,12 @@ impl Database {
         tls: bool,
     ) -> anyhow::Result<()> {
         self.check_writer()?;
-        let request = AttachRequest {
-            name: name.to_string(),
-            url: url.to_string(),
-            credential: credential.into(),
-            tls,
-        };
-        attach::attach(&self.runtime.session_ctx, request).await
+        let mut options = credential.into().into_options();
+        options.insert("type".to_string(), RemoteCatalogType::NAME.to_string());
+        options.insert("tls".to_string(), tls.to_string());
+        let session = &self.runtime.session_ctx;
+        let request = AttachRequest::new(session, name, url, options)?;
+        attach::attach(session, request).await
     }
 
     /// Detach an attached catalog and delete its stored definition. Returns whether one was

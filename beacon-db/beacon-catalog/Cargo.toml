@@ -13,7 +13,6 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 datafusion = { workspace = true }
 parking_lot = { workspace = true }
-percent-encoding = "2"
 # Reads the plaintext out of a decrypted `EncryptedSecret` (a `secrecy::SecretString`).
 secrecy = { workspace = true }
 serde = { workspace = true }
@@ -23,4 +22,3 @@ tracing = { workspace = true }
 
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
 beacon-object-store = { path = "../beacon-object-store" }
-beacon-remote-catalog = { path = "../beacon-remote-catalog" }

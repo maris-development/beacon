@@ -37,6 +37,10 @@ DETACH lake;
   `'password'` for HTTP Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
   [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all of them for anonymous access.
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
+- **Type**: `'type'` is the type of the catalog. The only type is `beacon`, a remote Beacon. Without
+  this option, the scheme of the URL selects the type, and a bare `host:port` is of the type
+  `beacon`.
+- An option that the type does not know is an error. `'tls'` takes only `'true'` or `'false'`.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
 - The snapshot holds the tables of the remote itself. It leaves out each catalog that the remote

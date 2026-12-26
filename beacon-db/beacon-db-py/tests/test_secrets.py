@@ -174,7 +174,7 @@ def test_attach_with_unknown_secret_errors(con):
 
 def test_attach_with_a_non_beacon_secret_is_refused(con):
     con.execute("CREATE SECRET s3thing (TYPE S3, KEY_ID 'x')")
-    with pytest.raises(beacondb.Error, match="not a beacon secret"):
+    with pytest.raises(beacondb.Error, match="does not take the s3 secret"):
         con.attach("r", "beacon://127.0.0.1:1", secret="s3thing")
 
 

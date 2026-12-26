@@ -44,7 +44,7 @@ use beacon_sql_parser::statement::{
     ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
-use crate::attach::{split_credential, AttachCredential};
+use crate::attach::AttachRequest;
 use crate::table_name::object_name_table_reference;
 
 pub use lower::lower_df_statement;
@@ -79,7 +79,7 @@ pub async fn plan_sql(
         BeaconStatement::DropIndex(statement) => Ok(drop_index_plan(statement)),
         BeaconStatement::ShowIndexes(statement) => Ok(show_indexes_plan(statement)),
         BeaconStatement::CompactTable(statement) => Ok(compact_table_plan(statement)),
-        BeaconStatement::Attach(statement) => attach_plan(statement),
+        BeaconStatement::Attach(statement) => attach_plan(session, statement),
         BeaconStatement::Detach(statement) => Ok(detach_plan(statement)),
         BeaconStatement::Install(statement) => {
             Ok(install_plan(statement, options.plugins_dir.clone()))
@@ -256,45 +256,15 @@ pub(crate) fn drop_crawler_plan(statement: DropCrawlerStatement) -> LogicalPlan 
 
 /// Build the logical plan for `ATTACH '<url>' AS <name> [WITH (...)]`.
 ///
-/// Recognized options: `token` (bearer), `username`+`password` (Basic), and `tls`. Fallible
-/// because the credential combination is validated here (e.g. a token *and* a password is refused).
-pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalPlan> {
-    let secret = statement.options.get("secret").cloned();
-    let token = statement.options.get("token").cloned();
-    let username = statement.options.get("username").cloned();
-    let password = statement.options.get("password").cloned();
-    anyhow::ensure!(
-        !(secret.is_some() && (token.is_some() || username.is_some() || password.is_some())),
-        "ATTACH takes either a `secret` or inline credentials, not both"
-    );
-    // Inline credential (used when no `secret` is named); a named secret is resolved at execution.
-    let credential =
-        beacon_remote_catalog::RemoteCredential::from_parts(token, username, password)?;
-    let credential = match secret {
-        Some(secret) => AttachCredential::Secret(secret),
-        None => AttachCredential::Inline(credential),
-    };
-    // The plan shows its URL, so the credential leaves the URL here.
-    let (url, credential) = split_credential(&statement.url, credential)?;
-    let (credential, secret) = match credential {
-        AttachCredential::Inline(credential) => (credential, None),
-        AttachCredential::Secret(secret) => {
-            (beacon_remote_catalog::RemoteCredential::Anonymous, Some(secret))
-        }
-    };
-    let tls = statement
-        .options
-        .get("tls")
-        .map(|value| value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+/// The plan shows its URL, so the catalog type moves the credential out of the URL here.
+pub(crate) fn attach_plan(
+    session: &SessionContext,
+    statement: AttachStatement,
+) -> anyhow::Result<LogicalPlan> {
+    let AttachStatement { name, url, options } = statement;
+    let request = AttachRequest::new(session, &name, &url, options)?;
     Ok(LogicalPlan::Extension(Extension {
-        node: Arc::new(logical::AttachNode::new(
-            statement.name,
-            url,
-            credential,
-            secret,
-            tls,
-        )),
+        node: Arc::new(logical::AttachNode { request }),
     }))
 }
 

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, StringArray};
 use async_trait::async_trait;
+use beacon_catalog::operations::CatalogOperations;
 use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::catalog::TableProvider;
 use datafusion::datasource::TableType;
@@ -63,6 +64,8 @@ impl RemoteCatalogProvider {
         Self { schemas }
     }
 }
+
+impl CatalogOperations for RemoteCatalogProvider {}
 
 impl CatalogProvider for RemoteCatalogProvider {
     fn schema_names(&self) -> Vec<String> {

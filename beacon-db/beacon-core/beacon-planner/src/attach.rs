@@ -3,6 +3,7 @@
 //! The SQL statements and the embedded API share these functions. Each change of the catalog list
 //! also changes the internal table `__beacon_catalogs`, under one lock.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,13 +12,13 @@ use beacon_catalog::attached_catalogs::{
     attach_catalog, attach_lock, check_catalog_name, default_catalog, detach_catalog,
     replace_catalog,
 };
-use beacon_catalog::catalog_definition::{split_attach_url, CatalogDefinition, StoredCredential};
-use beacon_catalog::remote_catalog::open_catalog;
-use beacon_local_catalog::schema_persistence::load_unloaded_views;
-use beacon_object_store::secrets::secret_store;
+use beacon_catalog::catalog_definition::{find_secret, CatalogDefinition, StoredCredential};
+use beacon_catalog::catalog_type::{catalog_types, open_catalog, CatalogSource};
 pub use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_catalog::stored_catalog::StoredCatalog;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
+use beacon_local_catalog::schema_persistence::load_unloaded_views;
+use beacon_object_store::secrets::secret_store;
 use beacon_remote_catalog::RemoteCredential;
 use datafusion::catalog::CatalogProvider;
 use datafusion::prelude::SessionContext;
@@ -26,7 +27,7 @@ use tokio::task::JoinHandle;
 pub use crate::catalog_table::ensure_catalogs_table;
 use crate::catalog_table::{self, CatalogRow};
 
-/// The credential of an `ATTACH`.
+/// The credential of an `ATTACH` of a remote Beacon.
 #[derive(Debug, Clone)]
 pub enum AttachCredential {
     /// From the statement itself, or anonymous.
@@ -41,59 +42,88 @@ impl From<RemoteCredential> for AttachCredential {
     }
 }
 
-/// What an `ATTACH` asks for.
-#[derive(Debug, Clone)]
-pub struct AttachRequest {
-    pub name: String,
-    pub url: String,
-    pub credential: AttachCredential,
-    pub tls: bool,
-}
-
-/// Moves the credential of `url` out of it.
-///
-/// # Errors
-///
-/// Returns an error for a URL that is not valid, and when the URL and `credential` both have a
-/// credential.
-pub(crate) fn split_credential(
-    url: &str,
-    credential: AttachCredential,
-) -> anyhow::Result<(String, AttachCredential)> {
-    let (url, in_url) = split_attach_url(url)?;
-    if in_url == RemoteCredential::Anonymous {
-        return Ok((url, credential));
+impl AttachCredential {
+    /// The options of an `ATTACH` that give this credential.
+    pub fn into_options(self) -> HashMap<String, String> {
+        match self {
+            Self::Inline(credential) => credential.into_options(),
+            Self::Secret(name) => HashMap::from([("secret".to_string(), name)]),
+        }
     }
-    anyhow::ensure!(
-        matches!(
-            credential,
-            AttachCredential::Inline(RemoteCredential::Anonymous)
-        ),
-        "the ATTACH has credentials in its URL and in its options; use one of them"
-    );
-    Ok((url, AttachCredential::Inline(in_url)))
 }
 
-/// Attaches a remote Beacon as a catalog and stores its definition, so the next start attaches it
-/// again.
+/// What an `ATTACH` asks for. `Debug` shows no secret value.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Hash)]
+pub struct AttachRequest {
+    pub(crate) name: String,
+    pub(crate) catalog_type: String,
+    pub(crate) source: CatalogSource,
+    /// The name of the secret in the options.
+    secret: Option<String>,
+}
+
+impl AttachRequest {
+    /// The request of `ATTACH '<url>' AS <name> WITH (<options>)`.
+    ///
+    /// The option `type` selects the catalog type, and without it the scheme of the URL does. The
+    /// type reads the other options, except `secret`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unknown type, for a URL or an option that the type refuses, and for
+    /// a `secret` together with another credential.
+    pub fn new(
+        session: &SessionContext,
+        name: &str,
+        url: &str,
+        options: HashMap<String, String>,
+    ) -> anyhow::Result<Self> {
+        let mut lower = BTreeMap::new();
+        for (option, value) in options {
+            let option = option.to_ascii_lowercase();
+            anyhow::ensure!(
+                !lower.contains_key(&option),
+                "the ATTACH has the option '{option}' two times"
+            );
+            lower.insert(option, value);
+        }
+        let types = catalog_types(session)?;
+        let catalog_type = types.select(lower.remove("type").as_deref(), url)?;
+        let secret = lower.remove("secret");
+        let source = catalog_type.source(url, lower)?;
+        anyhow::ensure!(
+            secret.is_none() || source.credential.is_empty(),
+            "ATTACH takes either a `secret` or inline credentials, not both"
+        );
+        Ok(Self {
+            name: name.to_string(),
+            catalog_type: catalog_type.name().to_string(),
+            source,
+            secret,
+        })
+    }
+}
+
+/// Attaches a catalog and stores its definition, so the next start attaches it again.
 ///
 /// The same `ATTACH` again connects again and stores its credential. The name, the URL and the
 /// options must be equal to those of the stored catalog.
 ///
 /// # Errors
 ///
-/// Returns an error when the name or the URL is not valid, when another catalog has the name, when
-/// the secret does not exist, when the remote does not answer, or when the row does not store.
+/// Returns an error when the name is not valid, when another catalog has the name, when the secret
+/// does not exist, when the catalog does not open, or when the row does not store.
 pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> anyhow::Result<()> {
     let AttachRequest {
         name,
-        url,
-        credential,
-        tls,
+        catalog_type,
+        mut source,
+        secret,
     } = request;
-    let (url, credential) = split_credential(&url, credential)?;
+    let types = catalog_types(session)?;
+    let catalog_type = types.select(Some(&catalog_type), &source.url)?;
     let secrets = secret_store(session)?;
-    let mut definition = CatalogDefinition::remote(&url, StoredCredential::None, tls);
+    let mut definition = CatalogDefinition::new(catalog_type.name(), &source);
 
     let row = catalog_table::load(session, &name).await?;
     let same = name != default_catalog(session)
@@ -103,23 +133,19 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
         check_catalog_name(session, &name)?;
     }
 
-    let (credential, persistent) = match credential {
-        AttachCredential::Inline(inline) => (inline, None),
-        AttachCredential::Secret(secret) => {
-            let found = secrets
-                .get(&secret)
-                .with_context(|| format!("no secret named '{secret}'"))?;
-            let credential = RemoteCredential::from_secret(&found)?;
-            (credential, found.persistent.then_some(secret))
-        }
-    };
-    definition.credential = match persistent {
-        Some(secret) => StoredCredential::Secret(secret),
+    let mut persistent = false;
+    if let Some(secret) = &secret {
+        let found = find_secret(catalog_type.as_ref(), &secrets, secret)?;
+        persistent = found.persistent;
+        source.credential = found.options.into();
+    }
+    definition.credential = match secret {
+        Some(secret) if persistent => StoredCredential::Secret(secret),
         // A session secret is gone after a restart, so the row holds its credential.
-        None => StoredCredential::from_inline(&credential, &url, tls, secrets.master_key())?,
+        _ => StoredCredential::new(&source, secrets.master_key())?,
     };
     // The connect runs without the lock, so a slow remote does not stop another `ATTACH`.
-    let catalog = open_catalog(&definition, credential).await?;
+    let catalog = open_catalog(catalog_type.as_ref(), &source).await?;
 
     // A task of its own completes when the query is cancelled, so the list and the row agree.
     tokio::spawn(register(session.clone(), name, definition, catalog, same))

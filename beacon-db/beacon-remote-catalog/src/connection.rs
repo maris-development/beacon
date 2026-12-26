@@ -1,5 +1,7 @@
 //! Flight SQL client connection to a remote Beacon instance.
 
+use std::collections::HashMap;
+
 use anyhow::Context as _;
 use arrow::record_batch::RecordBatch;
 use arrow_flight::flight_service_client::FlightServiceClient;
@@ -43,17 +45,16 @@ impl std::fmt::Debug for RemoteCredential {
 }
 
 impl RemoteCredential {
-    /// Build a credential from a stored `TYPE BEACON` secret's options (`token`, or
-    /// `username`/`password`).
-    pub fn from_secret(secret: &beacon_object_store::secrets::Secret) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            secret.secret_type == beacon_object_store::secrets::SecretType::Beacon,
-            "secret '{}' is a {} secret, not a beacon secret",
-            secret.name,
-            secret.secret_type.as_str()
-        );
-        let option = |key: &str| secret.options.get(key).cloned();
-        Self::from_parts(option("token"), option("username"), option("password"))
+    /// The options of an `ATTACH` that give this credential.
+    pub fn into_options(self) -> HashMap<String, String> {
+        match self {
+            Self::Anonymous => HashMap::new(),
+            Self::Bearer(token) => HashMap::from([("token".to_string(), token)]),
+            Self::Basic { username, password } => HashMap::from([
+                ("username".to_string(), username),
+                ("password".to_string(), password),
+            ]),
+        }
     }
 
     /// Build a credential from the individual pieces a user may supply (via keywords or SQL

@@ -37,7 +37,7 @@ use super::{
     materialized_view, SessionCell,
 };
 use super::comments;
-use crate::attach::{self, AttachCredential, AttachRequest};
+use crate::attach::{self, AttachRequest};
 
 /// `PlanProperties` for a single-partition node producing `schema`.
 fn plan_properties(schema: SchemaRef) -> PlanProperties {
@@ -385,55 +385,35 @@ side_effect_exec!(
     }
 );
 
-/// Physical node for `ATTACH '<url>' AS <name>` — mounts a remote Beacon as a catalog.
+/// Physical node for `ATTACH '<url>' AS <name>`, which adds a catalog to the session.
 #[derive(Debug)]
 pub(crate) struct AttachExec {
-    name: String,
-    url: String,
-    credential: beacon_remote_catalog::RemoteCredential,
-    secret: Option<String>,
-    tls: bool,
+    request: AttachRequest,
     session: SessionCell,
     cache: Arc<PlanProperties>,
 }
 
 impl AttachExec {
-    pub(crate) fn new(
-        name: String,
-        url: String,
-        credential: beacon_remote_catalog::RemoteCredential,
-        secret: Option<String>,
-        tls: bool,
-        session: SessionCell,
-    ) -> Self {
+    pub(crate) fn new(request: AttachRequest, session: SessionCell) -> Self {
         Self {
-            name,
-            url,
-            credential,
-            secret,
-            tls,
+            request,
             session,
             cache: Arc::new(side_effect_properties()),
         }
     }
     fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Credentials are never printed.
-        write!(f, "AttachExec: name={} url={}", self.name, self.url)
+        // The source has a credential, so only its URL is here.
+        write!(
+            f,
+            "AttachExec: name={} type={} url={}",
+            self.request.name, self.request.catalog_type, self.request.source.url
+        )
     }
 }
 
 side_effect_exec!(AttachExec, "AttachExec", |exec: &AttachExec| {
     let session = upgrade_session(&exec.session)?;
-    let credential = match &exec.secret {
-        Some(secret) => AttachCredential::Secret(secret.clone()),
-        None => AttachCredential::Inline(exec.credential.clone()),
-    };
-    let request = AttachRequest {
-        name: exec.name.clone(),
-        url: exec.url.clone(),
-        credential,
-        tls: exec.tls,
-    };
+    let request = exec.request.clone();
     Ok(side_effect_stream(async move {
         attach::attach(&session, request).await.map_err(to_df_err)
     }))

@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use crate::operations::{BeaconCatalog, CatalogOperations};
 use datafusion::catalog::{CatalogProvider, CatalogProviderList, MemoryCatalogProviderList};
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
 use crate::name_rule::check_new_name;
+use crate::operations::{BeaconCatalog, CatalogOperations};
 use crate::stored_catalog::StoredCatalog;
 
 /// Runs each change of the attached catalogs and of their rows one by one.

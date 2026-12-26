@@ -16,7 +16,7 @@ use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_arrow_tiff::datafusion::TiffFormatFactory;
 use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
-use beacon_local_catalog::local_catalog::LocalCatalog;
+use beacon_catalog::catalog_type::{CatalogType, CatalogTypes};
 use beacon_catalog::operations::BeaconCatalog;
 use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_datafusion_ext::{
@@ -27,6 +27,7 @@ use beacon_datafusion_ext::{
     secrets::SecretStore,
     session_cell::{new_session_cell, SessionCell},
 };
+use beacon_local_catalog::local_catalog::LocalCatalog;
 use beacon_type_widening::{
     ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
 };
@@ -117,6 +118,8 @@ pub struct RuntimeBuilder {
     pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,
 
     connect_limits: Option<ConnectLimits>,
+
+    catalog_types: Vec<Arc<dyn CatalogType>>,
 }
 
 impl RuntimeBuilder {
@@ -262,6 +265,12 @@ impl RuntimeBuilder {
 
     pub fn with_secrets_encryption(mut self, key: [u8; 32]) -> Self {
         self.secrets_encryption_key = Some(key);
+        self
+    }
+
+    /// Adds a type of catalog that `ATTACH` can open, beside a remote Beacon.
+    pub fn with_catalog_type(mut self, catalog_type: Arc<dyn CatalogType>) -> Self {
+        self.catalog_types.push(catalog_type);
         self
     }
 
@@ -881,6 +890,10 @@ fn build_session_config(
     session_cell: SessionCell,
     runtime_handle: &Handle,
 ) -> anyhow::Result<SessionConfig> {
+    let mut catalog_types = CatalogTypes::new(Arc::new(beacon_remote_catalog::RemoteCatalogType));
+    for catalog_type in &builder.catalog_types {
+        catalog_types.add(catalog_type.clone())?;
+    }
     // The managed tables and the statistics tables share one warehouse.
     let warehouse = Arc::new(beacon_lance::LanceWarehouse::new(db_store));
     // Plan-time code reaches these settings through the SessionConfig extensions,
@@ -907,6 +920,8 @@ fn build_session_config(
         ))
         // Runs the changes of the attached catalogs one by one.
         .with_extension(Arc::new(crate::attached_catalogs::AttachLock::default()))
+        // The types that `ATTACH` can open.
+        .with_extension(Arc::new(catalog_types))
         // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
         .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges

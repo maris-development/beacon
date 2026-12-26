@@ -13,6 +13,7 @@ use std::{
 };
 
 use arrow::datatypes::{DataType, Field, Schema};
+use crate::attach::AttachRequest;
 use datafusion::{
     common::{DFSchema, DFSchemaRef, TableReference},
     error::Result,
@@ -421,34 +422,10 @@ impl UserDefinedLogicalNodeCore for DropCrawlerNode {
     }
 }
 
-/// Logical node for `ATTACH '<url>' AS <name>` — mounts a remote Beacon as a catalog.
+/// Logical node for `ATTACH '<url>' AS <name>`, which adds a catalog to the session.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct AttachNode {
-    pub(crate) name: String,
-    pub(crate) url: String,
-    pub(crate) credential: beacon_remote_catalog::RemoteCredential,
-    /// Name of a `TYPE BEACON` secret to authenticate with, resolved at execution. Mutually
-    /// exclusive with an inline `credential`.
-    pub(crate) secret: Option<String>,
-    pub(crate) tls: bool,
-}
-
-impl AttachNode {
-    pub(crate) fn new(
-        name: String,
-        url: String,
-        credential: beacon_remote_catalog::RemoteCredential,
-        secret: Option<String>,
-        tls: bool,
-    ) -> Self {
-        Self {
-            name,
-            url,
-            credential,
-            secret,
-            tls,
-        }
-    }
+    pub(crate) request: AttachRequest,
 }
 
 impl UserDefinedLogicalNodeCore for AttachNode {
@@ -465,16 +442,16 @@ impl UserDefinedLogicalNodeCore for AttachNode {
         vec![]
     }
     fn fmt_for_explain(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        // The token is a credential — never print it.
-        write!(f, "Attach: name={} url={}", self.name, self.url)
+        // The source has a credential, so only its URL is here.
+        write!(
+            f,
+            "Attach: name={} type={} url={}",
+            self.request.name, self.request.catalog_type, self.request.source.url
+        )
     }
     fn with_exprs_and_inputs(&self, _exprs: Vec<Expr>, _inputs: Vec<LogicalPlan>) -> Result<Self> {
         Ok(Self {
-            name: self.name.clone(),
-            url: self.url.clone(),
-            credential: self.credential.clone(),
-            secret: self.secret.clone(),
-            tls: self.tls,
+            request: self.request.clone(),
         })
     }
 }

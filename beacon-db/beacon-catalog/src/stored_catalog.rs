@@ -1,8 +1,8 @@
 //! A stored catalog, which connects one time.
 //!
 //! The start of Beacon adds one for each stored catalog, so a remote that is down keeps its name.
-//! The start then connects each one, and a query that
-//! names the catalog connects it when the start did not.
+//! The start then connects each one, and a query that names the catalog connects it when the start
+//! did not.
 
 use std::fmt;
 use std::sync::{Arc, Weak};
@@ -11,16 +11,15 @@ use std::time::Duration;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
-use beacon_remote_catalog::RemoteCredential;
+use beacon_object_store::secrets::secret_store;
 use datafusion::catalog::{CatalogProvider, SchemaProvider, TableProvider};
 use datafusion::error::{DataFusionError, Result as DFResult};
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::catalog_definition::{CatalogDefinition, StoredCredential, REMOTE_CATALOG_TYPE};
-use crate::remote_catalog::open_catalog;
-use beacon_object_store::secrets::secret_store;
+use crate::catalog_definition::{CatalogDefinition, StoredCredential};
+use crate::catalog_type::{catalog_types, open_catalog, CatalogSource, CatalogType};
 
 const NOT_READABLE: &str = "its stored definition is not readable";
 const UNKNOWN_TYPE: &str = "its type is unknown";
@@ -143,10 +142,13 @@ impl StoredCatalog {
         if let Some(error) = self.recent_failure() {
             return Err(error);
         }
-        let (definition, credential) = self.prepare()?;
+        let (catalog_type, source) = self.prepare()?;
         // The session is not held here, because a remote can take the full limit.
-        let opened =
-            tokio::time::timeout(self.limits.attempt, open_catalog(definition, credential)).await;
+        let opened = tokio::time::timeout(
+            self.limits.attempt,
+            open_catalog(catalog_type.as_ref(), &source),
+        )
+        .await;
         let next_try = Some(Instant::now() + self.limits.retry);
         match opened {
             Ok(Ok(catalog)) => {
@@ -158,38 +160,46 @@ impl StoredCatalog {
             Err(_) => {
                 let reason = format!(
                     "the remote '{}' did not answer in {:?}",
-                    definition.url, self.limits.attempt
+                    source.url, self.limits.attempt
                 );
                 Err(self.fail(CONNECTION_FAILED, reason, next_try))
             }
         }
     }
 
-    /// The definition and its credential. Each failure here needs no network, so it has no wait.
-    fn prepare(&self) -> anyhow::Result<(&CatalogDefinition, RemoteCredential)> {
+    /// The type and the source of the catalog. Each failure here needs no network, so it has no wait.
+    fn prepare(&self) -> anyhow::Result<(Arc<dyn CatalogType>, CatalogSource)> {
         let definition = match &self.definition {
             Ok(definition) => definition,
             Err(reason) => return Err(self.fail(NOT_READABLE, reason.clone(), None)),
         };
-        if definition.catalog_type != REMOTE_CATALOG_TYPE {
+        let session = upgrade_session(&self.session, "attached catalog")?;
+        let types = catalog_types(&session)?;
+        let Some(catalog_type) = types.by_name(&definition.catalog_type) else {
             let reason = format!("unknown catalog type '{}'", definition.catalog_type);
             return Err(self.fail(UNKNOWN_TYPE, reason, None));
+        };
+        let mut source = match catalog_type.source(&definition.url, definition.options.clone()) {
+            Ok(source) => source,
+            Err(error) => return Err(self.fail(NOT_READABLE, format!("{error:#}"), None)),
+        };
+        if !source.credential.is_empty() {
+            let reason = "the URL or the options have a credential".to_string();
+            return Err(self.fail(NOT_READABLE, reason, None));
         }
-        let session = upgrade_session(&self.session, "attached catalog")?;
         let secrets = secret_store(&session)?;
-        match definition
-            .credential
-            .resolve(&secrets, &definition.url, definition.tls())
-        {
-            Ok(credential) => Ok((definition, credential)),
+        let credential = &definition.credential;
+        match credential.resolve(catalog_type.as_ref(), &source, &secrets) {
+            Ok(credential) => source.credential = credential,
             Err(error) => {
-                let short = match &definition.credential {
+                let short = match credential {
                     StoredCredential::Secret(name) if secrets.get(name).is_none() => NO_SECRET,
                     _ => NOT_USABLE,
                 };
-                Err(self.fail(short, format!("{error:#}"), None))
+                return Err(self.fail(short, format!("{error:#}"), None));
             }
         }
+        Ok((catalog_type.clone(), source))
     }
 
     /// Stores and logs a failure, and returns its short error.
@@ -278,16 +288,21 @@ impl SchemaProvider for StoredSchema {
 mod tests {
     use std::sync::OnceLock;
 
-    use beacon_datafusion_ext::secrets::SecretStore;
+    use beacon_object_store::SecretStore;
     use datafusion::prelude::{SessionConfig, SessionContext};
 
     use super::*;
     use crate::attached_catalogs::attach_catalog;
+    use crate::catalog_type::tests::Silent;
+    use crate::catalog_type::CatalogTypes;
+
+    const URL: &str = "silent://h:1";
 
     fn session() -> (Arc<SessionContext>, SessionCell) {
         let config = SessionConfig::new()
             .with_default_catalog_and_schema("beacon", "public")
-            .with_extension(Arc::new(SecretStore::new()));
+            .with_extension(Arc::new(SecretStore::new()))
+            .with_extension(Arc::new(CatalogTypes::new(Arc::new(Silent("silent", &[])))));
         let session = Arc::new(SessionContext::new_with_config(config));
         let cell: SessionCell = Arc::new(OnceLock::new());
         cell.set(Arc::downgrade(&session)).unwrap();
@@ -297,10 +312,9 @@ mod tests {
     fn attach_stored(
         session: &SessionContext,
         cell: SessionCell,
-        url: &str,
         attempt: Duration,
     ) -> Arc<StoredCatalog> {
-        let definition = CatalogDefinition::remote(url, StoredCredential::None, false);
+        let definition = CatalogDefinition::new("silent", &CatalogSource::new(URL));
         let limits = ConnectLimits {
             attempt,
             ..ConnectLimits::default()
@@ -308,13 +322,6 @@ mod tests {
         let catalog = StoredCatalog::new("lake".to_string(), Ok(definition), cell, limits);
         attach_catalog(session, "lake", catalog.clone()).unwrap();
         catalog
-    }
-
-    /// A listener that never accepts. The system still completes the TCP connect.
-    fn silent_remote() -> (std::net::TcpListener, String) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("beacon://{}", listener.local_addr().unwrap());
-        (listener, url)
     }
 
     #[test]
@@ -328,22 +335,19 @@ mod tests {
     #[tokio::test]
     async fn only_the_full_reason_has_the_address() {
         let (session, cell) = session();
-        let (_listener, url) = silent_remote();
-        let limit = Duration::from_millis(100);
-        let catalog = attach_stored(&session, cell, &url, limit);
+        let catalog = attach_stored(&session, cell, Duration::from_millis(100));
         let error = catalog.connect().await.unwrap_err().to_string();
         assert_eq!(
             error,
             "the catalog 'lake' is not available: the connection to the remote failed"
         );
-        assert!(catalog.reason().unwrap().contains(&url));
+        assert!(catalog.reason().unwrap().contains(URL));
     }
 
     #[tokio::test]
     async fn a_connect_holds_no_session() {
         let (session, cell) = session();
-        let (_listener, url) = silent_remote();
-        let catalog = attach_stored(&session, cell.clone(), &url, Duration::from_secs(60));
+        let catalog = attach_stored(&session, cell.clone(), Duration::from_secs(60));
         let connect = tokio::spawn(async move { catalog.connect().await.map(|_| ()) });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!connect.is_finished());
