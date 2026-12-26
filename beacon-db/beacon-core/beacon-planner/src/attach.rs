@@ -65,7 +65,7 @@ pub struct AttachRequest {
 impl AttachRequest {
     /// The request of `ATTACH '<url>' AS <name> WITH (<options>)`.
     ///
-    /// The option `type` selects the catalog type, and without it the scheme of the URL does. The
+    /// The option `type` selects the catalog type. Without it, the catalog is a remote Beacon. The
     /// type reads the other options, except `secret`.
     ///
     /// # Errors
@@ -88,7 +88,7 @@ impl AttachRequest {
             lower.insert(option, value);
         }
         let types = catalog_types(session)?;
-        let catalog_type = types.select(lower.remove("type").as_deref(), url)?;
+        let catalog_type = types.select(lower.remove("type").as_deref())?;
         let secret = lower.remove("secret");
         let source = catalog_type.source(url, lower)?;
         anyhow::ensure!(
@@ -121,7 +121,7 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
         secret,
     } = request;
     let types = catalog_types(session)?;
-    let catalog_type = types.select(Some(&catalog_type), &source.url)?;
+    let catalog_type = types.select(Some(&catalog_type))?;
     let secrets = secret_store(session)?;
     let mut definition = CatalogDefinition::new(catalog_type.name(), &source);
 

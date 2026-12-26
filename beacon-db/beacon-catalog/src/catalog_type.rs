@@ -75,13 +75,6 @@ pub trait CatalogType: fmt::Debug + Send + Sync {
     /// The name in `WITH ('type' ...)` and in the stored row, in lower case.
     fn name(&self) -> &str;
 
-    /// The URL schemes that select this type in an `ATTACH` without a `type`, in lower case.
-    ///
-    /// A scheme belongs to one type only, so a type with `https` URLs has no scheme here.
-    fn schemes(&self) -> Vec<String> {
-        Vec::new()
-    }
-
     /// Reads the URL and the options of an `ATTACH`, or of a stored row.
     ///
     /// It moves each secret value to the credential. The URL and the options of the result must
@@ -127,7 +120,7 @@ pub async fn open_catalog(
 pub struct CatalogTypes(Vec<Arc<dyn CatalogType>>);
 
 impl CatalogTypes {
-    /// The list with `default`, the type of a URL without a scheme.
+    /// The list with `default`, the type of an `ATTACH` without a `type`.
     pub fn new(default: Arc<dyn CatalogType>) -> Self {
         Self(vec![default])
     }
@@ -136,21 +129,13 @@ impl CatalogTypes {
     ///
     /// # Errors
     ///
-    /// Returns an error when another type has the name or one of the schemes.
+    /// Returns an error when another type has the name.
     pub fn add(&mut self, new: Arc<dyn CatalogType>) -> anyhow::Result<()> {
         let name = new.name();
         anyhow::ensure!(
             self.by_name(name).is_none(),
             "there is a catalog type '{name}' already"
         );
-        for scheme in new.schemes() {
-            if let Some(other) = self.by_scheme(&scheme) {
-                anyhow::bail!(
-                    "the catalog type '{name}' has the URL scheme '{scheme}' of the type '{}'",
-                    other.name()
-                );
-            }
-        }
         self.0.push(new);
         Ok(())
     }
@@ -166,35 +151,16 @@ impl CatalogTypes {
         None
     }
 
-    fn by_scheme(&self, scheme: &str) -> Option<&Arc<dyn CatalogType>> {
-        for known in &self.0 {
-            for own in known.schemes() {
-                if own.eq_ignore_ascii_case(scheme) {
-                    return Some(known);
-                }
-            }
-        }
-        None
-    }
-
-    /// The type of an `ATTACH`: the type `name`, or else the type with the scheme of `url`.
+    /// The type of an `ATTACH`: the type `name`, or else the default type.
     ///
     /// # Errors
     ///
-    /// Returns an error when no type has that name or that scheme.
-    pub fn select(&self, name: Option<&str>, url: &str) -> anyhow::Result<&Arc<dyn CatalogType>> {
-        if let Some(name) = name {
-            return self
+    /// Returns an error when no type has that name.
+    pub fn select(&self, name: Option<&str>) -> anyhow::Result<&Arc<dyn CatalogType>> {
+        match name {
+            Some(name) => self
                 .by_name(name)
-                .with_context(|| format!("no catalog type '{name}'; {}", self.known()));
-        }
-        match scheme_of(url) {
-            Some(scheme) => self.by_scheme(scheme).with_context(|| {
-                format!(
-                    "no catalog type has the URL scheme '{scheme}'; {}",
-                    self.known()
-                )
-            }),
+                .with_context(|| format!("no catalog type '{name}'; {}", self.known())),
             None => self.0.first().context("there are no catalog types"),
         }
     }
@@ -206,17 +172,6 @@ impl CatalogTypes {
         }
         format!("the known types are {}", names.join(", "))
     }
-}
-
-/// The scheme of `url`. A `://` later in the URL, such as in a password, starts no scheme.
-fn scheme_of(url: &str) -> Option<&str> {
-    let (scheme, _) = url.trim().split_once("://")?;
-    for character in scheme.chars() {
-        if !character.is_ascii_alphanumeric() && !"+-.".contains(character) {
-            return None;
-        }
-    }
-    Some(scheme)
 }
 
 /// The catalog types of `session`.
@@ -238,20 +193,12 @@ pub(crate) mod tests {
 
     /// A type that never opens a catalog, so a connect takes its full time limit.
     #[derive(Debug)]
-    pub(crate) struct Silent(pub(crate) &'static str, pub(crate) &'static [&'static str]);
+    pub(crate) struct Silent(pub(crate) &'static str);
 
     #[async_trait]
     impl CatalogType for Silent {
         fn name(&self) -> &str {
             self.0
-        }
-
-        fn schemes(&self) -> Vec<String> {
-            let mut schemes = Vec::new();
-            for scheme in self.1 {
-                schemes.push(scheme.to_string());
-            }
-            schemes
         }
 
         fn source(
@@ -274,47 +221,31 @@ pub(crate) mod tests {
     }
 
     fn types() -> CatalogTypes {
-        let mut types = CatalogTypes::new(Arc::new(Silent("beacon", &["beacon", "https"])));
-        types.add(Arc::new(Silent("glue", &["glue"]))).unwrap();
-        types.add(Arc::new(Silent("rest", &[]))).unwrap();
+        let mut types = CatalogTypes::new(Arc::new(Silent("beacon")));
+        types.add(Arc::new(Silent("glue"))).unwrap();
         types
     }
 
     #[test]
-    fn a_name_or_a_scheme_selects_a_type() {
+    fn only_the_name_selects_a_type() {
         let types = types();
-        for (name, url, expected) in [
-            (None, "glue://a", "glue"),
-            (None, " GLUE://a", "glue"),
-            (None, "https://h", "beacon"),
-            (None, "h:1", "beacon"),
-            (None, "user:pass://word@h:1", "beacon"),
-            (Some("Rest"), "https://h", "rest"),
-            (Some("beacon"), "glue://a", "beacon"),
+        for (name, expected) in [
+            (None, "beacon"),
+            (Some("beacon"), "beacon"),
+            (Some("Glue"), "glue"),
         ] {
-            let found = types.select(name, url).unwrap();
-            assert_eq!(found.name(), expected, "{url}");
+            assert_eq!(types.select(name).unwrap().name(), expected);
         }
+        let error = types.select(Some("hive")).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "no catalog type 'hive'; the known types are beacon, glue"
+        );
     }
 
     #[test]
-    fn an_unknown_type_or_scheme_names_the_known_types() {
-        let types = types();
-        for (name, url) in [(Some("hive"), "https://h"), (None, "hive://h")] {
-            let error = types.select(name, url).unwrap_err().to_string();
-            assert!(
-                error.contains("the known types are beacon, glue, rest"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_name_and_a_scheme_belong_to_one_type() {
-        let mut types = types();
-        assert!(types.add(Arc::new(Silent("GLUE", &[]))).is_err());
-        assert!(types.add(Arc::new(Silent("other", &["https"]))).is_err());
-        assert!(types.by_name("other").is_none());
+    fn a_name_belongs_to_one_type() {
+        assert!(types().add(Arc::new(Silent("GLUE"))).is_err());
     }
 
     #[test]

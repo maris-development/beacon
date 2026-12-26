@@ -302,7 +302,7 @@ mod tests {
         let config = SessionConfig::new()
             .with_default_catalog_and_schema("beacon", "public")
             .with_extension(Arc::new(SecretStore::new()))
-            .with_extension(Arc::new(CatalogTypes::new(Arc::new(Silent("silent", &[])))));
+            .with_extension(Arc::new(CatalogTypes::new(Arc::new(Silent("silent")))));
         let session = Arc::new(SessionContext::new_with_config(config));
         let cell: SessionCell = Arc::new(OnceLock::new());
         cell.set(Arc::downgrade(&session)).unwrap();

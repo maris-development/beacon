@@ -29,10 +29,6 @@ impl CatalogType for ShelfType {
         "shelf"
     }
 
-    fn schemes(&self) -> Vec<String> {
-        vec!["shelf".to_string()]
-    }
-
     fn source(
         &self,
         url: &str,
@@ -115,13 +111,13 @@ async fn error_of(rt: &TestRuntime, sql: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scheme_selects_its_type_also_after_a_restart() {
+async fn an_attached_type_comes_back_after_a_restart() {
     for (encrypted, settings) in [
         (false, with_shelf as fn(RuntimeBuilder) -> RuntimeBuilder),
         (true, with_shelf_and_key),
     ] {
-        let rt = restartable_runtime("shelf-scheme", settings).await;
-        rt.sql("ATTACH 'shelf://north' AS lib WITH ('region' 'eu', 'key' 'open')")
+        let rt = restartable_runtime("shelf-restart", settings).await;
+        rt.sql("ATTACH 'shelf://north' AS lib WITH ('type' 'shelf', 'region' 'eu', 'key' 'open')")
             .await;
         assert_eq!(about(&rt).await, ["shelf://north", "region=eu"]);
         let (name, definition) = row(&rt).await;
@@ -134,7 +130,7 @@ async fn a_scheme_selects_its_type_also_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_option_selects_the_type_of_a_shared_scheme() {
+async fn the_type_has_any_case_and_any_scheme() {
     let rt = restartable_runtime("shelf-option", with_shelf).await;
     rt.sql("ATTACH 'https://h:1/north' AS lib WITH ('type' 'Shelf', 'key' 'open')")
         .await;
@@ -148,12 +144,16 @@ async fn a_type_says_which_secrets_it_takes() {
     rt.sql("CREATE SECRET wrong (TYPE BEACON, TOKEN 'open')")
         .await;
     rt.sql("CREATE SECRET right (TYPE S3, KEY_ID 'open')").await;
-    let error = error_of(&rt, "ATTACH 'shelf://a' AS lib WITH ('secret' 'wrong')").await;
+    let error = error_of(
+        &rt,
+        "ATTACH 'shelf://a' AS lib WITH ('type' 'shelf', 'secret' 'wrong')",
+    )
+    .await;
     assert!(
         error.contains("the catalog type 'shelf' does not take the beacon secret 'wrong'"),
         "{error}"
     );
-    rt.sql("ATTACH 'shelf://a' AS lib WITH ('secret' 'right')")
+    rt.sql("ATTACH 'shelf://a' AS lib WITH ('type' 'shelf', 'secret' 'right')")
         .await;
     let rt = rt.restart().await;
     assert_eq!(about(&rt).await, ["shelf://a"]);
@@ -168,11 +168,11 @@ async fn an_attach_without_a_known_type_names_the_reason() {
             "no catalog type 'glue'; the known types are beacon, shelf",
         ),
         (
-            "ATTACH 'glue://a' AS lib",
-            "no catalog type has the URL scheme 'glue'; the known types are beacon, shelf",
+            "ATTACH 'shelf://a' AS lib",
+            "is not one of beacon, grpc, https, http; for another catalog, add the option 'type'",
         ),
         (
-            "ATTACH 'shelf://a' AS lib WITH ('colour' 'red')",
+            "ATTACH 'shelf://a' AS lib WITH ('type' 'shelf', 'colour' 'red')",
             "the type 'shelf' has no option 'colour'",
         ),
         (
@@ -184,7 +184,7 @@ async fn an_attach_without_a_known_type_names_the_reason() {
             "the option 'tls' takes 'true' or 'false'",
         ),
         (
-            "ATTACH 'shelf://a' AS lib WITH ('key' 'hidden')",
+            "ATTACH 'shelf://a' AS lib WITH ('type' 'shelf', 'key' 'hidden')",
             "the shelf refuses the key",
         ),
     ] {
@@ -209,7 +209,7 @@ async fn a_catalog_keeps_its_name_without_its_type() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_statement_that_the_type_does_not_support_names_itself() {
     let rt = restartable_runtime("shelf-operations", with_shelf).await;
-    rt.sql("ATTACH 'shelf://a' AS lib WITH ('key' 'open')")
+    rt.sql("ATTACH 'shelf://a' AS lib WITH ('type' 'shelf', 'key' 'open')")
         .await;
     let expected = "COMPACT TABLE is not supported in the catalog 'lib'";
     let error = error_of(&rt, "COMPACT TABLE lib.public.about").await;

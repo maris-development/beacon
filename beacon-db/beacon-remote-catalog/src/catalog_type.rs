@@ -28,14 +28,6 @@ impl CatalogType for RemoteCatalogType {
         Self::NAME
     }
 
-    fn schemes(&self) -> Vec<String> {
-        let mut schemes = Vec::new();
-        for scheme in SCHEMES {
-            schemes.push(scheme.to_string());
-        }
-        schemes
-    }
-
     fn source(
         &self,
         url: &str,
@@ -135,7 +127,7 @@ fn split_attach_url(url: &str) -> anyhow::Result<(String, RemoteCredential)> {
     );
     anyhow::ensure!(
         !scheme.is_empty() || !after.starts_with("//"),
-        "the scheme of the ATTACH URL is not one of {}",
+        "the scheme of the ATTACH URL is not one of {}; for another catalog, add the option 'type'",
         SCHEMES.join(", ")
     );
     let path = &after[..after.find(['?', '#']).unwrap_or(after.len())];

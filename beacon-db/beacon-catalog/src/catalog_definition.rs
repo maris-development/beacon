@@ -181,7 +181,7 @@ mod tests {
     use crate::catalog_type::tests::Silent;
 
     const KEY: [u8; 32] = [7; 32];
-    const TYPE: Silent = Silent("beacon", &[]);
+    const TYPE: Silent = Silent("beacon");
 
     fn source() -> CatalogSource {
         let mut source = CatalogSource::new("beacon://h:32011");
