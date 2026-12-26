@@ -1,33 +1,33 @@
-//! The attach of a remote Beacon as a catalog.
+//! Opens the catalog of an attach.
 //!
-//! The embedded API and the SQL `ATTACH` statement share this function, so both register the same
-//! catalog provider.
+//! `ATTACH` and the start of Beacon share this function, so both get the same catalog.
 
 use std::sync::Arc;
 
-use crate::attached_catalogs::{attach_catalog, check_catalog_name};
+use datafusion::catalog::CatalogProvider;
 
-/// Attach a remote Beacon as a catalog named `name` on `session_ctx`.
+use crate::catalog_definition::{CatalogDefinition, REMOTE_CATALOG_TYPE};
+
+/// Opens the catalog of `definition`. This contacts the remote and reads its list of tables.
 ///
-/// Shared by `Database::attach_remote` (the embedded API) and the SQL `ATTACH` statement, so both
-/// register the identical [`RemoteCatalogProvider`](beacon_remote::RemoteCatalogProvider).
+/// It takes no session, so a database that closes does not wait for the remote.
 ///
 /// # Errors
 ///
-/// Returns an error when the name is not free or not valid, or when the remote does not answer.
-pub async fn attach_remote_catalog(
-    session_ctx: &datafusion::prelude::SessionContext,
-    name: &str,
-    url: &str,
+/// Returns an error for an unknown catalog type, and when the remote refuses or does not answer.
+pub async fn open_catalog(
+    definition: &CatalogDefinition,
     credential: beacon_remote::RemoteCredential,
-    tls: bool,
-) -> anyhow::Result<()> {
-    // Check the name first, so a bad name fails without a connect.
-    check_catalog_name(session_ctx, name)?;
-    let endpoint = normalize_remote_endpoint(url, tls)?;
+) -> anyhow::Result<Arc<dyn CatalogProvider>> {
+    anyhow::ensure!(
+        definition.catalog_type == REMOTE_CATALOG_TYPE,
+        "unknown catalog type '{}'; the known type is {REMOTE_CATALOG_TYPE}",
+        definition.catalog_type
+    );
+    let endpoint = normalize_remote_endpoint(&definition.url, definition.tls())?;
     let connection = beacon_remote::RemoteConnection::with_credential(endpoint, credential);
     let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
-    attach_catalog(session_ctx, name, Arc::new(catalog))
+    Ok(Arc::new(catalog))
 }
 
 /// Normalize an attach URL into a tonic gRPC endpoint (`http(s)://host:port`).

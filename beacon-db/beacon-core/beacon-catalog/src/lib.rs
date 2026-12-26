@@ -6,6 +6,7 @@
 //! plan or run a statement.
 
 pub mod attached_catalogs;
+pub mod catalog_definition;
 pub mod comments;
 pub mod crawler;
 pub mod local_catalog;
