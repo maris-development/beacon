@@ -11,7 +11,7 @@ use arrow::array::{ArrayRef, StringArray};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
-use beacon_catalog::unavailable_catalog::UnavailableCatalog;
+use beacon_catalog::stored_catalog::StoredCatalog;
 use datafusion::{
     catalog::{
         information_schema::{InformationSchemaProvider, INFORMATION_SCHEMA},
@@ -62,7 +62,11 @@ pub(super) async fn show_tables(
     let Some(mut provider) = session.catalog(&catalog) else {
         anyhow::bail!("no catalog named '{catalog}'; SHOW CATALOGS lists the names");
     };
-    let tables: Arc<dyn TableProvider> = if provider.is::<UnavailableCatalog>() {
+    let connected = match provider.downcast_ref::<StoredCatalog>() {
+        Some(stored) => stored.is_connected(),
+        None => true,
+    };
+    let tables: Arc<dyn TableProvider> = if !connected {
         // The plan has no access check yet, so only the scan connects.
         let empty = Arc::new(MemoryCatalogProvider::new());
         Arc::new(ConnectedListing {
@@ -115,8 +119,8 @@ struct ConnectedListing {
 impl ConnectedListing {
     async fn connect(&self) -> anyhow::Result<Arc<dyn TableProvider>> {
         let mut provider = self.provider.clone();
-        if let Some(unavailable) = self.provider.downcast_ref::<UnavailableCatalog>() {
-            provider = unavailable.connect().await?;
+        if let Some(stored) = self.provider.downcast_ref::<StoredCatalog>() {
+            provider = stored.connect().await?;
         }
         if let Some(schema) = &self.schema {
             provider = only_schema(provider, &self.catalog, schema)?;

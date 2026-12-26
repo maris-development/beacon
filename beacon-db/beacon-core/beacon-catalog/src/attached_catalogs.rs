@@ -11,7 +11,7 @@ use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
 use crate::name_rule::check_new_name;
-use crate::unavailable_catalog::UnavailableCatalog;
+use crate::stored_catalog::StoredCatalog;
 
 /// Runs each change of the attached catalogs and of their rows one by one.
 #[derive(Default)]
@@ -76,8 +76,7 @@ pub fn attach_catalog(
 
 /// Put `new` in the place of the catalog `name`. Returns whether it did.
 ///
-/// With `old`, it replaces only the catalog at that address. It never adds a name, so a detached
-/// catalog stays detached.
+/// It never adds a name, so a detached catalog stays detached.
 ///
 /// # Errors
 ///
@@ -85,7 +84,6 @@ pub fn attach_catalog(
 pub fn replace_catalog(
     session: &SessionContext,
     name: &str,
-    old: Option<*const ()>,
     new: Arc<dyn CatalogProvider>,
 ) -> anyhow::Result<bool> {
     anyhow::ensure!(
@@ -96,11 +94,6 @@ pub fn replace_catalog(
     let Some(mut entry) = catalogs(&list)?.catalogs.get_mut(name) else {
         return Ok(false);
     };
-    if let Some(old) = old {
-        if !std::ptr::addr_eq(Arc::as_ptr(entry.value()), old) {
-            return Ok(false);
-        }
-    }
     *entry.value_mut() = new;
     Ok(true)
 }
@@ -134,8 +127,8 @@ pub async fn connected_catalog(
     let catalog = session
         .catalog(name)
         .with_context(|| format!("no catalog named '{name}'"))?;
-    match catalog.downcast_ref::<UnavailableCatalog>() {
-        Some(unavailable) => unavailable.connect().await,
+    match catalog.downcast_ref::<StoredCatalog>() {
+        Some(stored) => stored.connect().await,
         None => Ok(catalog),
     }
 }
@@ -287,20 +280,17 @@ mod tests {
     }
 
     #[test]
-    fn a_replace_changes_only_the_expected_catalog() {
+    fn a_replace_never_adds_a_name() {
         let ctx = session();
-        let first = lake();
-        attach_catalog(&ctx, "lake", first.clone()).unwrap();
-        let old = Arc::as_ptr(&first).cast::<()>();
+        attach_catalog(&ctx, "lake", lake()).unwrap();
         let second = lake();
-        assert!(replace_catalog(&ctx, "lake", Some(old), second.clone()).unwrap());
-        assert!(!replace_catalog(&ctx, "lake", Some(old), lake()).unwrap());
+        assert!(replace_catalog(&ctx, "lake", second.clone()).unwrap());
         assert!(Arc::ptr_eq(&ctx.catalog("lake").unwrap(), &second));
 
         detach_catalog(&ctx, "lake").unwrap();
-        assert!(!replace_catalog(&ctx, "lake", None, lake()).unwrap());
+        assert!(!replace_catalog(&ctx, "lake", lake()).unwrap());
         assert!(ctx.catalog("lake").is_none());
-        let error = error(replace_catalog(&ctx, "beacon", None, lake()));
+        let error = error(replace_catalog(&ctx, "beacon", lake()));
         assert!(error.contains("cannot be replaced"), "{error}");
     }
 

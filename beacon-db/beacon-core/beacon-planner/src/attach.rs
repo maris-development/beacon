@@ -15,8 +15,8 @@ use beacon_catalog::catalog_definition::{check_attach_url, CatalogDefinition, St
 use beacon_catalog::remote_catalog::open_catalog;
 use beacon_catalog::schema_persistence::load_unloaded_views;
 use beacon_catalog::secret_persistence::secret_store;
-pub use beacon_catalog::unavailable_catalog::ConnectLimits;
-use beacon_catalog::unavailable_catalog::UnavailableCatalog;
+pub use beacon_catalog::stored_catalog::ConnectLimits;
+use beacon_catalog::stored_catalog::StoredCatalog;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 use beacon_remote::RemoteCredential;
 use datafusion::catalog::CatalogProvider;
@@ -119,10 +119,7 @@ async fn register(
             format!("the catalog '{name}' changed during the ATTACH; run the statement again");
         anyhow::ensure!(has_target(row.as_ref(), &definition), "{changed}");
         catalog_table::save(&session, &name, &definition).await?;
-        anyhow::ensure!(
-            replace_catalog(&session, &name, None, catalog)?,
-            "{changed}"
-        );
+        anyhow::ensure!(replace_catalog(&session, &name, catalog)?, "{changed}");
     } else {
         attach_catalog(&session, &name, catalog)?;
         if let Err(error) = catalog_table::save(&session, &name, &definition).await {
@@ -195,7 +192,7 @@ pub async fn attach_stored_catalogs(
     let mut connects = Vec::new();
     for row in rows {
         let definition = CatalogDefinition::from_row(&row.catalog_type, &row.definition);
-        let catalog = UnavailableCatalog::new(row.name.clone(), definition, cell.clone(), limits);
+        let catalog = StoredCatalog::new(row.name.clone(), definition, cell.clone(), limits);
         if let Err(error) = attach_catalog(session, &row.name, catalog.clone()) {
             tracing::error!("Skipped the stored catalog '{}': {error:#}", row.name);
             continue;
@@ -220,6 +217,6 @@ async fn load_views(connects: Vec<JoinHandle<()>>, cell: SessionCell, limit: Dur
 }
 
 /// Connects `catalog`. It logs its own failure.
-async fn connect(catalog: Arc<UnavailableCatalog>) {
+async fn connect(catalog: Arc<StoredCatalog>) {
     let _ = catalog.connect().await;
 }

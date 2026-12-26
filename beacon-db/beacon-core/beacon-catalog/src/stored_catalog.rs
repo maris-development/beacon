@@ -1,7 +1,8 @@
-//! A stored catalog that has no connection yet.
+//! A stored catalog, which connects one time.
 //!
 //! The start of Beacon adds one for each stored catalog, so a remote that is down keeps its name.
-//! The first query that names the catalog connects it again.
+//! The start then connects each one, and a query that
+//! names the catalog connects it when the start did not.
 
 use std::fmt;
 use std::sync::{Arc, Weak};
@@ -14,9 +15,9 @@ use beacon_remote::RemoteCredential;
 use datafusion::catalog::{CatalogProvider, SchemaProvider, TableProvider};
 use datafusion::error::{DataFusionError, Result as DFResult};
 use parking_lot::Mutex;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::attached_catalogs::replace_catalog;
 use crate::catalog_definition::{CatalogDefinition, StoredCredential, REMOTE_CATALOG_TYPE};
 use crate::remote_catalog::open_catalog;
 use crate::secret_persistence::secret_store;
@@ -58,8 +59,8 @@ struct Failure {
     next_try: Option<Instant>,
 }
 
-/// A stored catalog without a connection. [`Self::connect`] puts the real catalog in its place.
-pub struct UnavailableCatalog {
+/// A stored catalog. It stays in the catalog list, and [`Self::connect`] fills in the real catalog.
+pub struct StoredCatalog {
     name: String,
     definition: Result<CatalogDefinition, String>,
     /// Weak, so a connect does not keep a closed database open.
@@ -67,20 +68,20 @@ pub struct UnavailableCatalog {
     limits: ConnectLimits,
     /// For the schemas, which hold this catalog.
     this: Weak<Self>,
-    /// Held during a try, so other queries wait for its result.
-    attempt: tokio::sync::Mutex<()>,
+    /// Empty until a connect succeeds. A failure leaves it empty, so a later query tries again.
+    connected: OnceCell<Arc<dyn CatalogProvider>>,
     failure: Mutex<Option<Failure>>,
 }
 
-impl fmt::Debug for UnavailableCatalog {
+impl fmt::Debug for StoredCatalog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnavailableCatalog")
+        f.debug_struct("StoredCatalog")
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
 }
 
-impl UnavailableCatalog {
+impl StoredCatalog {
     /// The catalog `name`. A row that is not readable gives an `Err` as its `definition`.
     pub fn new(
         name: String,
@@ -98,7 +99,7 @@ impl UnavailableCatalog {
             session,
             limits,
             this: this.clone(),
-            attempt: tokio::sync::Mutex::new(()),
+            connected: OnceCell::new(),
             failure: Mutex::new(None),
         })
     }
@@ -111,25 +112,34 @@ impl UnavailableCatalog {
             .map(|failure| failure.reason.clone())
     }
 
-    /// Opens the catalog, puts it in the place of this one and returns it.
+    /// Whether the catalog has its connection.
+    pub fn is_connected(&self) -> bool {
+        self.connected.initialized()
+    }
+
+    /// The real catalog. The first call opens it, and the other calls wait for the result.
     ///
     /// # Errors
     ///
     /// Returns an error with a short reason when the catalog does not open, and also during the
-    /// wait after a failed connection. Returns an error when the catalog is detached.
+    /// wait after a failed connection.
     pub async fn connect(&self) -> anyhow::Result<Arc<dyn CatalogProvider>> {
-        let this = self.this.upgrade().with_context(|| self.detached())?;
+        if let Some(catalog) = self.connected.get() {
+            return Ok(catalog.clone());
+        }
+        let this = self.this.upgrade().context("the catalog is gone")?;
         // A task of its own completes when the query is cancelled, so its failure starts the wait.
-        tokio::spawn(this.try_connect())
+        tokio::spawn(this.open_once())
             .await
             .context("the connection did not complete")?
     }
 
-    async fn try_connect(self: Arc<Self>) -> anyhow::Result<Arc<dyn CatalogProvider>> {
-        let _attempt = self.attempt.lock().await;
-        if let Some(present) = self.present()? {
-            return Ok(present);
-        }
+    async fn open_once(self: Arc<Self>) -> anyhow::Result<Arc<dyn CatalogProvider>> {
+        let catalog = self.connected.get_or_try_init(|| self.open()).await?;
+        Ok(catalog.clone())
+    }
+
+    async fn open(&self) -> anyhow::Result<Arc<dyn CatalogProvider>> {
         if let Some(error) = self.recent_failure() {
             return Err(error);
         }
@@ -138,45 +148,21 @@ impl UnavailableCatalog {
         let opened =
             tokio::time::timeout(self.limits.attempt, open_catalog(definition, credential)).await;
         let next_try = Some(Instant::now() + self.limits.retry);
-        let catalog = match opened {
-            Ok(Ok(catalog)) => catalog,
-            Ok(Err(error)) => {
-                return Err(self.fail(CONNECTION_FAILED, format!("{error:#}"), next_try))
+        match opened {
+            Ok(Ok(catalog)) => {
+                tracing::info!(catalog = %self.name, "the stored catalog is attached");
+                *self.failure.lock() = None;
+                Ok(catalog)
             }
+            Ok(Err(error)) => Err(self.fail(CONNECTION_FAILED, format!("{error:#}"), next_try)),
             Err(_) => {
                 let reason = format!(
                     "the remote '{}' did not answer in {:?}",
                     definition.url, self.limits.attempt
                 );
-                return Err(self.fail(CONNECTION_FAILED, reason, next_try));
+                Err(self.fail(CONNECTION_FAILED, reason, next_try))
             }
-        };
-        let session = upgrade_session(&self.session, "attached catalog")?;
-        if replace_catalog(&session, &self.name, Some(self.address()), catalog.clone())? {
-            tracing::info!(catalog = %self.name, "the stored catalog is attached");
-            return Ok(catalog);
         }
-        self.present()?.with_context(|| self.detached())
-    }
-
-    /// The catalog that has the name of this one now, or `None` when it is still this one.
-    fn present(&self) -> anyhow::Result<Option<Arc<dyn CatalogProvider>>> {
-        let session = upgrade_session(&self.session, "attached catalog")?;
-        let catalog = session
-            .catalog(&self.name)
-            .with_context(|| self.detached())?;
-        if std::ptr::addr_eq(Arc::as_ptr(&catalog), self.address()) {
-            return Ok(None);
-        }
-        Ok(Some(catalog))
-    }
-
-    fn address(&self) -> *const () {
-        std::ptr::from_ref(self).cast()
-    }
-
-    fn detached(&self) -> String {
-        format!("no catalog named '{}'", self.name)
     }
 
     /// The definition and its credential. Each failure here needs no network, so it has no wait.
@@ -237,29 +223,36 @@ impl UnavailableCatalog {
     }
 }
 
-impl CatalogProvider for UnavailableCatalog {
+impl CatalogProvider for StoredCatalog {
+    /// The listings start no connect, so there are no names before it.
     fn schema_names(&self) -> Vec<String> {
-        Vec::new()
+        match self.connected.get() {
+            Some(catalog) => catalog.schema_names(),
+            None => Vec::new(),
+        }
     }
 
-    /// A schema for each name, because the real names are not known.
+    /// Before the connect there is a schema for each name, because the real names are not known.
     fn schema(&self, name: &str) -> Option<Arc<dyn SchemaProvider>> {
-        Some(Arc::new(UnavailableSchema {
+        if let Some(catalog) = self.connected.get() {
+            return catalog.schema(name);
+        }
+        Some(Arc::new(StoredSchema {
             catalog: self.this.upgrade()?,
             name: name.to_string(),
         }))
     }
 }
 
-/// A schema of an [`UnavailableCatalog`]. A table load connects the catalog.
+/// A schema of a [`StoredCatalog`] before its connect. A table load connects the catalog.
 #[derive(Debug)]
-struct UnavailableSchema {
-    catalog: Arc<UnavailableCatalog>,
+struct StoredSchema {
+    catalog: Arc<StoredCatalog>,
     name: String,
 }
 
 #[async_trait]
-impl SchemaProvider for UnavailableSchema {
+impl SchemaProvider for StoredSchema {
     fn table_names(&self) -> Vec<String> {
         Vec::new()
     }
@@ -286,11 +279,10 @@ mod tests {
     use std::sync::OnceLock;
 
     use beacon_datafusion_ext::secrets::SecretStore;
-    use datafusion::catalog::MemoryCatalogProvider;
     use datafusion::prelude::{SessionConfig, SessionContext};
 
     use super::*;
-    use crate::attached_catalogs::{attach_catalog, detach_catalog};
+    use crate::attached_catalogs::attach_catalog;
 
     fn session() -> (Arc<SessionContext>, SessionCell) {
         let config = SessionConfig::new()
@@ -302,18 +294,18 @@ mod tests {
         (session, cell)
     }
 
-    fn attach_unavailable(
+    fn attach_stored(
         session: &SessionContext,
         cell: SessionCell,
         url: &str,
         attempt: Duration,
-    ) -> Arc<UnavailableCatalog> {
+    ) -> Arc<StoredCatalog> {
         let definition = CatalogDefinition::remote(url, StoredCredential::None, false);
         let limits = ConnectLimits {
             attempt,
             ..ConnectLimits::default()
         };
-        let catalog = UnavailableCatalog::new("lake".to_string(), Ok(definition), cell, limits);
+        let catalog = StoredCatalog::new("lake".to_string(), Ok(definition), cell, limits);
         attach_catalog(session, "lake", catalog.clone()).unwrap();
         catalog
     }
@@ -338,7 +330,7 @@ mod tests {
         let (session, cell) = session();
         let (_listener, url) = silent_remote();
         let limit = Duration::from_millis(100);
-        let catalog = attach_unavailable(&session, cell, &url, limit);
+        let catalog = attach_stored(&session, cell, &url, limit);
         let error = catalog.connect().await.unwrap_err().to_string();
         assert_eq!(
             error,
@@ -351,28 +343,12 @@ mod tests {
     async fn a_connect_holds_no_session() {
         let (session, cell) = session();
         let (_listener, url) = silent_remote();
-        let catalog = attach_unavailable(&session, cell.clone(), &url, Duration::from_secs(60));
+        let catalog = attach_stored(&session, cell.clone(), &url, Duration::from_secs(60));
         let connect = tokio::spawn(async move { catalog.connect().await.map(|_| ()) });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!connect.is_finished());
         drop(session);
         assert!(cell.get().unwrap().upgrade().is_none());
         connect.abort();
-    }
-
-    #[tokio::test]
-    async fn a_connect_returns_the_catalog_that_has_the_name_now() {
-        let (session, cell) = session();
-        let limit = Duration::from_millis(100);
-        let catalog = attach_unavailable(&session, cell, "beacon://127.0.0.1:1", limit);
-
-        let real: Arc<dyn CatalogProvider> = Arc::new(MemoryCatalogProvider::new());
-        assert!(replace_catalog(&session, "lake", None, real.clone()).unwrap());
-        assert!(Arc::ptr_eq(&catalog.connect().await.unwrap(), &real));
-
-        detach_catalog(&session, "lake").unwrap();
-        let error = catalog.connect().await.unwrap_err().to_string();
-        assert_eq!(error, "no catalog named 'lake'");
-        assert!(session.catalog("lake").is_none());
     }
 }
