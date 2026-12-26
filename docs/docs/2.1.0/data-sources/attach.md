@@ -47,6 +47,14 @@ DETACH lake;
 - The name cannot be `beacon`, in any case. That is the default catalog.
 - The name cannot be in use for another remote. Run `DETACH` first.
 
+You can attach the same remote many times under different names. Each name has its own credentials
+and options:
+
+```sql
+ATTACH 'beacon://datalake:32011' AS lake WITH ('secret' 'analyst');
+ATTACH 'beacon://datalake:32011' AS lake_public;
+```
+
 ### The default catalog stays `beacon`
 
 A table name without a catalog always means a table of `beacon`. You cannot detach `beacon`.

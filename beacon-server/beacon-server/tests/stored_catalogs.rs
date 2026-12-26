@@ -517,3 +517,43 @@ async fn a_failed_save_detaches_the_catalog() {
     assert!(db.attached_catalogs().is_empty());
     remote.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_remote_can_have_many_names() {
+    let remote = Remote::new(true).await;
+    let file = LocalFile::new();
+    let db = file.open_with_key(KEY).await;
+    // Each name has its own credential.
+    run_local(
+        &db,
+        &attach_with_password(&remote.url(), common::ADMIN_PASSWORD),
+    )
+    .await;
+    run_local(&db, &format!("ATTACH '{}' AS open_lake", remote.url())).await;
+    drop(db);
+
+    let db = file.open_with_key(KEY).await;
+    assert_eq!(db.attached_catalogs(), ["lake", "open_lake"]);
+    let stored = definitions(&db).await;
+    assert_eq!(stored.len(), 2);
+    let mut encrypted = 0;
+    for definition in &stored {
+        if definition.contains("encrypted") {
+            encrypted += 1;
+        }
+    }
+    assert_eq!(encrypted, 1, "{stored:?}");
+    let join = format!(
+        "SELECT count(*) FROM lake.public.{obs} a JOIN open_lake.public.{obs} b ON a.id = b.id",
+        obs = remote.obs
+    );
+    assert_eq!(count(&db, &join).await, 3);
+
+    run_local(&db, "DETACH open_lake").await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    drop(db);
+    let db = file.open_with_key(KEY).await;
+    assert_eq!(db.attached_catalogs(), ["lake"]);
+    drop(db);
+    remote.stop().await;
+}

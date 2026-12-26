@@ -42,6 +42,7 @@ snapshot. To get the tables that the remote server creates later, call the same 
 Beacon resolves the schema of each table at the first use.
 
 The name cannot be `beacon` or the name of another remote. Use only letters, digits, `_` and `-`.
+You can attach the same remote server many times under different names.
 Connections to the same file in one process share the attached catalogs.
 
 ## In the next session
