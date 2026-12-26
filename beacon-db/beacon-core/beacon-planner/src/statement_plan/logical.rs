@@ -790,7 +790,7 @@ fn show_indexes_df_schema() -> &'static DFSchemaRef {
 /// Logical node for `CREATE INDEX [<name>] ON <table> (<column>) [USING <type>]`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct CreateIndexNode {
-    pub(crate) table: String,
+    pub(crate) table: TableReference,
     pub(crate) column: String,
     pub(crate) name: Option<String>,
     pub(crate) using: Option<String>,
@@ -825,7 +825,7 @@ impl UserDefinedLogicalNodeCore for CreateIndexNode {
 /// Logical node for `DROP INDEX <name> ON <table>`.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct DropIndexNode {
-    pub(crate) table: String,
+    pub(crate) table: TableReference,
     pub(crate) name: String,
 }
 
@@ -857,7 +857,7 @@ impl UserDefinedLogicalNodeCore for DropIndexNode {
 /// listing schema.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct ShowIndexesNode {
-    pub(crate) table: String,
+    pub(crate) table: TableReference,
 }
 
 impl UserDefinedLogicalNodeCore for ShowIndexesNode {
@@ -1182,14 +1182,14 @@ fn compact_table_df_schema() -> &'static DFSchemaRef {
 /// compaction report, so it carries that schema.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Hash)]
 pub(crate) struct CompactTableNode {
-    pub(crate) table: String,
+    pub(crate) table: TableReference,
     /// Options as a sorted `(key, value)` list (the node trait needs `Ord`/`Hash`,
     /// which `HashMap` is not).
     pub(crate) options: Vec<(String, String)>,
 }
 
 impl CompactTableNode {
-    pub(crate) fn new(table: String, mut options: Vec<(String, String)>) -> Self {
+    pub(crate) fn new(table: TableReference, mut options: Vec<(String, String)>) -> Self {
         options.sort();
         Self { table, options }
     }

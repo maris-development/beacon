@@ -1,11 +1,13 @@
-//! The catalogs beside the default one: attach, detach and list.
+//! The catalogs of the session: attach, detach, list, and find the operations of one.
 //!
 //! An attached catalog is each catalog of the session except the default one.
 
 use std::sync::Arc;
 
 use anyhow::Context;
+use beacon_datafusion_ext::catalog::{BeaconCatalog, CatalogOperations};
 use datafusion::catalog::{CatalogProvider, CatalogProviderList, MemoryCatalogProviderList};
+use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
 use crate::name_rule::check_new_name;
@@ -62,6 +64,26 @@ pub fn detach_catalog(session: &SessionContext, name: &str) -> anyhow::Result<bo
     let list = session.state().catalog_list().clone();
     // TODO: DataFusion 56 has `CatalogProviderList::deregister_catalog`, which needs no downcast.
     Ok(catalogs(&list)?.catalogs.remove(name).is_some())
+}
+
+/// The operations of the catalog that holds `table`. A name without a catalog is in the default one.
+///
+/// # Errors
+///
+/// Returns an error when no catalog has that name, or when the catalog has no operations.
+pub fn catalog_operations(
+    session: &SessionContext,
+    table: &TableReference,
+) -> anyhow::Result<Arc<dyn CatalogOperations>> {
+    let default = default_catalog(session);
+    let name = table.catalog().unwrap_or(&default);
+    let catalog = session
+        .catalog(name)
+        .with_context(|| format!("no catalog named '{name}'"))?;
+    match catalog.downcast_ref::<BeaconCatalog>() {
+        Some(catalog) => Ok(catalog.operations().clone()),
+        None => anyhow::bail!("the catalog '{name}' does not support this statement"),
+    }
 }
 
 /// The names of the attached catalogs, sorted.

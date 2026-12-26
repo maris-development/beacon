@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_datafusion_ext::catalog::SchemaChange;
+use beacon_catalog::attached_catalogs::catalog_operations;
+use beacon_catalog::local_catalog::lance_warehouse;
+use beacon_datafusion_ext::catalog::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
 use beacon_remote::{unresolved_schema, RemoteTableDefinition};
@@ -894,80 +896,48 @@ pub(crate) async fn alter_table(
         })
 }
 
-/// Fetch the runtime-scoped Lance warehouse from the session config extensions.
-fn lance_warehouse(
-    session: &Arc<SessionContext>,
-) -> anyhow::Result<Arc<beacon_lance::LanceWarehouse>> {
-    session
-        .state()
-        .config()
-        .get_extension::<beacon_lance::LanceWarehouse>()
-        .ok_or_else(|| anyhow::anyhow!("Lance warehouse is unavailable"))
-}
-
-/// Resolve a managed table to the on-disk location of its Lance dataset, erroring
-/// if the table is not Lance-backed. `feature` names the caller in that error
-/// (indexes and compaction are both Lance-only).
-async fn lance_table_location(
-    session: &Arc<SessionContext>,
-    table: &str,
-    feature: &str,
-) -> anyhow::Result<String> {
-    let provider = session
-        .table_provider(crate::table_name::table_reference(table))
-        .await?;
-    provider
-        .downcast_ref::<beacon_lance::LanceTable>()
-        .map(|t| t.definition().location.clone())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "{feature} is only supported on Lance-backed tables, but '{table}' is not one"
-            )
-        })
-}
-
-/// `CREATE INDEX [<name>] ON <table> (<column>) [USING <type>]`: build a scalar
-/// index on a Lance table. `using` defaults to `btree`; `name` defaults to
+/// `CREATE INDEX [<name>] ON <table> (<column>) [USING <type>]`. `name` defaults to
 /// `<table>_<column>_idx`.
 pub(crate) async fn create_index(
     session: &Arc<SessionContext>,
-    table: &str,
-    column: &str,
+    table: &TableReference,
+    column: String,
     name: Option<String>,
     using: Option<String>,
 ) -> anyhow::Result<()> {
-    let location = lance_table_location(session, table, "Index management").await?;
-    let kind = match using {
-        Some(using) => using
-            .parse::<beacon_lance::ScalarIndexKind>()
-            .map_err(|e| anyhow::anyhow!(e))?,
-        None => beacon_lance::ScalarIndexKind::BTree,
+    let name = match name {
+        Some(name) => name,
+        None => format!("{table}_{column}_idx"),
     };
-    let index_name = name.unwrap_or_else(|| format!("{table}_{column}_idx"));
-    let warehouse = lance_warehouse(session)?;
-    beacon_lance::create_index(&warehouse, &location, column, &index_name, kind).await
+    let index = CreateIndex {
+        column,
+        name,
+        using,
+    };
+    catalog_operations(session, table)?
+        .create_index(table, index)
+        .await
 }
 
-/// `DROP INDEX <name> ON <table>`: drop a Lance table's index by name.
+/// `DROP INDEX <name> ON <table>`.
 pub(crate) async fn drop_index(
     session: &Arc<SessionContext>,
-    table: &str,
+    table: &TableReference,
     name: &str,
 ) -> anyhow::Result<()> {
-    let location = lance_table_location(session, table, "Index management").await?;
-    let warehouse = lance_warehouse(session)?;
-    beacon_lance::drop_index(&warehouse, &location, name).await
+    catalog_operations(session, table)?
+        .drop_index(table, name)
+        .await
 }
 
-/// `SHOW INDEXES ON <table>`: list a Lance table's indexes as rows of
-/// `(index_name, columns)`.
+/// `SHOW INDEXES ON <table>`: the indexes as rows of `(index_name, columns)`.
 pub(crate) async fn list_indexes(
     session: &Arc<SessionContext>,
-    table: &str,
+    table: &TableReference,
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
-    let location = lance_table_location(session, table, "Index management").await?;
-    let warehouse = lance_warehouse(session)?;
-    let indices = beacon_lance::list_indices(&warehouse, &location).await?;
+    let indices = catalog_operations(session, table)?
+        .list_indexes(table)
+        .await?;
 
     let names = indices.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
     let columns = indices
@@ -1081,21 +1051,17 @@ async fn statistics_name(
     Ok(name)
 }
 
-/// `COMPACT TABLE <table> [WITH (...)]`: merge a Lance table's small fragments
-/// into target-sized ones, materialize its deletions, and drop the superseded
-/// versions the retention window allows. Returns the report as a single row.
+/// `COMPACT TABLE <table> [WITH (...)]`. Returns the report as a single row.
 pub(crate) async fn compact_table(
     session: &Arc<SessionContext>,
-    table: &str,
+    table: &TableReference,
     options: &[(String, String)],
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
     use arrow::array::{ArrayRef, UInt64Array};
 
-    let location = lance_table_location(session, table, "Compaction").await?;
-    let options = beacon_lance::CompactOptions::from_pairs(options)
-        .map_err(|e| anyhow::anyhow!("Invalid COMPACT TABLE option: {e}"))?;
-    let warehouse = lance_warehouse(session)?;
-    let report = beacon_lance::compact_table(&warehouse, &location, &options).await?;
+    let report = catalog_operations(session, table)?
+        .compact_table(table, options)
+        .await?;
 
     let batch = arrow::record_batch::RecordBatch::try_new(
         super::logical::compact_table_arrow_schema(),

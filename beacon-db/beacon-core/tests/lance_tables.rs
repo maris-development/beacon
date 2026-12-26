@@ -238,3 +238,98 @@ async fn lance_compact_table_merges_fragments_and_reclaims_versions() {
 
     run(&rt, &format!("DROP TABLE {table}")).await;
 }
+
+/// The index statements and `COMPACT TABLE` find a table by each form of its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_statements_accept_each_name() {
+    let rt = common::runtime("lance-each-name").await;
+    for table in ["obs", r#""my-table""#] {
+        run(&rt, &format!("CREATE TABLE {table} (id BIGINT)")).await;
+        for prefix in ["", "public.", "beacon.public."] {
+            let name = format!("{prefix}{table}");
+            run(&rt, &format!("INSERT INTO {name} VALUES (1), (2)")).await;
+            run(&rt, &format!("CREATE INDEX i ON {name} (id)")).await;
+
+            let indexes =
+                common::column_strings(&run(&rt, &format!("SHOW INDEXES ON {name}")).await, 0);
+            assert!(indexes.contains(&"i".to_string()), "{name}: {indexes:?}");
+            let report = run(&rt, &format!("COMPACT TABLE {name}")).await;
+            assert_eq!(common::total_rows(&report), 1, "{name}");
+
+            run(&rt, &format!("DROP INDEX i ON {name}")).await;
+            let indexes =
+                common::column_strings(&run(&rt, &format!("SHOW INDEXES ON {name}")).await, 0);
+            assert!(!indexes.contains(&"i".to_string()), "{name}: {indexes:?}");
+        }
+    }
+}
+
+/// The error text of `sql`.
+async fn error_of(rt: &TestRuntime, sql: &str) -> String {
+    match rt.try_sql(sql).await {
+        Ok(_) => panic!("the statement should fail: {sql}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// A table in `public` does not stand in for the same name in another schema.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_statements_use_the_schema_of_the_name() {
+    let rt = common::runtime("lance-schema-counts").await;
+    run(&rt, "CREATE TABLE obs (id BIGINT)").await;
+    run(&rt, "CREATE INDEX i ON obs (id)").await;
+
+    for sql in [
+        "CREATE INDEX j ON nosuch.obs (id)",
+        "DROP INDEX i ON nosuch.obs",
+        "SHOW INDEXES ON nosuch.obs",
+        "COMPACT TABLE nosuch.obs",
+    ] {
+        let error = error_of(&rt, sql).await;
+        assert!(error.contains("nosuch"), "{sql}: {error}");
+    }
+    let indexes = common::column_strings(&run(&rt, "SHOW INDEXES ON obs").await, 0);
+    assert!(indexes.contains(&"i".to_string()), "{indexes:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_index_without_a_name_gets_the_written_table_name() {
+    let rt = common::runtime("lance-index-name").await;
+    run(&rt, "CREATE TABLE obs (id BIGINT)").await;
+    for name in ["obs", "public.obs", "beacon.public.obs"] {
+        run(&rt, &format!("CREATE INDEX ON {name} (id)")).await;
+        let indexes = common::column_strings(&run(&rt, "SHOW INDEXES ON obs").await, 0);
+        assert!(indexes.contains(&format!("{name}_id_idx")), "{indexes:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_statements_need_a_lance_table_and_a_known_index_type() {
+    let rt = common::runtime("lance-only").await;
+    run(&rt, "CREATE TABLE obs (id BIGINT)").await;
+    run(&rt, "CREATE VIEW v AS SELECT 1 AS id").await;
+
+    for (sql, expected) in [
+        // The table check comes first, so the unknown type does not show.
+        (
+            "CREATE INDEX i ON v (id) USING nosuch",
+            "Index management is only supported on Lance-backed tables, but 'v' is not one",
+        ),
+        (
+            "SHOW INDEXES ON public.v",
+            "Index management is only supported on Lance-backed tables, but 'public.v' is not one",
+        ),
+        (
+            "COMPACT TABLE v",
+            "Compaction is only supported on Lance-backed tables, but 'v' is not one",
+        ),
+        ("CREATE INDEX i ON obs (id) USING nosuch", "nosuch"),
+        (
+            "COMPACT TABLE obs WITH ('nosuch' '1')",
+            "Invalid COMPACT TABLE option",
+        ),
+    ] {
+        let error = error_of(&rt, sql).await;
+        assert!(error.contains(expected), "{sql}: {error}");
+    }
+}

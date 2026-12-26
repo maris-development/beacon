@@ -1466,7 +1466,7 @@ impl ExecutionPlan for ShowCrawlersExec {
 /// Physical node for `CREATE INDEX ... ON <table> (<column>)`.
 #[derive(Debug)]
 pub(crate) struct CreateIndexExec {
-    table: String,
+    table: TableReference,
     column: String,
     name: Option<String>,
     using: Option<String>,
@@ -1476,7 +1476,7 @@ pub(crate) struct CreateIndexExec {
 
 impl CreateIndexExec {
     pub(crate) fn new(
-        table: String,
+        table: TableReference,
         column: String,
         name: Option<String>,
         using: Option<String>,
@@ -1503,7 +1503,7 @@ side_effect_exec!(CreateIndexExec, "CreateIndexExec", |exec: &CreateIndexExec| {
     let name = exec.name.clone();
     let using = exec.using.clone();
     Ok(side_effect_stream(async move {
-        actions::create_index(&session, &table, &column, name, using)
+        actions::create_index(&session, &table, column, name, using)
             .await
             .map_err(to_df_err)
     }))
@@ -1512,14 +1512,14 @@ side_effect_exec!(CreateIndexExec, "CreateIndexExec", |exec: &CreateIndexExec| {
 /// Physical node for `DROP INDEX <name> ON <table>`.
 #[derive(Debug)]
 pub(crate) struct DropIndexExec {
-    table: String,
+    table: TableReference,
     name: String,
     session: SessionCell,
     cache: Arc<PlanProperties>,
 }
 
 impl DropIndexExec {
-    pub(crate) fn new(table: String, name: String, session: SessionCell) -> Self {
+    pub(crate) fn new(table: TableReference, name: String, session: SessionCell) -> Self {
         Self {
             table,
             name,
@@ -1546,13 +1546,13 @@ side_effect_exec!(DropIndexExec, "DropIndexExec", |exec: &DropIndexExec| {
 /// Physical node for `SHOW INDEXES ON <table>`. Produces one row per index.
 #[derive(Debug)]
 pub(crate) struct ShowIndexesExec {
-    table: String,
+    table: TableReference,
     session: SessionCell,
     cache: Arc<PlanProperties>,
 }
 
 impl ShowIndexesExec {
-    pub(crate) fn new(table: String, session: SessionCell) -> Self {
+    pub(crate) fn new(table: TableReference, session: SessionCell) -> Self {
         Self {
             table,
             session,
@@ -1747,7 +1747,7 @@ impl ExecutionPlan for ShowCreateFunctionExec {
 /// Physical node for `COMPACT TABLE <table> [WITH (...)]`. Produces one report row.
 #[derive(Debug)]
 pub(crate) struct CompactTableExec {
-    table: String,
+    table: TableReference,
     options: Vec<(String, String)>,
     session: SessionCell,
     cache: Arc<PlanProperties>,
@@ -1755,7 +1755,7 @@ pub(crate) struct CompactTableExec {
 
 impl CompactTableExec {
     pub(crate) fn new(
-        table: String,
+        table: TableReference,
         options: Vec<(String, String)>,
         session: SessionCell,
     ) -> Self {

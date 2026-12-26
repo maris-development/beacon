@@ -44,6 +44,8 @@ use beacon_sql_parser::statement::{
     ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
+use crate::table_name::object_name_table_reference;
+
 pub use lower::lower_df_statement;
 pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
 pub use query_planner::BeaconQueryPlanner;
@@ -536,7 +538,7 @@ pub(crate) fn show_crawlers_plan() -> LogicalPlan {
 pub(crate) fn create_index_plan(statement: CreateIndexStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::CreateIndexNode {
-            table: object_name_value(&statement.table),
+            table: object_name_table_reference(&statement.table),
             column: statement.column,
             name: statement.name.as_ref().map(object_name_value),
             using: statement.using,
@@ -548,7 +550,7 @@ pub(crate) fn create_index_plan(statement: CreateIndexStatement) -> LogicalPlan 
 pub(crate) fn drop_index_plan(statement: DropIndexStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::DropIndexNode {
-            table: object_name_value(&statement.table),
+            table: object_name_table_reference(&statement.table),
             name: object_name_value(&statement.name),
         }),
     })
@@ -558,7 +560,7 @@ pub(crate) fn drop_index_plan(statement: DropIndexStatement) -> LogicalPlan {
 pub(crate) fn show_indexes_plan(statement: ShowIndexesStatement) -> LogicalPlan {
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::ShowIndexesNode {
-            table: object_name_value(&statement.table),
+            table: object_name_table_reference(&statement.table),
         }),
     })
 }
@@ -568,7 +570,7 @@ pub(crate) fn compact_table_plan(statement: CompactTableStatement) -> LogicalPla
     let options: Vec<(String, String)> = statement.options.into_iter().collect();
     LogicalPlan::Extension(Extension {
         node: Arc::new(logical::CompactTableNode::new(
-            object_name_value(&statement.table),
+            object_name_table_reference(&statement.table),
             options,
         )),
     })

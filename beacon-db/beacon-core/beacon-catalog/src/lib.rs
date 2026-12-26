@@ -8,6 +8,7 @@
 pub mod attached_catalogs;
 pub mod comments;
 pub mod crawler;
+pub mod local_catalog;
 pub mod metadata_names;
 pub mod name_rule;
 pub mod remote_catalog;
