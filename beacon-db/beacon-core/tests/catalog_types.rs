@@ -1,4 +1,4 @@
-//! `ATTACH` with a catalog type that is not a remote Beacon, as a plugin can add.
+//! `ATTACH` with a catalog type that is not a remote Beacon.
 
 use crate::common;
 

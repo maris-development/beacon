@@ -77,10 +77,11 @@ DETACH lake;
 ```
 
 - **URL**: `beacon://host:port`, `grpc://…`, `http(s)://…` or a bare `host:port`. Beacon uses TLS
-  with `'tls' 'true'` or with an `https://` URL.
-- **Credentials**: give exactly one of three options. Use `'username'` and `'password'` for HTTP
+  with `'tls' 'true'` or with an `https://` URL. The URL can also have a
+  [username, a password and a path](/docs/2.1.0/data-sources/attach#attach-a-catalog).
+- **Credentials**: give them in the URL, or in exactly one of three options. Use `'username'` and `'password'` for HTTP
   Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
-  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all three for anonymous access.
+  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all of them for anonymous access.
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.

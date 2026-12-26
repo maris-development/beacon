@@ -109,6 +109,9 @@ Beacon also stores the credentials, so each `ATTACH` works again after a restart
 The master key is `BEACON_SECRETS_KEY`. Set it before the `ATTACH` to encrypt the credentials. To
 encrypt credentials that are clear text, set the key and run the same `ATTACH` again.
 
+A copy of the clear text can stay in `beacon.db` after that `ATTACH`, and also after a `DETACH`. If
+other persons can read the file, change the password or the token on the remote.
+
 ::: warning Clear text without a master key
 Without a master key, each person who can read `beacon.db` can read the password or the token. Beacon
 writes a warning to the log for each such `ATTACH`.

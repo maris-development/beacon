@@ -2,7 +2,7 @@
 //!
 //! - [`operations`]: what a catalog can do with its tables, beside the reads of DataFusion.
 //! - [`attached_catalogs`]: attach, detach, list, and find the operations of a catalog.
-//! - [`catalog_type`]: the types that `ATTACH` can open. A plugin can add one.
+//! - [`catalog_type`]: the types that `ATTACH` can open.
 //! - [`catalog_definition`]: how to open an attached catalog again.
 //! - [`stored_catalog`]: a stored catalog, which connects one time.
 

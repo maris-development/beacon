@@ -69,7 +69,7 @@ impl CatalogSource {
     }
 }
 
-/// One type of catalog. A plugin can add a type.
+/// One type of catalog. The builder of the runtime gets the types.
 #[async_trait]
 pub trait CatalogType: fmt::Debug + Send + Sync {
     /// The name in `WITH ('type' ...)` and in the stored row, in lower case.
