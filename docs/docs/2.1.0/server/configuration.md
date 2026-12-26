@@ -60,11 +60,16 @@ model and the SQL reference. These variables control it:
 
 ## Secrets
 
-The master key encrypts the stored credentials at rest. Today it covers the
+The master key encrypts the stored credentials at rest. It covers the
 `password` of an external
 [SQL database table](/docs/2.1.0/data-sources/sql-databases). You need
 the key to create a database table with a password. Without the key, Beacon
-rejects that `CREATE`. Beacon never writes plaintext.
+rejects that `CREATE`.
+
+The key also encrypts the persistent secrets and the credentials of the
+attached catalogs. Without the key, Beacon stores the credentials of an
+attached catalog as clear text. See
+[After a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
 
 | Variable | Default | Description |
 | --- | --- | --- |

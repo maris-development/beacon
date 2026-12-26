@@ -53,7 +53,7 @@ beacondb.connect(
 | `memory_limit` | `None` | The soft memory budget of a query, in bytes. |
 | `cpu_limit` | `None` | The maximum number of worker threads. The default is the core count of the machine. |
 | `crawlers` | `False` | Switch the [crawlers](/docs/2.1.0/server/crawlers) on. `CREATE CRAWLER` and `RUN CRAWLER` fail without it. |
-| `secrets_key` | `None` | A base64 key of 32 bytes. It encrypts the persistent secrets. `$BEACON_SECRETS_KEY` also works. A persistent secret needs it, because Beacon never stores a plaintext credential. See [Secrets](/docs/2.1.0/beacondb/secrets). |
+| `secrets_key` | `None` | A base64 key of 32 bytes. It encrypts the persistent secrets. `$BEACON_SECRETS_KEY` also works. A persistent secret needs it, because Beacon never stores a persistent secret as plaintext. It also encrypts the credentials of an attached catalog, which are clear text without the key. See [Secrets](/docs/2.1.0/beacondb/secrets). |
 | `plugins_dir` | `None` | The folder of the [plugins](/docs/2.1.0/sql/plugins#plugins-in-beacondb). The default is `<home>/.beacondb/plugins/v<version>/<os>-<arch>`. |
 | `plugins` | `True` | Load the plugins and permit `INSTALL`. `False` switches plugins off. `plugins=False` with a `plugins_dir` raises `ProgrammingError`. |
 

@@ -237,12 +237,6 @@ async fn a_row_that_beacon_cannot_use_does_not_stop_the_start() {
         (
             "d",
             "beacon",
-            format!(r#"{{"url":"{url}","credential":"not_stored"}}"#),
-            "its credential is not usable; run the same ATTACH again",
-        ),
-        (
-            "e",
-            "beacon",
             format!(r#"{{"url":"{url}","options":{{"later":"x"}}}}"#),
             "its stored definition is not readable",
         ),
@@ -251,7 +245,7 @@ async fn a_row_that_beacon_cannot_use_does_not_stop_the_start() {
         add_row(&rt, name, catalog_type, definition).await;
     }
     let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c", "d", "e"]);
+    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c", "d"]);
     for (name, _, _, reason) in &rows {
         let error = error_of(&rt, &format!("SELECT * FROM {name}.public.t")).await;
         let expected = format!("the catalog '{name}' is not available: {reason}");

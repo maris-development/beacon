@@ -1,9 +1,10 @@
 //! The stored definition of an attached catalog.
 //!
 //! It holds what Beacon needs to open the catalog again. A password or a token in it is encrypted
-//! with the master key, or is absent.
+//! with the master key. Without a master key it is clear text, so each start can attach the catalog.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use anyhow::Context as _;
 use beacon_datafusion_ext::secrets::SecretStore;
@@ -89,7 +90,7 @@ impl CatalogDefinition {
     }
 }
 
-/// The credential of a stored catalog. No form holds clear text.
+/// The credential of a stored catalog.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredCredential {
@@ -100,20 +101,44 @@ pub enum StoredCredential {
     Secret(String),
     /// An [`InlineCredential`] under the master key.
     Encrypted(EncryptedSecret),
-    /// The statement had a credential, but Beacon has no master key.
-    NotStored,
+    /// The credential itself, because Beacon has no master key.
+    ClearText(InlineCredential),
 }
 
-/// The text that [`StoredCredential::Encrypted`] holds.
-#[derive(Serialize, Deserialize)]
-struct InlineCredential {
+/// A token, or a username and a password, with their address.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InlineCredential {
     /// The address for this credential, so a changed row does not send it to another address.
     url: String,
     /// So a changed row does not send it without encryption.
     tls: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+}
+
+/// Shows no part of the credential.
+impl fmt::Debug for InlineCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InlineCredential")
+            .field("url", &self.url)
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InlineCredential {
+    /// The credential, if it belongs to `url` and `tls`.
+    fn open(self, url: &str, tls: bool) -> anyhow::Result<RemoteCredential> {
+        anyhow::ensure!(
+            self.url == url && self.tls == tls,
+            "the credential belongs to another URL or another 'tls' than the stored one"
+        );
+        RemoteCredential::from_parts(self.token, self.username, self.password)
+    }
 }
 
 impl StoredCredential {
@@ -121,7 +146,7 @@ impl StoredCredential {
         matches!(self, Self::None)
     }
 
-    /// The form of `credential` that Beacon can store for `url` and `tls`.
+    /// The form of `credential` that Beacon stores for `url` and `tls`. Without `key` it is clear text.
     ///
     /// # Errors
     ///
@@ -148,7 +173,7 @@ impl StoredCredential {
             }
         }
         let Some(key) = key else {
-            return Ok(Self::NotStored);
+            return Ok(Self::ClearText(inline));
         };
         let text = serde_json::to_string(&inline)?;
         Ok(Self::Encrypted(EncryptedSecret::encrypt(&text, key)?))
@@ -158,9 +183,8 @@ impl StoredCredential {
     ///
     /// # Errors
     ///
-    /// Returns an error when the secret does not exist or has another type, when the credential is
-    /// not stored, when the master key is another one, or when the credential is for another URL
-    /// or another value of `tls`.
+    /// Returns an error when the secret does not exist or has another type, when the master key is
+    /// another one, or when the credential is for another URL or another value of `tls`.
     pub fn resolve(
         &self,
         secrets: &SecretStore,
@@ -183,15 +207,9 @@ impl StoredCredential {
                 else {
                     anyhow::bail!("the decrypted credential is not readable");
                 };
-                anyhow::ensure!(
-                    inline.url == url && inline.tls == tls,
-                    "the credential belongs to another URL or another 'tls' than the stored one"
-                );
-                RemoteCredential::from_parts(inline.token, inline.username, inline.password)
+                inline.open(url, tls)
             }
-            Self::NotStored => {
-                anyhow::bail!("the credential is not stored, because no master key was set")
-            }
+            Self::ClearText(inline) => inline.clone().open(url, tls),
         }
     }
 }
@@ -270,8 +288,11 @@ mod tests {
             r#"{"url":"beacon://h:32011","options":{}}"#
         );
         assert_eq!(
-            json_of(StoredCredential::NotStored, false),
-            r#"{"url":"beacon://h:32011","credential":"not_stored","options":{}}"#
+            json_of(
+                StoredCredential::from_inline(&token(), URL, false, None).unwrap(),
+                false
+            ),
+            r#"{"url":"beacon://h:32011","credential":{"clear_text":{"url":"beacon://h:32011","tls":false,"token":"hidden-token"}},"options":{}}"#
         );
     }
 
@@ -288,7 +309,14 @@ mod tests {
                 StoredCredential::from_inline(&token(), URL, true, Some(&KEY)).unwrap(),
                 Some(token()),
             ),
-            (StoredCredential::NotStored, None),
+            (
+                StoredCredential::from_inline(&password(), URL, true, None).unwrap(),
+                Some(password()),
+            ),
+            (
+                StoredCredential::from_inline(&token(), URL, true, None).unwrap(),
+                Some(token()),
+            ),
         ];
         for (form, expected) in forms {
             let written = CatalogDefinition::remote(URL, form, true);
@@ -314,20 +342,28 @@ mod tests {
     }
 
     #[test]
-    fn an_inline_credential_is_encrypted_or_absent() {
+    fn an_inline_credential_is_clear_text_only_without_a_key() {
         for credential in [password(), token()] {
             for key in [Some(&KEY), None] {
                 let form = StoredCredential::from_inline(&credential, URL, true, key).unwrap();
                 let shown = format!("{form:?}");
                 let json = json_of(form, false);
+                assert_eq!(json.contains("hidden"), key.is_none(), "{json}");
                 assert!(
-                    !json.contains("hidden") && !json.contains("analyst"),
-                    "{json}"
+                    !shown.contains("hidden") && !shown.contains("analyst"),
+                    "{shown}"
                 );
-                assert!(!shown.contains("hidden"), "{shown}");
-                assert_eq!(json.contains("not_stored"), key.is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_clear_text_credential_needs_its_url_and_its_tls() {
+        let form = StoredCredential::from_inline(&password(), URL, true, None).unwrap();
+        assert!(form
+            .resolve(&store(None), "beacon://other:32011", true)
+            .is_err());
+        assert!(form.resolve(&store(None), URL, false).is_err());
     }
 
     #[test]

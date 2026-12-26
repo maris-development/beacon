@@ -91,17 +91,22 @@ details and the limitations. They apply here in the same way.
 Beacon stores each attached catalog in `beacon.db`. The next start attaches it again and reads its
 list of tables again. `DETACH` deletes the stored catalog.
 
-How Beacon stores the credentials depends on the `ATTACH`:
+Beacon also stores the credentials, so each `ATTACH` works again after a restart:
 
-| Credentials | Stored in `beacon.db` | After a restart |
-|---|---|---|
-| None | Nothing | Beacon attaches the catalog again. |
-| `'secret'` | The name of the secret | Beacon attaches the catalog again if the secret exists. Use a [persistent secret](/docs/2.1.0/sql/secrets#session-or-persistent). |
-| `'username'` and `'password'`, or `'token'`, with a master key | The credentials, encrypted | Beacon attaches the catalog again. |
-| `'username'` and `'password'`, or `'token'`, without a master key | A note that the credentials are absent | Run the same `ATTACH` again. |
+| Credentials | Stored in `beacon.db` |
+|---|---|
+| None | Nothing |
+| A [persistent secret](/docs/2.1.0/sql/secrets#session-or-persistent) | The name of the secret |
+| A session secret, a password or a token, with a master key | The credentials, encrypted |
+| A session secret, a password or a token, without a master key | The credentials, as clear text |
 
-The master key is `BEACON_SECRETS_KEY`. A stored catalog never holds a password or a token as clear
-text.
+The master key is `BEACON_SECRETS_KEY`. Set it before the `ATTACH` to encrypt the credentials. To
+encrypt credentials that are clear text, set the key and run the same `ATTACH` again.
+
+::: warning Clear text without a master key
+Without a master key, each person who can read `beacon.db` can read the password or the token. Beacon
+writes a warning to the log for each such `ATTACH`.
+:::
 
 ::: warning The text of a statement
 The log and `beacon.system.query_metrics` keep the text of each statement. A password or a token in
@@ -111,7 +116,7 @@ Keep `beacon.db` and the log private.
 
 ::: warning Trust the file
 Beacon contacts the address of each stored catalog when it opens a `beacon.db`. It also sends the
-credentials of a named secret to that address. Let only trusted persons write to the file, and open
+stored credentials to that address. Let only trusted persons write to the file, and open
 only a file that you trust.
 :::
 
@@ -138,9 +143,9 @@ query on it connects again. If that fails, the query gives an error with the rea
 
 | Reason | Do this |
 |---|---|
-| `the connection to the remote failed` | Check the remote. After 10 seconds, the next query tries again. If the remote refuses the password or the token, run the same `ATTACH` with the new one, or change the secret. |
-| `its secret does not exist` | Create the secret with `CREATE SECRET`. |
-| `its credential is not usable` | Run the same `ATTACH` again. The master key is a different one, or the credentials are absent. |
+| `the connection to the remote failed` | Check the remote. After 10 seconds, the next query tries again. If the remote refuses the password or the token, run the same `ATTACH` with the new one, or change the persistent secret. |
+| `its secret does not exist` | Create the secret again with `CREATE PERSISTENT SECRET`. |
+| `its credential is not usable` | Run the same `ATTACH` again. The master key is absent or a different one. |
 | `its type is unknown` | Use the Beacon version that made the catalog, or run `DETACH`. |
 | `its stored definition is not readable` | Run `DETACH` and then `ATTACH`. |
 

@@ -13,10 +13,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 ### Added
 
 - **Attached catalogs stay after a restart.** Beacon stores each `ATTACH` in the internal table
-  `__beacon_catalogs`, and the next start attaches the catalog again. `DETACH` deletes the row. With
-  `BEACON_SECRETS_KEY`, a password or a token in the statement is stored encrypted. Without the key,
-  it is not stored, and the same `ATTACH` is necessary after a restart. A remote that is down does
-  not stop the start, and a later query connects it. See
+  `__beacon_catalogs`, and the next start attaches the catalog again. `DETACH` deletes the row. The
+  row also holds the password or the token. With `BEACON_SECRETS_KEY` it is encrypted. Without the
+  key it is clear text, and the log has a warning. A remote that is down does not stop the start, and
+  a later query connects it. See
   [After a restart](docs/docs/2.1.0/data-sources/attach.md#after-a-restart).
 - **Plugins in BeaconDB.** The `beacondb` package runs `INSTALL` and `UNINSTALL`. It keeps the
   plugins in `<home>/.beacondb/plugins/v<version>/<os>-<arch>`, and each `connect()` loads them.

@@ -83,8 +83,11 @@ Does the result need a periodic refresh instead of one copy? Then use a
 Beacon holds the credentials for another Beacon server as named
 [secrets](/docs/2.1.0/sql/secrets). A session secret lives in memory. A
 `CREATE PERSISTENT SECRET` goes into `beacon.db` **encrypted** with XChaCha20-Poly1305. Beacon
-reloads it when it opens the file. A persistent secret needs a master key. Beacon never writes a
-plaintext credential to disk.
+reloads it when it opens the file. A persistent secret needs a master key.
+
+An attached catalog also stores its credentials in `beacon.db`. They are encrypted with the master
+key, or are clear text without one. See
+[After a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
 
 ## Portability
 

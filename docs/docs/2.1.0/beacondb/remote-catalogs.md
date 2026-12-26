@@ -51,14 +51,17 @@ BeaconDB stores each attached catalog in `beacon.db`. The next `connect` attache
 `detach` deletes the stored catalog. A read-only connection also attaches the stored catalogs, but
 it refuses `attach` and `detach`.
 
-- With a `secrets_key`, BeaconDB stores a password or a token encrypted.
-- Without a `secrets_key`, it does not store them. Call the same `attach` again in the next session.
-- For `secret=`, it stores the name of the secret. Use a
-  [persistent secret](/docs/2.1.0/beacondb/secrets).
+BeaconDB also stores the credentials:
+
+- With a `secrets_key`, it stores a password or a token encrypted.
+- Without a `secrets_key`, it stores them as clear text. Each person who can read `beacon.db` can then
+  read them.
+- For a [persistent secret](/docs/2.1.0/beacondb/secrets), it stores only the name of the secret. For a
+  session secret, it stores the password or the token of the secret.
 
 ::: warning Trust the file
 BeaconDB contacts the address of each stored catalog when it opens a `beacon.db`. It also sends the
-credentials of a named secret to that address. Let only trusted persons write to the file, and open
+stored credentials to that address. Let only trusted persons write to the file, and open
 only a file that you trust.
 :::
 

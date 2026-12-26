@@ -238,30 +238,61 @@ async fn an_inline_password_is_stored_encrypted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_key_the_same_attach_is_necessary() {
+async fn without_a_key_the_password_is_stored_as_clear_text() {
     let remote = Remote::new(false).await;
     let file = LocalFile::new();
     let attach = attach_with_password(&remote.url(), common::ADMIN_PASSWORD);
-
     let db = file.open().await;
     run_local(&db, &attach).await;
-    assert_eq!(count(&db, &remote.count()).await, 3);
     let stored = definitions(&db).await;
-    assert!(
-        stored[0].contains(r#""credential":"not_stored""#),
-        "{stored:?}"
-    );
+    assert!(stored[0].contains(common::ADMIN_PASSWORD), "{stored:?}");
     drop(db);
 
     let db = file.open().await;
-    let error = error_of(&db, &remote.count()).await;
-    assert!(
-        error.contains("its credential is not usable; run the same ATTACH again"),
-        "{error}"
-    );
-    run_local(&db, &attach).await;
     assert_eq!(count(&db, &remote.count()).await, 3);
     drop(db);
+
+    // The same ATTACH with a key encrypts it.
+    let db = file.open_with_key(KEY).await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    run_local(&db, &attach).await;
+    let stored = definitions(&db).await;
+    assert!(!stored[0].contains(common::ADMIN_PASSWORD), "{stored:?}");
+    drop(db);
+    remote.stop().await;
+}
+
+/// The secret is gone after a restart, so the row holds its credential and not its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_secret_attaches_the_catalog_again() {
+    let remote = Remote::new(false).await;
+    for key in [Some(KEY), None] {
+        let file = LocalFile::new();
+        let mut options = file.options();
+        if let Some(key) = key {
+            options = options.with_secrets_key(key);
+        }
+        let db = file.open_with(options.clone()).await;
+        run_local(
+            &db,
+            &format!(
+                "CREATE SECRET login (TYPE BEACON, USERNAME '{}', PASSWORD '{}')",
+                common::ADMIN_USERNAME,
+                common::ADMIN_PASSWORD
+            ),
+        )
+        .await;
+        let attach = format!("ATTACH '{}' AS lake WITH ('secret' 'login')", remote.url());
+        run_local(&db, &attach).await;
+        let stored = definitions(&db).await;
+        let clear = stored[0].contains(common::ADMIN_PASSWORD);
+        assert_eq!(clear, key.is_none(), "{stored:?}");
+        drop(db);
+
+        let db = file.open_with(options).await;
+        assert_eq!(count(&db, &remote.count()).await, 3);
+        drop(db);
+    }
     remote.stop().await;
 }
 

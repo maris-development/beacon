@@ -247,7 +247,7 @@ A plain `CREATE SECRET` needs no key. That secret lives for the session only. Se
 Beacon decrypts a persistent secret with the same key only. Drop each persistent secret and create
 it again under the new key.
 
-Beacon also encrypts the password or the token of an `ATTACH` with this key. Run the same `ATTACH`
+With a key, Beacon also encrypts the password or the token of an `ATTACH`. Run the same `ATTACH`
 again under the new key.
 
 ### An attached catalog is not available

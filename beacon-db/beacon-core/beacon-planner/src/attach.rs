@@ -68,13 +68,7 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
         tls,
     } = request;
     let secrets = secret_store(session)?;
-    let stored = match &credential {
-        AttachCredential::Inline(inline) => {
-            StoredCredential::from_inline(inline, &url, tls, secrets.master_key())?
-        }
-        AttachCredential::Secret(secret) => StoredCredential::Secret(secret.clone()),
-    };
-    let definition = CatalogDefinition::remote(&url, stored, tls);
+    let mut definition = CatalogDefinition::remote(&url, StoredCredential::None, tls);
 
     let row = catalog_table::load(session, &name).await?;
     let same = name != default_catalog(session)
@@ -85,13 +79,20 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
     }
     check_attach_url(&url)?;
 
-    let credential = match credential {
-        AttachCredential::Inline(inline) => inline,
-        AttachCredential::Secret(_) => {
-            definition
-                .credential
-                .resolve(&secrets, &definition.url, tls)?
+    let (credential, persistent) = match credential {
+        AttachCredential::Inline(inline) => (inline, None),
+        AttachCredential::Secret(secret) => {
+            let found = secrets
+                .get(&secret)
+                .with_context(|| format!("no secret named '{secret}'"))?;
+            let credential = RemoteCredential::from_secret(&found)?;
+            (credential, found.persistent.then_some(secret))
         }
+    };
+    definition.credential = match persistent {
+        Some(secret) => StoredCredential::Secret(secret),
+        // A session secret is gone after a restart, so the row holds its credential.
+        None => StoredCredential::from_inline(&credential, &url, tls, secrets.master_key())?,
     };
     // The connect runs without the lock, so a slow remote does not stop another `ATTACH`.
     let catalog = open_catalog(&definition, credential).await?;
@@ -127,9 +128,9 @@ async fn register(
             return Err(error.context(format!("failed to store the catalog '{name}'")));
         }
     }
-    if matches!(definition.credential, StoredCredential::NotStored) {
+    if matches!(definition.credential, StoredCredential::ClearText(_)) {
         tracing::warn!(
-            "the credential of the catalog '{name}' is not stored, because no master key is set"
+            "the credential of the catalog '{name}' is stored as clear text, because no master key is set"
         );
     }
     Ok(())
