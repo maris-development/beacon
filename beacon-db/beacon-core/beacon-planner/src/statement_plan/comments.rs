@@ -15,7 +15,7 @@ use arrow::array::{Array, AsArray, StringArray};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use beacon_catalog::attached_catalogs::connect_catalog_of;
-use beacon_catalog::comments::{ensure_column, TableComments};
+use beacon_local_catalog::comments::{ensure_column, TableComments};
 use datafusion::common::{ResolvedTableReference, TableReference};
 use datafusion::prelude::SessionContext;
 

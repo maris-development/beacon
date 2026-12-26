@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use arrow::array::AsArray;
-use beacon_catalog::crawler::{CrawlerDefinition, CrawlerStore};
+use beacon_local_catalog::crawler::{CrawlerDefinition, CrawlerStore};
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 use datafusion::prelude::SessionContext;
 

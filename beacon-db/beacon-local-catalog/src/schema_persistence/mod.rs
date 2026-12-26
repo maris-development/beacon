@@ -17,7 +17,7 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-use crate::attached_catalogs::default_catalog;
+use beacon_catalog::attached_catalogs::default_catalog;
 
 pub mod default_table;
 mod loading;

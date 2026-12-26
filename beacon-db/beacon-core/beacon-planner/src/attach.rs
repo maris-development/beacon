@@ -13,8 +13,8 @@ use beacon_catalog::attached_catalogs::{
 };
 use beacon_catalog::catalog_definition::{split_attach_url, CatalogDefinition, StoredCredential};
 use beacon_catalog::remote_catalog::open_catalog;
-use beacon_catalog::schema_persistence::load_unloaded_views;
-use beacon_catalog::secret_persistence::secret_store;
+use beacon_local_catalog::schema_persistence::load_unloaded_views;
+use beacon_object_store::secrets::secret_store;
 pub use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_catalog::stored_catalog::StoredCatalog;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};

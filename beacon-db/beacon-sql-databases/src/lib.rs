@@ -22,7 +22,6 @@
 mod definition;
 mod executor;
 mod options;
-mod secret;
 mod select_list;
 mod source;
 
@@ -37,7 +36,6 @@ use datafusion_federation::FederatedTableProviderAdaptor;
 use secrecy::SecretString;
 
 pub use definition::{unresolved_schema, SqlDatabaseTableDefinition};
-pub use secret::EncryptedSecret;
 pub use source::BeaconSqlTable;
 
 /// Recover a [`SqlDatabaseTableDefinition`] from a registered provider, if it is

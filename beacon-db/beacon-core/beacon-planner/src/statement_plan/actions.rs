@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use beacon_catalog::attached_catalogs::{catalog_operations, connect_catalog_of};
-use beacon_catalog::local_catalog::lance_warehouse;
-use beacon_catalog::schema_persistence::is_unloaded_view;
-use beacon_catalog::secret_persistence::secret_store;
-use beacon_datafusion_ext::catalog::{CreateIndex, SchemaChange};
+use beacon_local_catalog::local_catalog::lance_warehouse;
+use beacon_local_catalog::schema_persistence::is_unloaded_view;
+use beacon_object_store::secrets::secret_store;
+use beacon_catalog::operations::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
 use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
-use beacon_sql_databases::{EncryptedSecret, SqlDatabaseTableDefinition, SqlEngine};
+use beacon_object_store::EncryptedSecret;
+use beacon_sql_databases::{SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
     catalog::TableProviderFactory,
     common::TableReference,

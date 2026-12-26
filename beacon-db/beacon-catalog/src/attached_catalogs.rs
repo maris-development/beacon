@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_datafusion_ext::catalog::{BeaconCatalog, CatalogOperations};
+use crate::operations::{BeaconCatalog, CatalogOperations};
 use datafusion::catalog::{CatalogProvider, CatalogProviderList, MemoryCatalogProviderList};
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;

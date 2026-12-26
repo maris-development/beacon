@@ -23,7 +23,7 @@ use beacon_datafusion_ext::table_ext::TableDefinition;
 
 use crate::executor::filtering_federation;
 use crate::options::build_pool_params;
-use crate::secret::EncryptedSecret;
+use beacon_object_store::EncryptedSecret;
 use crate::source::BeaconSqlTable;
 use crate::SqlEngine;
 
@@ -158,7 +158,7 @@ pub fn unresolved_schema() -> SchemaRef {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secret::EncryptedSecret;
+    use beacon_object_store::EncryptedSecret;
     use arrow::datatypes::{DataType, Field};
     use datafusion::prelude::SessionConfig;
 

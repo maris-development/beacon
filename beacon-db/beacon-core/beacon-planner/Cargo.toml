@@ -7,7 +7,7 @@ publish = false
 
 [features]
 # The ODBC external-table engine. See `beacon-core`.
-sql-odbc = ["beacon-sql-databases/odbc", "beacon-catalog/sql-odbc"]
+sql-odbc = ["beacon-sql-databases/odbc", "beacon-local-catalog/sql-odbc"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -23,7 +23,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
-beacon-catalog = { path = "../beacon-catalog" }
+beacon-catalog = { path = "../../beacon-catalog" }
+beacon-local-catalog = { path = "../../beacon-local-catalog" }
+beacon-object-store = { path = "../../beacon-object-store" }
 beacon-plugin-loader = { path = "../beacon-plugin-loader" }
 beacon-sql-functions = { path = "../beacon-sql-functions" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }

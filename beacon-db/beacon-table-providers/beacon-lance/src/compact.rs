@@ -21,7 +21,7 @@
 
 use std::time::Duration;
 
-use beacon_datafusion_ext::catalog::CompactionReport;
+use beacon_catalog::operations::CompactionReport;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::optimize::{compact_files, CompactionOptions};
 

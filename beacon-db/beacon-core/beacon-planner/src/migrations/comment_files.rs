@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_catalog::comments::TableComments;
+use beacon_local_catalog::comments::TableComments;
 use beacon_datafusion_ext::consts::DEFAULT_DB_STORE_URL_OBJECT_URL;
 use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;

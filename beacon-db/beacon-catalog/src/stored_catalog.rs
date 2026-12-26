@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use crate::catalog_definition::{CatalogDefinition, StoredCredential, REMOTE_CATALOG_TYPE};
 use crate::remote_catalog::open_catalog;
-use crate::secret_persistence::secret_store;
+use beacon_object_store::secrets::secret_store;
 
 const NOT_READABLE: &str = "its stored definition is not readable";
 const UNKNOWN_TYPE: &str = "its type is unknown";

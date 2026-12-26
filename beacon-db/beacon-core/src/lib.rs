@@ -34,10 +34,9 @@ pub(crate) mod system_schema;
 mod tests;
 
 pub use beacon_planner::attach;
-pub use beacon_catalog::{comments, crawler, schema_persistence, settings};
-pub(crate) use beacon_catalog::{
-    attached_catalogs, metadata_names, name_rule, secret_persistence, table_name,
-};
+pub use beacon_local_catalog::{comments, crawler, schema_persistence, settings};
+pub(crate) use beacon_catalog::{attached_catalogs, name_rule};
+pub(crate) use beacon_local_catalog::{metadata_names, secret_persistence, table_name};
 
 /// The building block of a `beacon.system` table, for
 /// [`Runtime::register_system_table`](runtime::Runtime::register_system_table).

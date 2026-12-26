@@ -5,7 +5,7 @@ mod storage;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use beacon_datafusion_ext::catalog::{CatalogOperations, CompactionReport, CreateIndex, IndexInfo};
+use beacon_catalog::operations::{CatalogOperations, CompactionReport, CreateIndex, IndexInfo};
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 use datafusion::catalog::{CatalogProvider, MemoryCatalogProvider, SchemaProvider};
 use datafusion::common::TableReference;

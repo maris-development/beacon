@@ -16,10 +16,10 @@ use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_arrow_tiff::datafusion::TiffFormatFactory;
 use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
-use beacon_catalog::local_catalog::LocalCatalog;
+use beacon_local_catalog::local_catalog::LocalCatalog;
+use beacon_catalog::operations::BeaconCatalog;
 use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_datafusion_ext::{
-    catalog::BeaconCatalog,
     consts::{DEFAULT_DB_STORE_URL_OBJECT_URL, TMP_STORE_URL_OBJECT_URL},
     format_ext::{new_file_format_registry_handle, FileFormatFactoryExt, FileFormatRegistry},
     listing_factory::{DefaultStore, ListingFactory, RootStore},

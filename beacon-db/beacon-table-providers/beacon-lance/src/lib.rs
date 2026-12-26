@@ -129,7 +129,7 @@ pub async fn replace_table_contents(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beacon_datafusion_ext::catalog::SchemaChange;
+    use beacon_catalog::operations::SchemaChange;
     use datafusion::arrow::array::Int64Array;
     use datafusion::arrow::datatypes::{DataType, Field};
     use datafusion::prelude::{SessionConfig, SessionContext};

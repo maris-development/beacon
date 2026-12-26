@@ -7,7 +7,6 @@ mod lazy_registry_tests;
 
 pub mod analyzer_rules;
 pub mod cancel;
-pub mod catalog;
 pub mod consts;
 pub mod container_counts;
 pub mod create_external;

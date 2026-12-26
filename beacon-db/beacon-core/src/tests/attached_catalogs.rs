@@ -7,7 +7,7 @@ use arrow::record_batch::RecordBatch;
 use beacon_catalog::attached_catalogs::{
     attach_catalog, attach_lock, attached_catalogs, catalog_operations,
 };
-use beacon_catalog::table_name::table_reference;
+use beacon_local_catalog::table_name::table_reference;
 use futures::TryStreamExt;
 
 use crate::plan_validator::{allow_all, PlanFacts, PlanRead, PlanValidator, QueryLimits, TableFacts};
