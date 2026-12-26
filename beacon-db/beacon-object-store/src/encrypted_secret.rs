@@ -1,11 +1,8 @@
-//! At-rest encryption for external-database credentials.
+//! At-rest encryption for the credentials that Beacon stores.
 //!
-//! Credentials are supplied inline in `CREATE EXTERNAL TABLE … OPTIONS (…)`,
-//! but the table definition is persisted to `table.json` and reloaded at
-//! startup. To avoid writing plaintext secrets to disk, the credential is
-//! encrypted eagerly at creation time with the deployment's master key
-//! (`BEACON_SECRETS_KEY`) and only decrypted in-memory when the provider is
-//! built. The serialized form holds ciphertext only.
+//! The secrets, the external database tables and the attached catalogs store their credentials
+//! with it. Beacon encrypts with the master key (`BEACON_SECRETS_KEY`), and decrypts only in
+//! memory. The serialized form holds ciphertext only.
 
 use anyhow::{anyhow, Context};
 use base64::Engine as _;
@@ -13,11 +10,13 @@ use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit, OsRng},
     Key, XChaCha20Poly1305, XNonce,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-/// An encrypted secret as persisted in a table definition. Carries only
+/// An encrypted secret as Beacon stores it. Carries only
 /// ciphertext and a nonce — never plaintext. `Debug` is redacted so the secret
 /// cannot leak through tracing of the enclosing definition.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -71,12 +70,24 @@ impl EncryptedSecret {
         let plaintext = String::from_utf8(plaintext).context("decrypted secret is not UTF-8")?;
         Ok(SecretString::from(plaintext))
     }
+
+    /// Encrypt `value` as JSON under the 32-byte master `key`.
+    pub fn encrypt_json<T: Serialize>(value: &T, key: &[u8; 32]) -> anyhow::Result<Self> {
+        Self::encrypt(&serde_json::to_string(value)?, key)
+    }
+
+    /// Decrypt a value of [`Self::encrypt_json`]. The error shows no part of the value.
+    pub fn decrypt_json<T: DeserializeOwned>(&self, key: &[u8; 32]) -> anyhow::Result<T> {
+        match serde_json::from_str(self.decrypt(key)?.expose_secret()) {
+            Ok(value) => Ok(value),
+            Err(_) => anyhow::bail!("the decrypted secret is not readable"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrecy::ExposeSecret as _;
 
     #[test]
     fn round_trips_under_the_same_key() {
@@ -107,6 +118,15 @@ mod tests {
         assert!(!json.contains("super-secret-password"));
         assert!(json.contains("ciphertext"));
         assert!(json.contains("nonce"));
+    }
+
+    #[test]
+    fn a_value_that_is_not_readable_stays_hidden() {
+        let key = [5u8; 32];
+        let enc = EncryptedSecret::encrypt_json(&"hunter2", &key).unwrap();
+        assert_eq!(enc.decrypt_json::<String>(&key).unwrap(), "hunter2");
+        let error = format!("{:#}", enc.decrypt_json::<u64>(&key).unwrap_err());
+        assert!(!error.contains("hunter2"), "{error}");
     }
 
     #[test]

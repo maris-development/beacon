@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use async_trait::async_trait;
-use beacon_catalog::catalog_type::{CatalogSource, CatalogType};
+use beacon_catalog::catalog_type::{CatalogSource, CatalogType, Credential};
 use beacon_catalog::operations::CatalogOperations;
 use beacon_object_store::SecretType;
 
@@ -17,15 +17,10 @@ const SCHEMES: [&str; 4] = ["beacon", "grpc", "https", "http"];
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RemoteCatalogType;
 
-impl RemoteCatalogType {
-    /// The name in `WITH ('type' ...)`.
-    pub const NAME: &'static str = "beacon";
-}
-
 #[async_trait]
 impl CatalogType for RemoteCatalogType {
     fn name(&self) -> &str {
-        Self::NAME
+        "beacon"
     }
 
     fn source(
@@ -48,14 +43,12 @@ impl CatalogType for RemoteCatalogType {
                 _ => anyhow::bail!("the catalog type 'beacon' has no option '{name}'"),
             }
         }
-        if in_url != RemoteCredential::Anonymous {
+        if !in_url.is_empty() {
             anyhow::ensure!(
                 source.credential.is_empty(),
                 "the ATTACH has credentials in its URL and in its options; use one of them"
             );
-            for (name, value) in in_url.into_options() {
-                source.credential.insert(name, value);
-            }
+            source.credential = in_url;
         }
         credential_of(&source)?;
         Ok(source)
@@ -113,9 +106,9 @@ fn endpoint_of(url: &str, tls: bool) -> String {
 ///
 /// # Errors
 ///
-/// Returns an error for a URL without a host or with another scheme, for a username or a password
-/// without the other one, and for an `@` after the host. The error does not show the URL.
-fn split_attach_url(url: &str) -> anyhow::Result<(String, RemoteCredential)> {
+/// Returns an error for a URL without a host or with another scheme, and for an `@` after the host.
+/// The error does not show the URL.
+fn split_attach_url(url: &str) -> anyhow::Result<(String, Credential)> {
     let (scheme, rest) = split_scheme(url.trim());
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, after) = rest.split_at(end);
@@ -138,15 +131,16 @@ fn split_attach_url(url: &str) -> anyhow::Result<(String, RemoteCredential)> {
     let (login, host) = authority.rsplit_once('@').unwrap_or(("", authority));
     anyhow::ensure!(!host.is_empty(), "the ATTACH URL has no host");
     let (username, password) = match login.split_once(':') {
-        Some((username, password)) => (username, Some(decode(password)?)),
+        Some((username, password)) => (username, Some(password)),
         None => (login, None),
     };
-    let username = match username {
-        "" => None,
-        username => Some(decode(username)?),
-    };
-    let credential = RemoteCredential::from_parts(None, username, password)
-        .context("the ATTACH URL has an incomplete credential")?;
+    let mut credential = Credential::default();
+    if !username.is_empty() {
+        credential.insert("username".to_string(), decode(username)?);
+    }
+    if let Some(password) = password {
+        credential.insert("password".to_string(), decode(password)?);
+    }
     Ok((format!("{scheme}{host}{path}"), credential))
 }
 
@@ -214,7 +208,7 @@ mod tests {
             ("h:1", &[("username", "a")]),
             ("h:1", &[("password", "hidden")]),
             ("h:1", &[("token", "hidden"), ("password", "hidden")]),
-            ("a:b@h:1", &[("token", "hidden")]),
+            ("a:hidden@h:1", &[("username", "a"), ("password", "hidden")]),
         ] {
             let error = format!("{:#}", source(url, options).unwrap_err());
             assert!(!error.contains("hidden"), "{error}");
@@ -249,8 +243,7 @@ mod tests {
             ("h:1?key=hidden", "h:1"),
             ("h:1#hidden", "h:1"),
         ] {
-            let split = split_attach_url(url).unwrap();
-            assert_eq!(split, (address.to_string(), RemoteCredential::Anonymous));
+            assert_eq!(source(url, &[]).unwrap(), CatalogSource::new(address));
         }
         for (url, address, username, password) in [
             ("beacon://a:b@h:1", "beacon://h:1", "a", "b"),
@@ -260,12 +253,10 @@ mod tests {
             ("beacon://a:b@c@h:1", "beacon://h:1", "a", "b@c"),
             ("a%40x:%2F%3a%25+@[::1]:1", "[::1]:1", "a@x", "/:%+"),
         ] {
-            let credential = RemoteCredential::Basic {
-                username: username.to_string(),
-                password: password.to_string(),
-            };
-            let split = split_attach_url(url).unwrap();
-            assert_eq!(split, (address.to_string(), credential), "{url}");
+            let source = source(url, &[]).unwrap();
+            assert_eq!(source.url, address);
+            assert_eq!(source.credential.get("username"), Some(username));
+            assert_eq!(source.credential.get("password"), Some(password));
         }
     }
 
@@ -283,7 +274,7 @@ mod tests {
             "beacon://a:hidden%FF@h:1",
             "glue://hidden",
         ] {
-            let error = format!("{:#}", split_attach_url(url).unwrap_err());
+            let error = format!("{:#}", source(url, &[]).unwrap_err());
             assert!(!error.contains("hid"), "{error}");
         }
     }

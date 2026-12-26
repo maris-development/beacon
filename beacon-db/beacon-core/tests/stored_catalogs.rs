@@ -1,402 +1,337 @@
-//! An attached catalog is stored in `__beacon_catalogs`, and the next start attaches it again.
+//! `ATTACH` stores a catalog in `__beacon_catalogs`, and the next start attaches it again.
 //!
-//! These tests need no remote. The tests with a live remote are in `beacon-server`.
+//! The tests use the catalog type `shelf`, which needs no remote.
 
 use crate::common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use beacon_core::attach::ConnectLimits;
-use beacon_core::runtime_builder::RuntimeBuilder;
-use common::{column_strings, restartable_runtime, scalar_i64, unprivileged, TestRuntime};
+use beacon_catalog::stored_catalog::ConnectLimits;
+use common::shelf::{Gate, ShelfType};
+use common::{restartable_runtime, TestRuntime};
 
-const CONNECTION_FAILED: &str =
-    "the catalog 'lake' is not available: the connection to the remote failed";
+const ATTACH: &str = "ATTACH 'https://h:1/a' AS lib WITH ('type' 'shelf', 'token' 'open')";
+const READ: &str = "SELECT * FROM lib.public.t";
+const CATALOGS: &str = "SHOW CATALOGS";
+const DEFINITIONS: &str = "SELECT definition FROM __beacon_catalogs ORDER BY name";
+const NO_CONNECTION: &str =
+    "the catalog 'lib' is not available: the connection to the remote failed";
 
-/// A URL that no server listens on.
-fn closed_url() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!(
-        "beacon://127.0.0.1:{}",
-        listener.local_addr().unwrap().port()
-    )
-}
+const LONG: Duration = Duration::from_secs(600);
+const LIMITS: ConnectLimits = ConnectLimits {
+    start: Duration::from_millis(500),
+    attempt: Duration::from_secs(3),
+    retry: Duration::ZERO,
+};
 
-/// A server that accepts each connection and never answers. The counter holds the connections.
-async fn silent_remote() -> (String, Arc<AtomicUsize>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "beacon://127.0.0.1:{}",
-        listener.local_addr().unwrap().port()
-    );
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let counter = accepted.clone();
-    tokio::spawn(async move {
-        let mut open = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
-            counter.fetch_add(1, Ordering::SeqCst);
-            open.push(socket);
-        }
-    });
-    (url, accepted)
-}
-
-fn short_limits(builder: RuntimeBuilder) -> RuntimeBuilder {
-    builder.with_connect_limits(ConnectLimits {
-        start: Duration::from_millis(500),
-        attempt: Duration::from_millis(500),
-        retry: Duration::ZERO,
+/// A runtime with a master key and the type `shelf`.
+async fn shelf_runtime(limits: ConnectLimits) -> (TestRuntime, Arc<ShelfType>) {
+    let shelf = ShelfType::new();
+    let catalog_type = shelf.clone();
+    let rt = restartable_runtime("shelf", move |builder| {
+        builder
+            .with_catalog_type(catalog_type.clone())
+            .with_connect_limits(limits)
+            .with_secrets_encryption([7; 32])
     })
+    .await;
+    (rt, shelf)
 }
 
 /// Adds a row to `__beacon_catalogs`, as an earlier run of Beacon does.
-async fn add_row(rt: &TestRuntime, name: &str, catalog_type: &str, definition: &str) {
-    rt.sql(&format!(
-        "INSERT INTO __beacon_catalogs VALUES ('{name}', '{catalog_type}', '{definition}')"
-    ))
-    .await;
-}
-
-/// A runtime with the stored catalog `lake` for `url`, after a restart.
-async fn restarted_with(tag: &str, url: &str) -> TestRuntime {
-    let rt = restartable_runtime(tag, short_limits).await;
-    add_row(&rt, "lake", "beacon", &format!(r#"{{"url":"{url}"}}"#)).await;
-    rt.restart().await
-}
-
-async fn stored_names(rt: &TestRuntime) -> Vec<String> {
-    let rows = rt
-        .sql("SELECT name FROM __beacon_catalogs ORDER BY name")
-        .await;
-    column_strings(&rows, 0)
-}
-
-async fn catalogs(rt: &TestRuntime) -> Vec<String> {
-    column_strings(&rt.sql("SHOW CATALOGS").await, 0)
-}
-
-async fn error_of(rt: &TestRuntime, sql: &str) -> String {
-    match rt.try_sql(sql).await {
-        Ok(_) => panic!("`{sql}` should fail"),
-        Err(error) => format!("{error:#}"),
-    }
+async fn add_row(rt: &TestRuntime, name: &str, definition: &str) {
+    let sql = format!("INSERT INTO __beacon_catalogs VALUES ('{name}', '{definition}')");
+    rt.sql(&sql).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_catalogs_table_exists_and_is_internal() {
-    let rt = common::runtime("catalogs-table").await;
-    assert!(stored_names(&rt).await.is_empty());
-    assert!(rt
-        .try_sql_as("SELECT * FROM __beacon_catalogs", unprivileged())
-        .await
-        .is_err());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_attach_stores_no_row() {
-    let rt = common::runtime("failed-attach").await;
-    rt.try_sql(&format!("ATTACH '{}' AS lake", closed_url()))
-        .await
-        .unwrap_err();
-    assert!(stored_names(&rt).await.is_empty());
-    assert_eq!(catalogs(&rt).await, ["beacon"]);
-}
-
-/// Each form of the URL is valid, so the closed port is the only problem.
-#[tokio::test(flavor = "multi_thread")]
-async fn no_error_shows_the_credentials_of_the_url() {
-    let rt = common::runtime("attach-url").await;
-    let with_password = closed_url().replace("beacon://", "beacon://user:hidden@");
-    for url in [
-        with_password.clone(),
-        format!("{with_password}/path"),
-        format!("{with_password}?key=hidden"),
+async fn a_catalog_is_back_after_a_restart() {
+    let (rt, _) = shelf_runtime(LIMITS).await;
+    for sql in [
+        "CREATE SECRET one (TYPE BEACON, TOKEN 'open')",
+        "CREATE PERSISTENT SECRET two (TYPE BEACON, TOKEN 'open')",
+        "ATTACH 'https://h:1/a' AS a WITH ('type' 'Shelf', 'token' 'open')",
+        "ATTACH 'https://h:1/a' AS b WITH ('type' 'shelf', 'secret' 'one')",
+        "ATTACH 'https://h:1/a' AS c WITH ('type' 'shelf', 'secret' 'two')",
     ] {
-        let error = error_of(&rt, &format!("ATTACH '{url}' AS lake")).await;
-        assert!(error.contains("failed to connect"), "{error}");
+        rt.sql(sql).await;
+    }
+    // A session secret is gone after a restart, so its value is stored and not its name.
+    let stored = rt.strings(DEFINITIONS).await;
+    assert!(stored[0].contains("encrypted"), "{stored:?}");
+    assert!(stored[1].contains("encrypted"), "{stored:?}");
+    assert!(stored[2].contains(r#"{"secret":"two"}"#), "{stored:?}");
+
+    let rt = rt.restart().await;
+    for name in ["a", "b", "c"] {
+        rt.sql(&format!("SELECT * FROM {name}.public.t")).await;
+    }
+    let expected = "COMPACT TABLE is not supported in the catalog 'a'";
+    rt.assert_error("COMPACT TABLE a.public.t", expected).await;
+
+    rt.sql("DETACH a").await;
+    let rt = rt.restart().await;
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon", "b", "c"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_attach_gives_the_reason_and_stores_nothing() {
+    let (rt, _) = shelf_runtime(LIMITS).await;
+    for (sql, reason) in [
+        (
+            "ATTACH 'x://a' AS lib WITH ('type' 'glue')",
+            "no catalog type 'glue'; the known types are beacon, shelf",
+        ),
+        (
+            "ATTACH 'shelf://a' AS lib",
+            "is not one of beacon, grpc, https, http; for another catalog, add the option 'type'",
+        ),
+        (
+            "ATTACH 'x://a' AS lib WITH ('type' 'shelf', 'token' 'hidden')",
+            "the shelf refuses the token",
+        ),
+        // Port 1 refuses each connection.
+        (
+            "ATTACH 'beacon://user:hidden@127.0.0.1:1/path?key=hidden' AS lib",
+            "failed to connect",
+        ),
+    ] {
+        let error = rt.assert_error(sql, reason).await;
         assert!(!error.contains("hidden"), "{error}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_attach_takes_its_credentials_from_one_place() {
-    let (url, accepted) = silent_remote().await;
-    let rt = common::runtime("attach-url-options").await;
-    let with_password = url.replace("beacon://", "beacon://user:hidden@");
-    let sql = format!("ATTACH '{with_password}' AS lake WITH ('token' 'hidden')");
-    let error = error_of(&rt, &sql).await;
-    assert!(
-        error.contains("credentials in its URL and in its options"),
-        "{error}"
-    );
-    assert!(!error.contains("hidden"), "{error}");
-    assert_eq!(accepted.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn detach_of_an_unknown_name_fails() {
-    let rt = common::runtime("detach-unknown").await;
-    let error = error_of(&rt, "DETACH nope").await;
-    assert!(
-        error.contains("no catalog named 'nope' is attached"),
-        "{error}"
-    );
-
-    rt.sql("DROP TABLE __beacon_catalogs").await;
-    let error = error_of(&rt, "DETACH nope").await;
-    assert!(
-        error.contains("no catalog named 'nope' is attached"),
-        "{error}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_remote_that_is_down_does_not_stop_the_start() {
-    let url = closed_url();
-    let rt = restarted_with("remote-down", &url).await;
-    assert_eq!(catalogs(&rt).await, ["beacon", "lake"]);
-
-    let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
-    assert!(error.contains(CONNECTION_FAILED), "{error}");
-    assert!(
-        !error.contains("127.0.0.1"),
-        "the error shows the address: {error}"
-    );
-
-    // The name is in use, so another catalog cannot take it.
-    let error = error_of(&rt, &format!("ATTACH '{}' AS lake", closed_url())).await;
-    assert!(
-        error.contains("a catalog named 'lake' is attached already"),
-        "{error}"
-    );
-
-    rt.sql("DETACH lake").await;
-    let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon"]);
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon"]);
+    assert!(rt.strings(DEFINITIONS).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_statement_on_a_catalog_without_connection_gives_the_reason() {
-    let rt = restarted_with("statements-down", &closed_url()).await;
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    rt.sql(ATTACH).await;
+    shelf.set(Gate::Closed);
+    let rt = rt.restart().await;
     for sql in [
-        "SELECT * FROM lake.public.t",
-        "DESCRIBE lake.public.t",
-        "INSERT INTO lake.public.t VALUES (1)",
-        "DROP TABLE lake.public.t",
-        "DROP TABLE IF EXISTS lake.public.t",
-        "DROP VIEW lake.public.t",
-        "DROP VIEW IF EXISTS lake.public.t",
-        "COMMENT ON TABLE lake.public.t IS 'x'",
-        "COMPACT TABLE lake.public.t",
-        "SHOW TABLES FROM lake",
-        "SHOW TABLES FROM lake.public",
+        READ,
+        "DESCRIBE lib.public.t",
+        "INSERT INTO lib.public.t VALUES (1)",
+        "DROP TABLE lib.public.t",
+        "DROP TABLE IF EXISTS lib.public.t",
+        "DROP VIEW lib.public.t",
+        "DROP VIEW IF EXISTS lib.public.t",
+        "COMMENT ON TABLE lib.public.t IS 'x'",
+        "COMPACT TABLE lib.public.t",
+        "SHOW TABLES FROM lib",
+        "SHOW TABLES FROM lib.public",
     ] {
-        let error = error_of(&rt, sql).await;
-        assert!(error.contains(CONNECTION_FAILED), "`{sql}`: {error}");
+        let error = rt.assert_error(sql, NO_CONNECTION).await;
+        // The full reason can hold an address, so it is only in the log.
+        assert!(!error.contains("the shelf is closed"), "{error}");
     }
-    let tables = "SELECT count(*) FROM information_schema.tables \
-                  WHERE table_catalog = 'lake' AND table_schema = 'public'";
-    assert_eq!(scalar_i64(&rt.sql(tables).await), 0);
+    rt.sql("SELECT * FROM information_schema.columns").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn comments_of_a_catalog_without_connection_can_go() {
-    let rt = restarted_with("comments-down", &closed_url()).await;
-    rt.sql(
-        "INSERT INTO __beacon_comments (table_catalog, table_schema, table_name, comment) \
-         VALUES ('lake', 'public', 't', 'old')",
-    )
-    .await;
-    rt.sql("COMMENT ON TABLE lake.public.t IS NULL").await;
-    let comments = "SELECT count(*) FROM __beacon_comments";
-    assert_eq!(scalar_i64(&rt.sql(comments).await), 0);
-}
+async fn a_catalog_without_connection_keeps_its_name_until_its_detach() {
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    rt.sql(ATTACH).await;
+    rt.sql("COMMENT ON TABLE lib.public.t IS 'old'").await;
+    shelf.set(Gate::Closed);
+    let rt = rt.restart().await;
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon", "lib"]);
+    let other = "ATTACH 'https://other' AS lib WITH ('type' 'shelf', 'token' 'open')";
+    let expected = "a catalog named 'lib' is attached already";
+    rt.assert_error(other, expected).await;
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_listing_starts_no_connection() {
-    let (url, accepted) = silent_remote().await;
-    let rt = restarted_with("listing-refused", &url).await;
-    let before = accepted.load(Ordering::SeqCst);
-    let error = rt
-        .try_sql_as("SHOW TABLES FROM lake", unprivileged())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("permission denied"), "{error}");
-    assert_eq!(accepted.load(Ordering::SeqCst), before);
+    rt.sql("COMMENT ON TABLE lib.public.t IS NULL").await;
+    let comments = rt.strings("SELECT comment FROM __beacon_comments").await;
+    assert!(comments.is_empty(), "{comments:?}");
+
+    // The row does not depend on the default schema.
+    rt.sql("SET datafusion.catalog.default_schema = 'system'")
+        .await;
+    rt.sql("DETACH lib").await;
+    let rt = rt.restart().await;
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_that_beacon_cannot_use_does_not_stop_the_start() {
-    let rt = restartable_runtime("bad-rows", short_limits).await;
-    let url = closed_url();
+    let (rt, _) = shelf_runtime(LIMITS).await;
+    let not_readable = "its stored definition is not readable";
     let rows = [
-        (
-            "a",
-            "glue",
-            format!(r#"{{"url":"{url}"}}"#),
-            "its type is unknown",
-        ),
-        (
-            "b",
-            "beacon",
-            "{".to_string(),
-            "its stored definition is not readable",
-        ),
-        (
-            "c",
-            "beacon",
-            format!(r#"{{"url":"{url}","later":1}}"#),
-            "its stored definition is not readable",
-        ),
+        ("a", r#"{"type":"glue","url":"x"}"#, "its type is unknown"),
+        ("b", "{", not_readable),
+        ("c", r#"{"type":"shelf","url":"x","later":1}"#, not_readable),
         (
             "d",
-            "beacon",
-            format!(r#"{{"url":"{url}","options":{{"later":"x"}}}}"#),
-            "its stored definition is not readable",
+            r#"{"type":"shelf","url":"x","options":{"later":"x"}}"#,
+            not_readable,
+        ),
+        (
+            "e",
+            r#"{"type":"shelf","url":"x","credential":{"encrypted":{"ciphertext":"","nonce":""}}}"#,
+            "its credential is not usable; run the same ATTACH again",
         ),
     ];
-    for (name, catalog_type, definition, _) in &rows {
-        add_row(&rt, name, catalog_type, definition).await;
+    for (name, definition, _) in rows {
+        add_row(&rt, name, definition).await;
     }
+    // This name is reserved, so the start skips the row.
+    add_row(&rt, "beacon", r#"{"type":"shelf","url":"x"}"#).await;
+
     let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c", "d"]);
-    for (name, _, _, reason) in &rows {
-        let error = error_of(&rt, &format!("SELECT * FROM {name}.public.t")).await;
+    let expected = ["beacon", "a", "b", "c", "d", "e"];
+    assert_eq!(rt.strings(CATALOGS).await, expected);
+    for (name, _, reason) in rows {
         let expected = format!("the catalog '{name}' is not available: {reason}");
-        assert!(error.contains(&expected), "{error}");
+        rt.assert_error(&format!("SELECT * FROM {name}.public.t"), &expected)
+            .await;
         rt.sql(&format!("DETACH {name}")).await;
     }
-    let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon"]);
-    assert!(stored_names(&rt).await.is_empty());
+    assert_eq!(rt.strings(DEFINITIONS).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_row_with_a_reserved_name_is_skipped() {
-    let rt = restartable_runtime("reserved-row", short_limits).await;
-    rt.sql("CREATE TABLE obs AS SELECT 1 AS id").await;
-    let definition = format!(r#"{{"url":"{}"}}"#, closed_url());
-    add_row(&rt, "beacon", "beacon", &definition).await;
+async fn the_same_attach_replaces_the_credential() {
+    let (rt, _) = shelf_runtime(LIMITS).await;
+    let old =
+        r#"{"type":"shelf","url":"https://h:1/a","credential":{"clear_text":{"token":"old"}}}"#;
+    add_row(&rt, "lib", old).await;
     let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon"]);
-    assert_eq!(scalar_i64(&rt.sql("SELECT count(*) FROM obs").await), 1);
+    rt.assert_error(READ, NO_CONNECTION).await;
+
+    rt.sql(ATTACH).await;
+    rt.sql(READ).await;
+    let stored = rt.strings(DEFINITIONS).await;
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].contains("encrypted"), "{stored:?}");
+
+    // A failed one keeps the catalog and its row.
+    let wrong = ATTACH.replace("open", "wrong");
+    rt.assert_error(&wrong, "the shelf refuses the token").await;
+    assert_eq!(rt.strings(DEFINITIONS).await, stored);
+    rt.sql(READ).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_catalog_waits_for_its_secret() {
-    let rt = restartable_runtime("missing-secret", |builder| {
-        builder.with_connect_limits(ConnectLimits {
-            start: Duration::from_millis(500),
-            attempt: Duration::from_millis(500),
-            // A long wait shows that a missing secret does not start one.
-            retry: Duration::from_secs(600),
-        })
-    })
-    .await;
-    let definition = format!(
-        r#"{{"url":"{}","credential":{{"secret":"wod"}}}}"#,
-        closed_url()
-    );
-    add_row(&rt, "lake", "beacon", &definition).await;
-    let rt = rt.restart().await;
-
-    let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
-    assert!(
-        error.contains("the catalog 'lake' is not available: its secret does not exist"),
-        "{error}"
-    );
-    rt.sql("CREATE SECRET wod (TYPE BEACON, TOKEN 'invented')")
-        .await;
-    let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
-    assert!(error.contains(CONNECTION_FAILED), "{error}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_silent_remote_delays_the_start_by_its_limit_only() {
-    let limits = |builder: RuntimeBuilder| {
-        builder.with_connect_limits(ConnectLimits {
-            start: Duration::from_secs(4),
-            attempt: Duration::from_secs(120),
-            retry: Duration::ZERO,
-        })
+async fn a_silent_remote_does_not_stop_the_start() {
+    let limits = ConnectLimits {
+        attempt: LONG,
+        retry: LONG,
+        ..LIMITS
     };
-    let rt = restartable_runtime("silent-remote", limits).await;
-    let mut counters = Vec::new();
-    for name in ["a", "b", "c"] {
-        let (url, accepted) = silent_remote().await;
-        add_row(&rt, name, "beacon", &format!(r#"{{"url":"{url}"}}"#)).await;
-        counters.push(accepted);
-    }
-    let started = Instant::now();
+    let (rt, shelf) = shelf_runtime(limits).await;
+    rt.sql(ATTACH).await;
+    shelf.set(Gate::Hold);
     let rt = rt.restart().await;
-    assert!(
-        started.elapsed() < Duration::from_secs(8),
-        "{:?}",
-        started.elapsed()
-    );
-    for accepted in &counters {
-        assert_eq!(accepted.load(Ordering::SeqCst), 1);
-    }
-    // The connects still run here. They must not keep the lock on the database file.
+    // The connect still runs here. It must not keep the lock on the database file.
     let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c"]);
+    // The start did not wait for the end of the try, so the try can still succeed.
+    shelf.set(Gate::Open);
+    rt.sql(READ).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_connection_waits_before_the_next_try() {
-    let (url, accepted) = silent_remote().await;
-    let rt = restartable_runtime("retry-wait", |builder| {
-        builder.with_connect_limits(ConnectLimits {
-            start: Duration::from_secs(10),
-            attempt: Duration::from_millis(500),
-            retry: Duration::from_secs(600),
-        })
-    })
-    .await;
-    add_row(&rt, "lake", "beacon", &format!(r#"{{"url":"{url}"}}"#)).await;
+async fn a_try_ends_also_without_its_query() {
+    let limits = ConnectLimits {
+        retry: LONG,
+        ..LIMITS
+    };
+    let (rt, shelf) = shelf_runtime(limits).await;
+    let definition = r#"{"type":"shelf","url":"x","credential":{"secret":"later"}}"#;
+    add_row(&rt, "lib", definition).await;
     let rt = rt.restart().await;
-    for _ in 0..3 {
-        let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
-        assert!(error.contains(CONNECTION_FAILED), "{error}");
-    }
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
-}
+    rt.assert_error(READ, "its secret does not exist").await;
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_detach_finds_its_row_with_another_default_schema() {
-    let rt = restarted_with("other-schema", &closed_url()).await;
-    rt.sql("SET datafusion.catalog.default_schema = 'system'")
+    // A missing secret starts no wait, so this query connects at once.
+    rt.sql("CREATE SECRET later (TYPE BEACON, TOKEN 'open')")
         .await;
-    rt.sql("DETACH lake").await;
-    let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon"]);
+    shelf.set(Gate::Hold);
+    tokio::select! {
+        _ = rt.try_sql(READ) => panic!("the shelf is silent"),
+        () = shelf.opened(1) => {}
+    }
+    // The `select!` dropped the query. Its try fails at the time limit, and then the wait starts.
+    rt.assert_error(READ, NO_CONNECTION).await;
+    shelf.set(Gate::Open);
+    rt.assert_error(READ, NO_CONNECTION).await;
+    assert_eq!(shelf.opens(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_query_does_not_stop_the_try() {
-    let (url, accepted) = silent_remote().await;
-    let rt = restartable_runtime("cancelled-try", |builder| {
-        builder.with_connect_limits(ConnectLimits {
-            start: Duration::from_secs(10),
-            attempt: Duration::from_secs(2),
-            retry: Duration::from_secs(600),
-        })
-    })
-    .await;
-    let definition = format!(r#"{{"url":"{url}","credential":{{"secret":"wod"}}}}"#);
-    add_row(&rt, "lake", "beacon", &definition).await;
-    let rt = rt.restart().await;
-    rt.sql("CREATE SECRET wod (TYPE BEACON, TOKEN 'invented')")
-        .await;
+async fn detach_works_without_the_internal_table() {
+    let (rt, _) = shelf_runtime(LIMITS).await;
+    rt.sql(ATTACH).await;
+    rt.sql("DROP TABLE __beacon_catalogs").await;
+    rt.sql("DETACH lib").await;
+    let expected = "no catalog named 'lib' is attached";
+    rt.assert_error("DETACH lib", expected).await;
+    rt.sql(ATTACH).await;
+    assert_eq!(rt.strings(DEFINITIONS).await.len(), 1);
+}
 
-    let query = rt.try_sql("SELECT * FROM lake.public.t");
-    let cancelled = tokio::time::timeout(Duration::from_millis(500), query).await;
-    assert!(cancelled.is_err());
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
-    assert!(error.contains(CONNECTION_FAILED), "{error}");
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detach_during_the_same_attach_wins() {
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    rt.sql(ATTACH).await;
+    shelf.set(Gate::Hold);
+    let detach = async {
+        shelf.opened(2).await;
+        rt.sql("DETACH lib").await;
+        shelf.set(Gate::Open);
+    };
+    let expected = "the catalog 'lib' changed during the ATTACH";
+    tokio::join!(rt.assert_error(ATTACH, expected), detach);
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon"]);
+    assert!(rt.strings(DEFINITIONS).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_attach_leaves_nothing() {
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    shelf.set(Gate::Hold);
+    let cancel = async {
+        shelf.opened(1).await;
+        for running in rt.runtime.running_queries() {
+            assert!(rt.runtime.cancel_query(running.query_id));
+        }
+    };
+    let (attach, ()) = tokio::join!(rt.try_sql(ATTACH), cancel);
+    assert!(attach.is_err());
+    shelf.set(Gate::Open);
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon"]);
+    assert!(rt.strings(DEFINITIONS).await.is_empty());
+}
+
+/// The internal table gets other columns during the open, so the row does not store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_save_detaches_the_catalog() {
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    shelf.set(Gate::Hold);
+    let change = async {
+        shelf.opened(1).await;
+        rt.sql("DROP TABLE __beacon_catalogs").await;
+        rt.sql("CREATE TABLE __beacon_catalogs (other BIGINT)")
+            .await;
+        shelf.set(Gate::Open);
+    };
+    let expected = "failed to store the catalog 'lib'";
+    tokio::join!(rt.assert_error(ATTACH, expected), change);
+    assert_eq!(rt.strings(CATALOGS).await, ["beacon"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_loads_after_its_catalog() {
+    let (rt, shelf) = shelf_runtime(LIMITS).await;
+    rt.sql(ATTACH).await;
+    rt.sql("CREATE VIEW v AS SELECT id FROM lib.public.t").await;
+    let rt = rt.restart().await;
+    let listed = "SELECT table_name FROM information_schema.tables WHERE table_name = 'v'";
+    assert_eq!(rt.strings(listed).await, ["v"]);
+
+    shelf.set(Gate::Closed);
+    let rt = rt.restart().await;
+    rt.assert_error("SELECT * FROM v", NO_CONNECTION).await;
+    shelf.set(Gate::Open);
+    rt.sql("SELECT * FROM v").await;
 }

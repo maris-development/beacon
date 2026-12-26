@@ -117,7 +117,7 @@ pub struct RuntimeBuilder {
 
     pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,
 
-    connect_limits: Option<ConnectLimits>,
+    connect_limits: ConnectLimits,
 
     catalog_types: Vec<Arc<dyn CatalogType>>,
 }
@@ -277,7 +277,7 @@ impl RuntimeBuilder {
     /// Set the time limits for the connection of the stored catalogs. Only the tests need this.
     #[doc(hidden)]
     pub fn with_connect_limits(mut self, limits: ConnectLimits) -> Self {
-        self.connect_limits = Some(limits);
+        self.connect_limits = limits;
         self
     }
 
@@ -423,7 +423,7 @@ impl RuntimeBuilder {
             &session_ctx,
             &session_cell,
             &runtime_handle,
-            self.connect_limits.unwrap_or_default(),
+            self.connect_limits,
         )
         .await;
 

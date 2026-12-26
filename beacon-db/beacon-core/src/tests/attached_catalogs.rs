@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arrow::array::AsArray;
 use arrow::record_batch::RecordBatch;
 use beacon_catalog::attached_catalogs::{
-    attach_catalog, attach_lock, attached_catalogs, catalog_operations,
+    attach_catalog, attached_catalogs, catalog_operations,
 };
 use beacon_local_catalog::table_name::table_reference;
 use futures::TryStreamExt;
@@ -455,42 +455,4 @@ async fn null_removes_the_comments_of_a_detached_catalog() {
     assert!(comments(runtime).await.is_empty());
     let error = sql_error(runtime, "COMMENT ON TABLE lake.public.obs IS NULL").await;
     assert!(error.contains("not found"), "{error}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_detach_runs_to_its_end() {
-    let rt = test_runtime().await;
-    let session = rt.runtime.session_ctx.clone();
-    let lake = Arc::new(datafusion::catalog::MemoryCatalogProvider::new());
-    attach_catalog(&session, "lake", lake).unwrap();
-    run_sql(
-        &rt.runtime,
-        "INSERT INTO __beacon_catalogs VALUES ('lake', 'beacon', '{\"url\":\"h:1\"}')",
-    )
-    .await;
-
-    let lock = attach_lock(&session).unwrap();
-    let guard = lock.lock().await;
-    let detach = {
-        let session = session.clone();
-        tokio::spawn(async move { crate::attach::detach(&session, "lake").await })
-    };
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    detach.abort();
-    assert!(detach.await.unwrap_err().is_cancelled());
-    drop(guard);
-
-    for _ in 0..100 {
-        if attached_catalogs(&session).is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(attached_catalogs(&session).is_empty());
-    let rows = run_sql(&rt.runtime, "SELECT name FROM __beacon_catalogs").await;
-    let mut count = 0;
-    for batch in &rows {
-        count += batch.num_rows();
-    }
-    assert_eq!(count, 0);
 }

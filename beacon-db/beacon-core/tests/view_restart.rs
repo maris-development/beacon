@@ -2,27 +2,15 @@
 
 use crate::common;
 
-use common::{column_strings, restartable_runtime, scalar_i64, TestRuntime};
+use common::{restartable_runtime, scalar_i64, TestRuntime};
 
 async fn runtime(tag: &str) -> TestRuntime {
     restartable_runtime(tag, |builder| builder).await
 }
 
-async fn error_of(rt: &TestRuntime, sql: &str) -> String {
-    match rt.try_sql(sql).await {
-        Ok(_) => panic!("`{sql}` should fail"),
-        Err(error) => format!("{error:#}"),
-    }
-}
-
 async fn tables(rt: &TestRuntime) -> Vec<String> {
-    let rows = rt
-        .sql(
-            "SELECT table_name FROM information_schema.tables \
-             WHERE table_schema = 'public' ORDER BY table_name",
-        )
-        .await;
-    column_strings(&rows, 0)
+    rt.strings("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")
+        .await
 }
 
 /// A runtime after a restart, with the view `v` over the table `t`, which does not exist.
@@ -37,8 +25,8 @@ async fn view_without_its_table(tag: &str) -> TestRuntime {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_loads_when_its_table_is_back() {
     let rt = view_without_its_table("view-later").await;
-    let error = error_of(&rt, "SELECT count(*) FROM v").await;
-    assert!(error.contains("the view 'v' does not load"), "{error}");
+    rt.assert_error("SELECT count(*) FROM v", "the view 'v' does not load")
+        .await;
     assert!(!tables(&rt).await.contains(&"v".to_string()));
 
     rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
@@ -61,16 +49,14 @@ async fn a_view_that_does_not_load_breaks_no_listing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_view_that_does_not_load_can_go() {
     let rt = view_without_its_table("view-drop").await;
-    let error = error_of(&rt, "CREATE VIEW v AS SELECT 1 AS id").await;
-    assert!(error.contains("already exists"), "{error}");
+    rt.assert_error("CREATE VIEW v AS SELECT 1 AS id", "already exists")
+        .await;
     rt.sql("DROP VIEW v").await;
-    let error = error_of(&rt, "DROP VIEW v").await;
-    assert!(error.contains("does not exist"), "{error}");
+    rt.assert_error("DROP VIEW v", "does not exist").await;
 
     let rt = rt.restart().await;
     rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
-    let error = error_of(&rt, "SELECT * FROM v").await;
-    assert!(error.contains("not found"), "{error}");
+    rt.assert_error("SELECT * FROM v", "not found").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -99,6 +85,6 @@ async fn views_that_read_each_other_give_an_error() {
     rt.sql("CREATE VIEW b AS SELECT id FROM a").await;
     rt.sql("CREATE OR REPLACE VIEW a AS SELECT id FROM b").await;
     let rt = rt.restart().await;
-    let error = error_of(&rt, "SELECT * FROM a").await;
-    assert!(error.contains("the view 'a' reads itself"), "{error}");
+    rt.assert_error("SELECT * FROM a", "the view 'a' reads itself")
+        .await;
 }

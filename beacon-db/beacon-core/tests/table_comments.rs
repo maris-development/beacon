@@ -516,3 +516,20 @@ async fn a_read_only_database_has_the_comments_table() {
     let rt = rt.restart().await;
     assert_eq!(common::scalar_i64(&rt.sql(count).await), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_default_schema_keeps_the_comments() {
+    let rt = restartable_runtime("tc-schema", |b| b).await;
+    run(
+        &rt,
+        &[
+            "CREATE TABLE obs (depth DOUBLE)",
+            "COMMENT ON TABLE obs IS 'old'",
+            "SET datafusion.catalog.default_schema = 'system'",
+        ],
+    )
+    .await;
+    assert_eq!(listed(&rt).await, ["beacon.public.obs||old"]);
+    run(&rt, &["COMMENT ON TABLE public.obs IS 'new'"]).await;
+    assert_eq!(listed(&rt).await, ["beacon.public.obs||new"]);
+}

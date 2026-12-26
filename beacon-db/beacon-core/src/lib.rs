@@ -33,7 +33,7 @@ pub(crate) mod system_schema;
 #[cfg(test)]
 mod tests;
 
-pub use beacon_planner::attach;
+pub(crate) use beacon_planner::attach;
 pub use beacon_local_catalog::{comments, crawler, schema_persistence, settings};
 pub(crate) use beacon_catalog::{attached_catalogs, name_rule};
 pub(crate) use beacon_local_catalog::{metadata_names, secret_persistence, table_name};

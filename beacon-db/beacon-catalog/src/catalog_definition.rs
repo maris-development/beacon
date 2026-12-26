@@ -7,17 +7,15 @@ use std::collections::BTreeMap;
 
 use anyhow::Context as _;
 use beacon_object_store::{EncryptedSecret, Secret, SecretStore};
-use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog_type::{CatalogSource, CatalogType, Credential};
 
-/// How to open a catalog again.
+/// How to open a catalog again. A row of the internal table holds it as JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogDefinition {
-    /// The type has a column of its own in the internal table.
-    #[serde(skip)]
+    #[serde(rename = "type")]
     pub catalog_type: String,
     pub url: String,
     #[serde(default, skip_serializing_if = "StoredCredential::is_none")]
@@ -35,27 +33,6 @@ impl CatalogDefinition {
             credential: StoredCredential::None,
             options: source.options.clone(),
         }
-    }
-
-    /// The definition as the JSON of its row.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the JSON does not serialize.
-    pub fn to_json(&self) -> anyhow::Result<String> {
-        Ok(serde_json::to_string(self)?)
-    }
-
-    /// The definition in a row of the internal table.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a text that is not such JSON, and for a field that this Beacon does not
-    /// know. The catalog type checks the options.
-    pub fn from_row(catalog_type: &str, json: &str) -> anyhow::Result<Self> {
-        let mut definition: Self = serde_json::from_str(json)?;
-        definition.catalog_type = catalog_type.to_string();
-        Ok(definition)
     }
 
     /// Whether the type, the URL and the options are equal. The credential can differ.
@@ -109,12 +86,12 @@ impl StoredCredential {
         let Some(key) = key else {
             return Ok(Self::ClearText(source.credential.clone()));
         };
-        let text = serde_json::to_string(&BoundCredential {
+        let bound = BoundCredential {
             url: source.url.clone(),
             options: source.options.clone(),
             values: source.credential.clone(),
-        })?;
-        Ok(Self::Encrypted(EncryptedSecret::encrypt(&text, key)?))
+        };
+        Ok(Self::Encrypted(EncryptedSecret::encrypt_json(&bound, key)?))
     }
 
     /// The credential for `source`, which has the URL and the options of the row.
@@ -134,12 +111,7 @@ impl StoredCredential {
             Self::Secret(name) => Ok(find_secret(catalog_type, secrets, name)?.options.into()),
             Self::Encrypted(secret) => {
                 let key = secrets.master_key().context("no master key is set")?;
-                let text = secret.decrypt(key)?;
-                // The error of the parser could show a part of the text.
-                let Ok(bound) = serde_json::from_str::<BoundCredential>(text.expose_secret())
-                else {
-                    anyhow::bail!("the decrypted credential is not readable");
-                };
+                let bound: BoundCredential = secret.decrypt_json(key)?;
                 anyhow::ensure!(
                     bound.url == source.url && bound.options == source.options,
                     "the credential belongs to another URL or to other options than the stored ones"
@@ -232,8 +204,10 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                definition(credential).to_json().unwrap(),
-                format!(r#"{{"url":"beacon://h:32011",{expected}"options":{{"tls":"true"}}}}"#)
+                serde_json::to_string(&definition(credential)).unwrap(),
+                format!(
+                    r#"{{"type":"beacon","url":"beacon://h:32011",{expected}"options":{{"tls":"true"}}}}"#
+                )
             );
         }
     }
@@ -251,17 +225,12 @@ mod tests {
             (StoredCredential::new(&with_token(), None).unwrap(), token),
         ] {
             let written = definition(form);
-            let read = CatalogDefinition::from_row("beacon", &written.to_json().unwrap()).unwrap();
+            let json = serde_json::to_string(&written).unwrap();
+            let read: CatalogDefinition = serde_json::from_str(&json).unwrap();
             assert!(read.same_target(&written));
             let resolved = read.credential.resolve(&TYPE, &source(), &store(Some(KEY)));
             assert_eq!(resolved.unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn a_row_with_an_unknown_field_is_an_error() {
-        assert!(CatalogDefinition::from_row("beacon", r#"{"url":"h:1","later":1}"#).is_err());
-        assert!(CatalogDefinition::from_row("beacon", "{").is_err());
     }
 
     #[test]
@@ -270,7 +239,7 @@ mod tests {
             let form = StoredCredential::new(&with_token(), key).unwrap();
             let shown = format!("{form:?}");
             assert!(!shown.contains("hidden"), "{shown}");
-            let json = definition(form).to_json().unwrap();
+            let json = serde_json::to_string(&definition(form)).unwrap();
             assert_eq!(json.contains("hidden"), key.is_none(), "{json}");
         }
         let form = StoredCredential::new(&source(), None).unwrap();

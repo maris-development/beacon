@@ -10,8 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 use arrow::array::AsArray;
 
-use beacon_core::attach::AttachCredential;
-use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption};
+use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption, RemoteCredential};
 use beacon_core::query::{InnerQuery, Query};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -365,16 +364,23 @@ impl Connection {
             ));
         }
         let database = self.database()?.clone();
-        let credential = match &secret {
-            Some(secret_name) => AttachCredential::Secret(secret_name.clone()),
-            None => beacon_core::embedded::RemoteCredential::from_parts(token, username, password)
-                .map_err(|e| programming_error(e.to_string()))?
-                .into(),
-        };
+        RemoteCredential::from_parts(token.clone(), username.clone(), password.clone())
+            .map_err(|e| programming_error(e.to_string()))?;
+        let mut options = HashMap::from([("tls".to_string(), tls.to_string())]);
+        for (option, value) in [
+            ("token", token),
+            ("username", username),
+            ("password", password),
+            ("secret", secret),
+        ] {
+            if let Some(value) = value {
+                options.insert(option.to_string(), value);
+            }
+        }
         let name = name.to_string();
         let url = url.to_string();
         block_on(py, async move {
-            database.attach_remote(&name, &url, credential, tls).await
+            database.attach_remote(&name, &url, options).await
         })?
         .map_err(map_engine_error)
     }

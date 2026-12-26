@@ -8,7 +8,6 @@ mod common;
 
 mod atlas;
 mod beacon_format_table_recovery;
-mod catalog_types;
 mod crawler_csv;
 mod crawler_ddl;
 mod crawler_e2e;

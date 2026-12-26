@@ -1,7 +1,5 @@
 //! Flight SQL client connection to a remote Beacon instance.
 
-use std::collections::HashMap;
-
 use anyhow::Context as _;
 use arrow::record_batch::RecordBatch;
 use arrow_flight::flight_service_client::FlightServiceClient;
@@ -45,18 +43,6 @@ impl std::fmt::Debug for RemoteCredential {
 }
 
 impl RemoteCredential {
-    /// The options of an `ATTACH` that give this credential.
-    pub fn into_options(self) -> HashMap<String, String> {
-        match self {
-            Self::Anonymous => HashMap::new(),
-            Self::Bearer(token) => HashMap::from([("token".to_string(), token)]),
-            Self::Basic { username, password } => HashMap::from([
-                ("username".to_string(), username),
-                ("password".to_string(), password),
-            ]),
-        }
-    }
-
     /// Build a credential from the individual pieces a user may supply (via keywords or SQL
     /// `WITH (...)`), rejecting ambiguous or incomplete combinations. Shared by the Python `attach`
     /// and the SQL `ATTACH` paths so both validate identically.

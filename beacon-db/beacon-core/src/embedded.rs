@@ -11,17 +11,17 @@
 //! statement runs with [`AllowAll`](crate::plan_validator::AllowAll). Users, roles and grants
 //! belong to the Beacon server, which gives the engine a validator for each request.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beacon_common::FileStatsConfig;
 use beacon_datafusion_ext::listing_factory::DefaultStore;
-use beacon_remote_catalog::RemoteCatalogType;
 use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
 use datafusion::scalar::ScalarValue;
 use tokio::runtime::Handle;
 
-use crate::attach::{self, AttachCredential, AttachRequest};
+use crate::attach::{self, AttachRequest};
 use crate::attached_catalogs;
 use crate::crawler::CrawlerConfig;
 use crate::query::Query;
@@ -45,8 +45,7 @@ pub const DATASETS_STORE_URL: &str = "datasets://";
 // Re-exported so an embedder configures the datasets store through this module alone, rather
 // than depending on beacon-datafusion-ext and datafusion directly.
 pub use beacon_datafusion_ext::listing_factory::RootStore;
-// The credential for [`Database::attach_remote`], re-exported so an embedder names it through this
-// module rather than depending on beacon-datafusion-ext directly.
+// Checks the credential of a remote, re-exported for a host that wants its own type of error.
 pub use beacon_remote_catalog::RemoteCredential;
 pub use datafusion::execution::object_store::ObjectStoreUrl;
 
@@ -382,27 +381,23 @@ impl Database {
     /// `name.<schema>.<table>` and joins/filters/aggregates push down to it over Flight SQL.
     ///
     /// `url` is the remote's Flight SQL endpoint — `beacon://host:port`, `grpc://…`, `http://…`,
-    /// `https://…`, or a bare `host:port`. `tls` (or an explicit `https://`) selects TLS.
-    /// `credential` is a [`RemoteCredential`], or [`AttachCredential::Secret`] with the name of a
-    /// `TYPE BEACON` secret. The remote's schemas and tables are enumerated once here, so an
+    /// `https://…`, or a bare `host:port`.
+    /// `options` has the options of the SQL `ATTACH`: `token`, `username`, `password`, `tls`, or
+    /// `secret` with the name of a `TYPE BEACON` secret. The remote's schemas and tables are enumerated once here, so an
     /// unreachable or unauthorized endpoint fails now rather than on first query.
     ///
     /// The database stores the attach, and the next open attaches the catalog again.
     ///
     /// # Errors
     ///
-    /// Returns an error for a read-only database, and for each failure of [`attach::attach`].
+    /// Returns an error for a read-only database, and for each failure of the SQL `ATTACH`.
     pub async fn attach_remote(
         &self,
         name: &str,
         url: &str,
-        credential: impl Into<AttachCredential>,
-        tls: bool,
+        options: HashMap<String, String>,
     ) -> anyhow::Result<()> {
         self.check_writer()?;
-        let mut options = credential.into().into_options();
-        options.insert("type".to_string(), RemoteCatalogType::NAME.to_string());
-        options.insert("tls".to_string(), tls.to_string());
         let session = &self.runtime.session_ctx;
         let request = AttachRequest::new(session, name, url, options)?;
         attach::attach(session, request).await

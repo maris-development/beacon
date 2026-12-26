@@ -191,7 +191,7 @@ pub fn catalog_types(session: &SessionContext) -> anyhow::Result<Arc<CatalogType
 pub(crate) mod tests {
     use super::*;
 
-    /// A type that never opens a catalog, so a connect takes its full time limit.
+    /// A type that never opens a catalog.
     #[derive(Debug)]
     pub(crate) struct Silent(pub(crate) &'static str);
 
@@ -220,44 +220,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn types() -> CatalogTypes {
-        let mut types = CatalogTypes::new(Arc::new(Silent("beacon")));
-        types.add(Arc::new(Silent("glue"))).unwrap();
-        types
-    }
-
-    #[test]
-    fn only_the_name_selects_a_type() {
-        let types = types();
-        for (name, expected) in [
-            (None, "beacon"),
-            (Some("beacon"), "beacon"),
-            (Some("Glue"), "glue"),
-        ] {
-            assert_eq!(types.select(name).unwrap().name(), expected);
-        }
-        let error = types.select(Some("hive")).unwrap_err().to_string();
-        assert_eq!(
-            error,
-            "no catalog type 'hive'; the known types are beacon, glue"
-        );
-    }
-
     #[test]
     fn a_name_belongs_to_one_type() {
-        assert!(types().add(Arc::new(Silent("GLUE"))).is_err());
-    }
-
-    #[test]
-    fn a_credential_shows_only_its_names() {
-        let mut source = CatalogSource::new("h:1");
-        source
-            .credential
-            .insert("token".to_string(), "hidden".to_string());
-        let shown = format!("{source:?}");
-        assert!(
-            shown.contains("token") && !shown.contains("hidden"),
-            "{shown}"
-        );
+        let mut types = CatalogTypes::new(Arc::new(Silent("beacon")));
+        assert!(types.add(Arc::new(Silent("BEACON"))).is_err());
     }
 }

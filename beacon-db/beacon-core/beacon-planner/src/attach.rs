@@ -14,42 +14,21 @@ use beacon_catalog::attached_catalogs::{
 };
 use beacon_catalog::catalog_definition::{find_secret, CatalogDefinition, StoredCredential};
 use beacon_catalog::catalog_type::{catalog_types, open_catalog, CatalogSource};
-pub use beacon_catalog::stored_catalog::ConnectLimits;
-use beacon_catalog::stored_catalog::StoredCatalog;
+use beacon_catalog::stored_catalog::{ConnectLimits, StoredCatalog};
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 use beacon_local_catalog::schema_persistence::load_unloaded_views;
 use beacon_object_store::secrets::secret_store;
-use beacon_remote_catalog::RemoteCredential;
 use datafusion::catalog::CatalogProvider;
 use datafusion::prelude::SessionContext;
-use tokio::task::JoinHandle;
+use futures::future::join_all;
 
-pub use crate::catalog_table::ensure_catalogs_table;
-use crate::catalog_table::{self, CatalogRow};
+use crate::definition_table::DefinitionTable;
 
-/// The credential of an `ATTACH` of a remote Beacon.
-#[derive(Debug, Clone)]
-pub enum AttachCredential {
-    /// From the statement itself, or anonymous.
-    Inline(RemoteCredential),
-    /// The name of a `TYPE BEACON` secret.
-    Secret(String),
-}
+const CATALOGS: DefinitionTable = DefinitionTable("__beacon_catalogs");
 
-impl From<RemoteCredential> for AttachCredential {
-    fn from(credential: RemoteCredential) -> Self {
-        Self::Inline(credential)
-    }
-}
-
-impl AttachCredential {
-    /// The options of an `ATTACH` that give this credential.
-    pub fn into_options(self) -> HashMap<String, String> {
-        match self {
-            Self::Inline(credential) => credential.into_options(),
-            Self::Secret(name) => HashMap::from([("secret".to_string(), name)]),
-        }
-    }
+/// Create the catalogs table if it does not exist.
+pub async fn ensure_catalogs_table(session: &Arc<SessionContext>) -> anyhow::Result<()> {
+    CATALOGS.ensure(session).await
 }
 
 /// What an `ATTACH` asks for. `Debug` shows no secret value.
@@ -125,10 +104,10 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
     let secrets = secret_store(session)?;
     let mut definition = CatalogDefinition::new(catalog_type.name(), &source);
 
-    let row = catalog_table::load(session, &name).await?;
+    let stored = CATALOGS.load(session, &name).await?;
     let same = name != default_catalog(session)
         && session.catalog(&name).is_some()
-        && has_target(row.as_ref(), &definition);
+        && has_target(stored.as_deref(), &definition);
     if !same {
         check_catalog_name(session, &name)?;
     }
@@ -163,17 +142,18 @@ async fn register(
 ) -> anyhow::Result<()> {
     let lock = attach_lock(&session)?;
     let _guard = lock.lock().await;
+    let json = serde_json::to_string(&definition)?;
     if same {
         // A `DETACH` during the connect deleted the row.
-        let row = catalog_table::load(&session, &name).await?;
+        let stored = CATALOGS.load(&session, &name).await?;
         let changed =
             format!("the catalog '{name}' changed during the ATTACH; run the statement again");
-        anyhow::ensure!(has_target(row.as_ref(), &definition), "{changed}");
-        catalog_table::save(&session, &name, &definition).await?;
+        anyhow::ensure!(has_target(stored.as_deref(), &definition), "{changed}");
+        CATALOGS.save(&session, &name, &json).await?;
         anyhow::ensure!(replace_catalog(&session, &name, catalog)?, "{changed}");
     } else {
         attach_catalog(&session, &name, catalog)?;
-        if let Err(error) = catalog_table::save(&session, &name, &definition).await {
+        if let Err(error) = CATALOGS.save(&session, &name, &json).await {
             detach_catalog(&session, &name)?;
             return Err(error.context(format!("failed to store the catalog '{name}'")));
         }
@@ -186,12 +166,12 @@ async fn register(
     Ok(())
 }
 
-/// Whether `row` is a readable row with the target of `definition`.
-fn has_target(row: Option<&CatalogRow>, definition: &CatalogDefinition) -> bool {
-    let Some(row) = row else {
+/// Whether `stored` is the readable JSON of a row with the target of `definition`.
+fn has_target(stored: Option<&str>, definition: &CatalogDefinition) -> bool {
+    let Some(stored) = stored else {
         return false;
     };
-    match CatalogDefinition::from_row(&row.catalog_type, &row.definition) {
+    match serde_json::from_str::<CatalogDefinition>(stored) {
         Ok(stored) => stored.same_target(definition),
         Err(_) => false,
     }
@@ -203,22 +183,17 @@ fn has_target(row: Option<&CatalogRow>, definition: &CatalogDefinition) -> bool 
 ///
 /// Returns an error for the default catalog, and when the row does not go. The catalog then stays.
 pub async fn detach(session: &Arc<SessionContext>, name: &str) -> anyhow::Result<bool> {
-    // A task of its own completes when the query is cancelled, so the list and the row agree.
-    tokio::spawn(unregister(session.clone(), name.to_string()))
-        .await
-        .context("the DETACH did not complete")?
-}
-
-async fn unregister(session: Arc<SessionContext>, name: String) -> anyhow::Result<bool> {
-    if name == default_catalog(&session) {
-        return detach_catalog(&session, &name);
+    if name == default_catalog(session) {
+        return detach_catalog(session, name);
     }
-    let lock = attach_lock(&session)?;
+    let lock = attach_lock(session)?;
     let _guard = lock.lock().await;
-    let stored = catalog_table::delete(&session, &name)
+    // The row goes first, so a second `DETACH` completes a cancelled one.
+    let stored = CATALOGS
+        .delete(session, name)
         .await
         .with_context(|| format!("failed to remove the stored catalog '{name}'"))?;
-    let attached = detach_catalog(&session, &name)?;
+    let attached = detach_catalog(session, name)?;
     Ok(stored || attached)
 }
 
@@ -233,41 +208,37 @@ pub async fn attach_stored_catalogs(
     runtime: &tokio::runtime::Handle,
     limits: ConnectLimits,
 ) {
-    let rows = match catalog_table::load_all(session).await {
+    let rows = match CATALOGS.rows(session).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::error!("Beacon starts without its stored catalogs: {error:#}");
             Vec::new()
         }
     };
-    let mut connects = Vec::new();
-    for row in rows {
-        let definition = CatalogDefinition::from_row(&row.catalog_type, &row.definition);
-        let catalog = StoredCatalog::new(row.name.clone(), definition, cell.clone(), limits);
-        if let Err(error) = attach_catalog(session, &row.name, catalog.clone()) {
-            tracing::error!("Skipped the stored catalog '{}': {error:#}", row.name);
-            continue;
+    let mut catalogs = Vec::new();
+    for (name, definition) in rows {
+        let catalog = StoredCatalog::new(&name, &definition, cell.clone(), limits);
+        match attach_catalog(session, &name, catalog.clone()) {
+            Ok(()) => catalogs.push(catalog),
+            Err(error) => tracing::error!("Skipped the stored catalog '{name}': {error:#}"),
         }
-        connects.push(runtime.spawn(connect(catalog)));
     }
-    let views = runtime.spawn(load_views(connects, cell.clone(), limits.attempt));
+    let connects = runtime.spawn(connect_all(catalogs, cell.clone(), limits.attempt));
     // A dropped handle does not stop its task.
-    let _ = tokio::time::timeout(limits.start, views).await;
+    let _ = tokio::time::timeout(limits.start, connects).await;
 }
 
-/// Loads the views that did not load before the catalogs, after the end of each connect.
-async fn load_views(connects: Vec<JoinHandle<()>>, cell: SessionCell, limit: Duration) {
-    for task in connects {
-        let _ = task.await;
+/// Connects each of `catalogs`, and then loads the views that did not load before them.
+async fn connect_all(catalogs: Vec<Arc<StoredCatalog>>, cell: SessionCell, limit: Duration) {
+    let mut connects = Vec::new();
+    for catalog in &catalogs {
+        connects.push(catalog.connect());
     }
+    // Each catalog logs its own failure.
+    join_all(connects).await;
     // No session is held before this point, so a closed database frees its file.
     let Ok(session) = upgrade_session(&cell, "stored views") else {
         return;
     };
     let _ = tokio::time::timeout(limit, load_unloaded_views(&session)).await;
-}
-
-/// Connects `catalog`. It logs its own failure.
-async fn connect(catalog: Arc<StoredCatalog>) {
-    let _ = catalog.connect().await;
 }

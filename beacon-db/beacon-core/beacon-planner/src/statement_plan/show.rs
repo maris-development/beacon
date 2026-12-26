@@ -8,21 +8,16 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use arrow::array::{ArrayRef, StringArray};
-use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
-use async_trait::async_trait;
-use beacon_catalog::stored_catalog::StoredCatalog;
 use datafusion::{
     catalog::{
         information_schema::{InformationSchemaProvider, INFORMATION_SCHEMA},
         CatalogProvider, CatalogProviderList, MemTable, MemoryCatalogProvider,
-        MemoryCatalogProviderList, SchemaProvider, Session, TableProvider,
+        MemoryCatalogProviderList, SchemaProvider, TableProvider,
     },
     common::TableReference,
-    datasource::{provider_as_source, TableType},
-    error::{DataFusionError, Result as DFResult},
-    logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
-    physical_plan::ExecutionPlan,
+    datasource::provider_as_source,
+    logical_expr::{LogicalPlan, LogicalPlanBuilder},
     prelude::{col, lit, SessionContext},
     sql::{
         planner::IdentNormalizer,
@@ -30,7 +25,7 @@ use datafusion::{
     },
 };
 
-use crate::attached_catalogs::{attached_catalogs, default_catalog};
+use crate::attached_catalogs::{attached_catalogs, connected_catalog, default_catalog};
 
 const WRONG_NAME: &str = "SHOW TABLES FROM takes a catalog, or a catalog and a schema";
 
@@ -59,28 +54,20 @@ pub(super) async fn show_tables(
         Some(show_in) => catalog_and_schema(session, show_in)?,
         None => (default.clone(), None),
     };
-    let Some(mut provider) = session.catalog(&catalog) else {
-        anyhow::bail!("no catalog named '{catalog}'; SHOW CATALOGS lists the names");
-    };
-    let connected = match provider.downcast_ref::<StoredCatalog>() {
-        Some(stored) => stored.is_connected(),
-        None => true,
-    };
-    let tables: Arc<dyn TableProvider> = if !connected {
-        // The plan has no access check yet, so only the scan connects.
-        let empty = Arc::new(MemoryCatalogProvider::new());
-        Arc::new(ConnectedListing {
-            columns: listing(&catalog, empty).await?.schema(),
-            catalog: catalog.clone(),
-            schema: schema.clone(),
-            provider,
-        })
-    } else {
-        if let Some(schema) = &schema {
-            provider = only_schema(provider, &catalog, schema)?;
-        }
-        listing(&catalog, provider).await?
-    };
+    anyhow::ensure!(
+        session.catalog(&catalog).is_some(),
+        "no catalog named '{catalog}'; SHOW CATALOGS lists the names"
+    );
+    let mut provider = connected_catalog(session, &catalog).await?;
+    if let Some(schema) = &schema {
+        provider = only_schema(provider, &catalog, schema)?;
+    }
+    let list = MemoryCatalogProviderList::new();
+    list.register_catalog(catalog.clone(), provider);
+    let tables = InformationSchemaProvider::new(Arc::new(list))
+        .table("tables")
+        .await?
+        .context("information_schema has no table 'tables'")?;
     let plan = scan(&default, "tables", tables)?;
     // DataFusion adds the rows of `information_schema` to each catalog.
     let with_metadata = match &schema {
@@ -92,66 +79,6 @@ pub(super) async fn show_tables(
     }
     let own_tables = col("table_schema").not_eq(lit(INFORMATION_SCHEMA));
     Ok(plan.filter(own_tables)?.build()?)
-}
-
-/// `information_schema.tables` for the catalog `name` only.
-async fn listing(
-    name: &str,
-    provider: Arc<dyn CatalogProvider>,
-) -> anyhow::Result<Arc<dyn TableProvider>> {
-    let list = MemoryCatalogProviderList::new();
-    list.register_catalog(name.to_string(), provider);
-    InformationSchemaProvider::new(Arc::new(list))
-        .table("tables")
-        .await?
-        .context("information_schema has no table 'tables'")
-}
-
-/// The listing of a stored catalog without a connection. The scan connects the catalog.
-#[derive(Debug)]
-struct ConnectedListing {
-    columns: SchemaRef,
-    catalog: String,
-    schema: Option<String>,
-    provider: Arc<dyn CatalogProvider>,
-}
-
-impl ConnectedListing {
-    async fn connect(&self) -> anyhow::Result<Arc<dyn TableProvider>> {
-        let mut provider = self.provider.clone();
-        if let Some(stored) = self.provider.downcast_ref::<StoredCatalog>() {
-            provider = stored.connect().await?;
-        }
-        if let Some(schema) = &self.schema {
-            provider = only_schema(provider, &self.catalog, schema)?;
-        }
-        listing(&self.catalog, provider).await
-    }
-}
-
-#[async_trait]
-impl TableProvider for ConnectedListing {
-    fn schema(&self) -> SchemaRef {
-        self.columns.clone()
-    }
-
-    fn table_type(&self) -> TableType {
-        TableType::View
-    }
-
-    async fn scan(
-        &self,
-        state: &dyn Session,
-        projection: Option<&Vec<usize>>,
-        filters: &[Expr],
-        limit: Option<usize>,
-    ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let tables = match self.connect().await {
-            Ok(tables) => tables,
-            Err(error) => return Err(DataFusionError::External(error.into())),
-        };
-        tables.scan(state, projection, filters, limit).await
-    }
 }
 
 /// Plan `SHOW CATALOGS`: the default catalog first, and then the attached catalogs.

@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use arrow::array::AsArray;
 use arrow::datatypes::Schema;
@@ -227,8 +227,6 @@ pub(crate) async fn run_local(
 /// a filtered aggregate pushes down to the remote. Detaching stops it resolving.
 #[tokio::test(flavor = "multi_thread")]
 async fn attached_remote_catalog_resolves_and_queries_tables() {
-    use beacon_core::embedded::RemoteCredential;
-
     // Anonymous access on the remote: attach connects without credentials.
     let server = spawn_server(true).await;
     let port = server.addr.port();
@@ -251,8 +249,7 @@ async fn attached_remote_catalog_resolves_and_queries_tables() {
         .attach_remote(
             "remote",
             &format!("beacon://127.0.0.1:{port}"),
-            RemoteCredential::Anonymous,
-            false,
+            HashMap::new(),
         )
         .await
         .expect("attach should enumerate the remote");
@@ -402,13 +399,27 @@ async fn attach_lists_only_the_tables_of_the_remote_itself() {
     outer.handle.abort();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_authenticates_with_a_token() {
+    let server = spawn_server(false).await;
+    let mut client = client(server.addr).await;
+    client
+        .handshake(common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await
+        .unwrap();
+    let token = client.token().unwrap();
+
+    let local = open_local().await;
+    let attach = format!("ATTACH 'beacon://{}' AS remote WITH ('token' '{token}')", server.addr);
+    run_local(&local, &attach).await;
+    assert_eq!(local.attached_catalogs(), ["remote"]);
+}
+
 /// Attaching a remote that requires authentication: username/password (HTTP Basic) authenticates
-/// and lets the catalog resolve, while an anonymous attach is refused. Proves the `RemoteCredential`
+/// and lets the catalog resolve, while an anonymous attach is refused. Proves the credential
 /// path end to end against a server with anonymous access disabled.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_authenticates_with_username_and_password() {
-    use beacon_core::embedded::RemoteCredential;
-
     // Anonymous access disabled: the remote demands credentials.
     let server = spawn_server(false).await;
     let port = server.addr.port();
@@ -425,7 +436,7 @@ async fn attach_authenticates_with_username_and_password() {
     // Anonymous attach is rejected — enumeration needs credentials the remote won't waive.
     assert!(
         local
-            .attach_remote("nope", &url, RemoteCredential::Anonymous, false)
+            .attach_remote("nope", &url, HashMap::new())
             .await
             .is_err(),
         "anonymous attach must fail when the remote disallows anonymous access"
@@ -437,11 +448,10 @@ async fn attach_authenticates_with_username_and_password() {
         .attach_remote(
             "remote",
             &url,
-            RemoteCredential::Basic {
-                username: common::ADMIN_USERNAME.to_string(),
-                password: common::ADMIN_PASSWORD.to_string(),
-            },
-            false,
+            HashMap::from([
+                ("username".to_string(), common::ADMIN_USERNAME.to_string()),
+                ("password".to_string(), common::ADMIN_PASSWORD.to_string()),
+            ]),
         )
         .await
         .expect("username/password attach should authenticate");

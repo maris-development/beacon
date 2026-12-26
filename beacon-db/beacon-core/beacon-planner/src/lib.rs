@@ -5,8 +5,8 @@
 //! `beacon-core`. It holds no query limit. The run of a user query stays in `beacon-core`.
 
 pub mod attach;
-mod catalog_table;
 pub mod crawler_table;
+mod definition_table;
 mod internal_sql;
 pub mod migrations;
 pub mod statement_plan;

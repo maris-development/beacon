@@ -206,3 +206,15 @@ async fn the_crawlers_table_always_exists() {
     let count = "SELECT count(*) FROM __beacon_crawlers";
     assert_eq!(scalar_i64(&rt.sql(count).await), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_default_schema_keeps_the_crawlers() {
+    let rt = restartable_runtime("crawler-schema", |b| b).await;
+    rt.sql("CREATE CRAWLER first ON 'first/'").await;
+    rt.sql("SET datafusion.catalog.default_schema = 'system'")
+        .await;
+    rt.sql("DROP CRAWLER first").await;
+    rt.sql("CREATE CRAWLER second ON 'second/'").await;
+    let rt = rt.restart().await;
+    assert_eq!(column_strings(&rt.sql("SHOW CRAWLERS").await, 0), ["second"]);
+}

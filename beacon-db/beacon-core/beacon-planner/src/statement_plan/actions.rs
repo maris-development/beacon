@@ -11,12 +11,11 @@ use anyhow::Context;
 use beacon_catalog::attached_catalogs::{catalog_operations, connect_catalog_of};
 use beacon_local_catalog::local_catalog::lance_warehouse;
 use beacon_local_catalog::schema_persistence::is_unloaded_view;
-use beacon_object_store::secrets::secret_store;
 use beacon_catalog::operations::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
 use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
-use beacon_object_store::EncryptedSecret;
+use beacon_object_store::{secrets::secret_store, EncryptedSecret};
 use beacon_sql_databases::{SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
     catalog::TableProviderFactory,
@@ -517,12 +516,8 @@ async fn create_sql_db_table(
     // Encrypt the password eagerly so the persisted definition holds ciphertext.
     let secret = match password {
         Some(password) => {
-            let secret_store = session
-                .state()
-                .config()
-                .get_extension::<beacon_datafusion_ext::secrets::SecretStore>()
-                .ok_or_else(|| anyhow::anyhow!("secret store is unavailable"))?;
-            let key = secret_store.master_key().ok_or_else(|| {
+            let secrets = secret_store(session)?;
+            let key = secrets.master_key().ok_or_else(|| {
                 anyhow::anyhow!(
                     "Cannot store credentials for '{}': no secrets encryption key is configured \
                      (set BEACON_SECRETS_KEY to a base64 32-byte key) to enable encrypted \

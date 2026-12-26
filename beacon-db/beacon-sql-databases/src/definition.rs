@@ -3,7 +3,7 @@
 //! Mirrors `beacon_remote_catalog::RemoteTableDefinition`: a
 //! typetag-serialized definition that builds a DataFusion provider and is
 //! persisted as `table.json`. The credential is stored encrypted (see
-//! [`crate::secret`]); everything else is plaintext connection metadata.
+//! [`EncryptedSecret`]); everything else is plaintext connection metadata.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use anyhow::anyhow;
 use arrow::datatypes::{Schema, SchemaRef};
-use beacon_datafusion_ext::secrets::SecretStore;
 use datafusion::catalog::TableProvider;
 use datafusion::prelude::SessionContext;
 use datafusion::common::TableReference;
@@ -23,7 +22,7 @@ use beacon_datafusion_ext::table_ext::TableDefinition;
 
 use crate::executor::filtering_federation;
 use crate::options::build_pool_params;
-use beacon_object_store::EncryptedSecret;
+use beacon_object_store::{secrets::secret_store, EncryptedSecret};
 use crate::source::BeaconSqlTable;
 use crate::SqlEngine;
 
@@ -59,12 +58,8 @@ impl SqlDatabaseTableDefinition {
         let Some(secret) = &self.secret else {
             return Ok(None);
         };
-        let secret_store = context
-            .state()
-            .config()
-            .get_extension::<SecretStore>()
-            .ok_or_else(|| anyhow!("secret store is unavailable; cannot decrypt credentials"))?;
-        let key = secret_store.master_key().ok_or_else(|| {
+        let secrets = secret_store(context)?;
+        let key = secrets.master_key().ok_or_else(|| {
             anyhow!(
                 "no secrets encryption key is configured; cannot decrypt stored credentials for \
                  table '{}'",
@@ -158,6 +153,7 @@ pub fn unresolved_schema() -> SchemaRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beacon_object_store::SecretStore;
     use beacon_object_store::EncryptedSecret;
     use arrow::datatypes::{DataType, Field};
     use datafusion::prelude::SessionConfig;

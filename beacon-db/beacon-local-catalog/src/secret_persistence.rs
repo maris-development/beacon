@@ -8,14 +8,12 @@
 //! the key). Persistence therefore requires a master key — beacon refuses to write a plaintext
 //! secret to disk.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use beacon_object_store::{EncryptedSecret, Secret, SecretType};
 use futures::StreamExt as _;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt as _};
-use secrecy::ExposeSecret as _;
 
 /// The store prefix persisted secrets live under. Distinct from the table (`.../table.json`)
 /// layout so the two never collide in the same object store.
@@ -41,12 +39,11 @@ pub async fn persist_secret(
     secret: &Secret,
     key: &[u8; 32],
 ) -> anyhow::Result<()> {
-    let options_json = serde_json::to_string(&secret.options)?;
     let persisted = PersistedSecret {
         name: secret.name.clone(),
         secret_type: secret.secret_type,
         scope: secret.scope.clone(),
-        options: EncryptedSecret::encrypt(&options_json, key)?,
+        options: EncryptedSecret::encrypt_json(&secret.options, key)?,
     };
     let bytes = serde_json::to_vec(&persisted)?;
     store
@@ -105,14 +102,11 @@ async fn load_one(
     let bytes = store.get(location).await?.bytes().await?;
     let persisted: PersistedSecret =
         serde_json::from_slice(&bytes).context("parsing persisted secret")?;
-    let options_json = persisted.options.decrypt(key)?;
-    let options: HashMap<String, String> =
-        serde_json::from_str(options_json.expose_secret()).context("parsing decrypted options")?;
     Ok(Secret {
         name: persisted.name,
         secret_type: persisted.secret_type,
         scope: persisted.scope,
-        options,
+        options: persisted.options.decrypt_json(key)?,
         persistent: true,
     })
 }
