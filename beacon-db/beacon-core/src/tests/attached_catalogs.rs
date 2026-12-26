@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use arrow::array::AsArray;
 use arrow::record_batch::RecordBatch;
-use beacon_catalog::attached_catalogs::{
-    attach_catalog, attached_catalogs, catalog_operations,
-};
+use beacon_catalog::attached_catalogs::{attach_catalog, attached_catalogs, catalog_operations};
 use beacon_local_catalog::table_name::table_reference;
 use futures::TryStreamExt;
 

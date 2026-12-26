@@ -12,48 +12,38 @@ use arrow::datatypes::Int64Type;
 use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption};
 use tempfile::TempDir;
 
-/// A remote with the table `obs_...` of 3 rows.
-struct Remote {
-    server: FlightHarness,
-    obs: String,
-}
+/// A remote with the table `obs` of 3 rows.
+struct Remote(FlightHarness);
 
 impl Remote {
     async fn new(allow_anonymous: bool) -> Self {
-        let server = spawn_server(allow_anonymous).await;
-        let obs = format!("obs_{}", uuid::Uuid::new_v4().simple());
-        let remote = Self { server, obs };
-        remote.run("CREATE TABLE {obs} (id BIGINT)").await;
-        remote.run("INSERT INTO {obs} VALUES (1), (2), (3)").await;
+        let remote = Self(spawn_server(allow_anonymous).await);
+        remote.run("CREATE TABLE obs (id BIGINT)").await;
+        remote.run("INSERT INTO obs VALUES (1), (2), (3)").await;
         remote
     }
 
-    /// Runs `sql` on the remote, with the name of its table in place of `{obs}`.
     async fn run(&self, sql: &str) {
-        run_sql_rows(
-            &self.server.harness.server,
-            &sql.replace("{obs}", &self.obs),
-        )
-        .await;
+        run_sql_rows(&self.0.harness.server, sql).await;
     }
 
     fn url(&self) -> String {
-        format!("beacon://{}", self.server.addr)
+        format!("beacon://{}", self.0.addr)
     }
+}
 
-    /// The row count of the remote table, through the attached `catalog`.
-    async fn count(&self, db: &Database, catalog: &str) -> i64 {
-        let sql = format!("SELECT count(*) FROM {catalog}.public.{}", self.obs);
-        run_local(db, &sql).await[0]
-            .column(0)
-            .as_primitive::<Int64Type>()
-            .value(0)
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.0.handle.abort();
     }
+}
 
-    async fn stop(self) {
-        self.run("DROP TABLE {obs}").await;
-        self.server.handle.abort();
-    }
+/// The row count of the remote table, through the catalog `lake`.
+async fn count(db: &Database) -> i64 {
+    run_local(db, "SELECT count(*) FROM lake.public.obs").await[0]
+        .column(0)
+        .as_primitive::<Int64Type>()
+        .value(0)
 }
 
 fn options(dir: &TempDir) -> OpenOptions {
@@ -84,7 +74,7 @@ async fn a_remote_is_back_after_a_restart() {
     drop(db);
 
     let db = open(&dir, options(&dir).with_read_only(true)).await;
-    assert_eq!(remote.count(&db, "lake").await, 3);
+    assert_eq!(count(&db).await, 3);
     let error = db.detach("lake").await.unwrap_err().to_string();
     assert!(error.contains("read-only"), "{error}");
     drop(db);
@@ -95,7 +85,6 @@ async fn a_remote_is_back_after_a_restart() {
     drop(db);
     let db = open(&dir, options(&dir)).await;
     assert!(db.attached_catalogs().is_empty());
-    remote.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -113,14 +102,13 @@ async fn a_password_is_clear_text_until_an_attach_with_a_key() {
 
     let with_key = options(&dir).with_secrets_key([7; 32]);
     let db = open(&dir, with_key.clone()).await;
-    assert_eq!(remote.count(&db, "lake").await, 3);
+    assert_eq!(count(&db).await, 3);
     run_local(&db, &attach).await;
     assert!(!definition(&db).await.contains(ADMIN_PASSWORD));
     drop(db);
 
     let db = open(&dir, with_key).await;
-    assert_eq!(remote.count(&db, "lake").await, 3);
-    remote.stop().await;
+    assert_eq!(count(&db).await, 3);
 }
 
 /// A reverse proxy can serve Beacon under a path.
@@ -128,14 +116,13 @@ async fn a_password_is_clear_text_until_an_attach_with_a_key() {
 async fn a_url_can_hold_a_path() {
     let remote = Remote::new(true).await;
     let service =
-        beacon_server::flight_sql::flight_service(remote.server.harness.server.clone(), true)
-            .unwrap();
+        beacon_server::flight_sql::flight_service(remote.0.harness.server.clone(), true).unwrap();
     let flight = tonic::service::Routes::new(service).into_axum_router();
     let routes = axum::Router::new().nest("/gate/beacon", flight);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let incoming = tonic::transport::server::TcpIncoming::from(listener);
-    let gate = tokio::spawn(
+    tokio::spawn(
         tonic::transport::Server::builder()
             .add_routes(routes.into())
             .serve_with_incoming(incoming),
@@ -145,9 +132,7 @@ async fn a_url_can_hold_a_path() {
     let db = open(&dir, options(&dir)).await;
     let attach = format!("ATTACH 'beacon://{address}/gate/beacon/' AS lake");
     run_local(&db, &attach).await;
-    assert_eq!(remote.count(&db, "lake").await, 3);
-    gate.abort();
-    remote.stop().await;
+    assert_eq!(count(&db).await, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -159,14 +144,12 @@ async fn one_remote_can_have_many_names() {
         run_local(&db, &format!("ATTACH '{}' AS {name}", remote.url())).await;
     }
     // The same ATTACH reads the tables again, and only for its own name.
-    remote.run("CREATE TABLE new_{obs} (id BIGINT)").await;
+    remote.run("CREATE TABLE added (id BIGINT)").await;
     run_local(&db, &format!("ATTACH '{}' AS lake", remote.url())).await;
-    let read = format!("SELECT * FROM lake.public.new_{}", remote.obs);
-    run_local(&db, &read).await;
-    assert!(db.sql(read.replace("lake", "sea")).await.is_err());
+    run_local(&db, "SELECT * FROM lake.public.added").await;
+    let other = db.sql("SELECT * FROM sea.public.added".to_string());
+    assert!(other.await.is_err());
 
     run_local(&db, "DETACH sea").await;
-    assert_eq!(remote.count(&db, "lake").await, 3);
-    remote.run("DROP TABLE new_{obs}").await;
-    remote.stop().await;
+    assert_eq!(count(&db).await, 3);
 }

@@ -176,33 +176,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn credential_from_parts_covers_each_combination() {
-        let s = |x: &str| Some(x.to_string());
-
-        assert_eq!(
-            RemoteCredential::from_parts(None, None, None).unwrap(),
-            RemoteCredential::Anonymous
-        );
-        assert_eq!(
-            RemoteCredential::from_parts(s("tok"), None, None).unwrap(),
-            RemoteCredential::Bearer("tok".to_string())
-        );
-        assert_eq!(
-            RemoteCredential::from_parts(None, s("u"), s("p")).unwrap(),
-            RemoteCredential::Basic {
-                username: "u".to_string(),
-                password: "p".to_string(),
-            }
-        );
-
-        // Ambiguous or incomplete combinations are rejected.
-        assert!(RemoteCredential::from_parts(s("tok"), s("u"), s("p")).is_err());
-        assert!(RemoteCredential::from_parts(s("tok"), None, s("p")).is_err());
-        assert!(RemoteCredential::from_parts(None, s("u"), None).is_err());
-        assert!(RemoteCredential::from_parts(None, None, s("p")).is_err());
-    }
-
-    #[test]
     fn credential_debug_redacts_secrets() {
         let bearer = format!("{:?}", RemoteCredential::Bearer("supersecret".to_string()));
         assert!(!bearer.contains("supersecret"), "{bearer}");

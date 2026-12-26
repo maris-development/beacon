@@ -1488,7 +1488,6 @@ dependencies = [
  "beacon-local-catalog",
  "beacon-nd-execution",
  "beacon-nd-scan",
- "beacon-object-store",
  "beacon-planner",
  "beacon-plugin-formats",
  "beacon-plugin-loader",

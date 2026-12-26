@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use beacon_catalog::catalog_type::{CatalogSource, CatalogType};
 use beacon_catalog::operations::CatalogOperations;
-use beacon_object_store::SecretType;
+use beacon_datafusion_ext::secrets::SecretType;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::catalog::{
     CatalogProvider, MemoryCatalogProvider, MemorySchemaProvider, SchemaProvider,

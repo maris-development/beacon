@@ -154,7 +154,6 @@ pub fn unresolved_schema() -> SchemaRef {
 mod tests {
     use super::*;
     use beacon_object_store::SecretStore;
-    use beacon_object_store::EncryptedSecret;
     use arrow::datatypes::{DataType, Field};
     use datafusion::prelude::SessionConfig;
 

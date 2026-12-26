@@ -117,7 +117,8 @@ impl StoredCatalog {
     }
 
     async fn open(&self) -> anyhow::Result<Arc<dyn CatalogProvider>> {
-        if self.waits_for_next_try() {
+        // `None` is less than each time.
+        if *self.next_try.lock() > Some(Instant::now()) {
             return Err(self.unavailable(CONNECTION_FAILED));
         }
         let (catalog_type, source) = self.prepare()?;
@@ -180,13 +181,6 @@ impl StoredCatalog {
     fn fail(&self, short: &str, reason: &str) -> anyhow::Error {
         tracing::warn!(catalog = %self.name, "the stored catalog is not available: {reason}");
         self.unavailable(short)
-    }
-
-    fn waits_for_next_try(&self) -> bool {
-        match *self.next_try.lock() {
-            Some(next_try) => Instant::now() < next_try,
-            None => false,
-        }
     }
 
     fn unavailable(&self, short: &str) -> anyhow::Error {

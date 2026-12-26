@@ -15,14 +15,7 @@ use crate::stored_catalog::StoredCatalog;
 
 /// Runs each change of the attached catalogs and of their rows one by one.
 #[derive(Default)]
-pub struct AttachLock(tokio::sync::Mutex<()>);
-
-impl AttachLock {
-    /// Waits for the lock.
-    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.0.lock().await
-    }
-}
+pub struct AttachLock(pub tokio::sync::Mutex<()>);
 
 /// The lock of `session`.
 ///
@@ -126,7 +119,7 @@ pub async fn connected_catalog(
 ) -> anyhow::Result<Arc<dyn CatalogProvider>> {
     let catalog = session
         .catalog(name)
-        .with_context(|| format!("no catalog named '{name}'"))?;
+        .with_context(|| format!("no catalog named '{name}'; SHOW CATALOGS lists the names"))?;
     match catalog.downcast_ref::<StoredCatalog>() {
         Some(stored) => stored.connect().await,
         None => Ok(catalog),

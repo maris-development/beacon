@@ -54,10 +54,6 @@ pub(super) async fn show_tables(
         Some(show_in) => catalog_and_schema(session, show_in)?,
         None => (default.clone(), None),
     };
-    anyhow::ensure!(
-        session.catalog(&catalog).is_some(),
-        "no catalog named '{catalog}'; SHOW CATALOGS lists the names"
-    );
     let mut provider = connected_catalog(session, &catalog).await?;
     if let Some(schema) = &schema {
         provider = only_schema(provider, &catalog, schema)?;

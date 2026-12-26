@@ -141,7 +141,7 @@ async fn register(
     same: bool,
 ) -> anyhow::Result<()> {
     let lock = attach_lock(&session)?;
-    let _guard = lock.lock().await;
+    let _guard = lock.0.lock().await;
     let json = serde_json::to_string(&definition)?;
     if same {
         // A `DETACH` during the connect deleted the row.
@@ -187,7 +187,7 @@ pub async fn detach(session: &Arc<SessionContext>, name: &str) -> anyhow::Result
         return detach_catalog(session, name);
     }
     let lock = attach_lock(session)?;
-    let _guard = lock.lock().await;
+    let _guard = lock.0.lock().await;
     // The row goes first, so a second `DETACH` completes a cancelled one.
     let stored = CATALOGS
         .delete(session, name)
