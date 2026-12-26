@@ -1444,6 +1444,7 @@ dependencies = [
  "futures",
  "object_store 0.13.2",
  "parking_lot",
+ "percent-encoding",
  "secrecy",
  "serde",
  "serde_json",

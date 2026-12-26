@@ -11,7 +11,7 @@ use beacon_catalog::attached_catalogs::{
     attach_catalog, attach_lock, check_catalog_name, default_catalog, detach_catalog,
     replace_catalog,
 };
-use beacon_catalog::catalog_definition::{check_attach_url, CatalogDefinition, StoredCredential};
+use beacon_catalog::catalog_definition::{split_attach_url, CatalogDefinition, StoredCredential};
 use beacon_catalog::remote_catalog::open_catalog;
 use beacon_catalog::schema_persistence::load_unloaded_views;
 use beacon_catalog::secret_persistence::secret_store;
@@ -50,6 +50,30 @@ pub struct AttachRequest {
     pub tls: bool,
 }
 
+/// Moves the credential of `url` out of it.
+///
+/// # Errors
+///
+/// Returns an error for a URL that is not valid, and when the URL and `credential` both have a
+/// credential.
+pub(crate) fn split_credential(
+    url: &str,
+    credential: AttachCredential,
+) -> anyhow::Result<(String, AttachCredential)> {
+    let (url, in_url) = split_attach_url(url)?;
+    if in_url == RemoteCredential::Anonymous {
+        return Ok((url, credential));
+    }
+    anyhow::ensure!(
+        matches!(
+            credential,
+            AttachCredential::Inline(RemoteCredential::Anonymous)
+        ),
+        "the ATTACH has credentials in its URL and in its options; use one of them"
+    );
+    Ok((url, AttachCredential::Inline(in_url)))
+}
+
 /// Attaches a remote Beacon as a catalog and stores its definition, so the next start attaches it
 /// again.
 ///
@@ -67,6 +91,7 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
         credential,
         tls,
     } = request;
+    let (url, credential) = split_credential(&url, credential)?;
     let secrets = secret_store(session)?;
     let mut definition = CatalogDefinition::remote(&url, StoredCredential::None, tls);
 
@@ -77,7 +102,6 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
     if !same {
         check_catalog_name(session, &name)?;
     }
-    check_attach_url(&url)?;
 
     let (credential, persistent) = match credential {
         AttachCredential::Inline(inline) => (inline, None),

@@ -44,6 +44,7 @@ use beacon_sql_parser::statement::{
     ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
+use crate::attach::{split_credential, AttachCredential};
 use crate::table_name::object_name_table_reference;
 
 pub use lower::lower_df_statement;
@@ -269,6 +270,18 @@ pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalP
     // Inline credential (used when no `secret` is named); a named secret is resolved at execution.
     let credential =
         beacon_remote::RemoteCredential::from_parts(token, username, password)?;
+    let credential = match secret {
+        Some(secret) => AttachCredential::Secret(secret),
+        None => AttachCredential::Inline(credential),
+    };
+    // The plan shows its URL, so the credential leaves the URL here.
+    let (url, credential) = split_credential(&statement.url, credential)?;
+    let (credential, secret) = match credential {
+        AttachCredential::Inline(credential) => (credential, None),
+        AttachCredential::Secret(secret) => {
+            (beacon_remote::RemoteCredential::Anonymous, Some(secret))
+        }
+    };
     let tls = statement
         .options
         .get("tls")
@@ -277,7 +290,7 @@ pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalP
     Ok(LogicalPlan::Extension(Extension {
         node: Arc::new(logical::AttachNode::new(
             statement.name,
-            statement.url,
+            url,
             credential,
             secret,
             tls,

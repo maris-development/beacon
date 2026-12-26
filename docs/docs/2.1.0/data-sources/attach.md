@@ -29,11 +29,13 @@ DETACH lake;
 ```
 
 - **URL**: `beacon://host:port`, `grpc://…`, `http(s)://…` or a bare `host:port`. Beacon uses TLS
-  with `'tls' 'true'` or with an `https://` URL. The URL has no user name, no password, no path and
-  no query part.
-- **Credentials**: give exactly one of three options. Use `'username'` and `'password'` for HTTP
-  Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
-  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all three for anonymous access.
+  with `'tls' 'true'` or with an `https://` URL. The URL can have a username and a
+  password: `beacon://analyst:…@host:port`. Write a special character of them as a `%` code, for
+  example `%2F` for `/`. The URL can also have a path, for a remote behind a reverse proxy. Beacon
+  does not use a part after `?`.
+- **Credentials**: give them in the URL, or in exactly one of three options. Use `'username'` and
+  `'password'` for HTTP Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
+  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all of them for anonymous access.
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
@@ -133,7 +135,8 @@ token, create the view again.
 
 You can run the same `ATTACH` again at any time, for example in a script that runs at each start.
 Beacon then connects again, reads the new list of tables and stores the credentials of that
-statement. The name, the URL and `'tls'` must be equal to those of the first `ATTACH`.
+statement. The name, the URL and `'tls'` must be equal to those of the first `ATTACH`. The
+username and the password in a URL can differ.
 
 ### A remote that does not answer
 

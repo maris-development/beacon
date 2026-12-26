@@ -104,14 +104,31 @@ async fn a_failed_attach_stores_no_row() {
     assert_eq!(catalogs(&rt).await, ["beacon"]);
 }
 
+/// Each form of the URL is valid, so the closed port is the only problem.
 #[tokio::test(flavor = "multi_thread")]
-async fn attach_refuses_a_url_with_more_than_a_host() {
-    let (url, accepted) = silent_remote().await;
+async fn no_error_shows_the_credentials_of_the_url() {
     let rt = common::runtime("attach-url").await;
+    let with_password = closed_url().replace("beacon://", "beacon://user:hidden@");
+    for url in [
+        with_password.clone(),
+        format!("{with_password}/path"),
+        format!("{with_password}?key=hidden"),
+    ] {
+        let error = error_of(&rt, &format!("ATTACH '{url}' AS lake")).await;
+        assert!(error.contains("failed to connect"), "{error}");
+        assert!(!error.contains("hidden"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_takes_its_credentials_from_one_place() {
+    let (url, accepted) = silent_remote().await;
+    let rt = common::runtime("attach-url-options").await;
     let with_password = url.replace("beacon://", "beacon://user:hidden@");
-    let error = error_of(&rt, &format!("ATTACH '{with_password}' AS lake")).await;
+    let sql = format!("ATTACH '{with_password}' AS lake WITH ('token' 'hidden')");
+    let error = error_of(&rt, &sql).await;
     assert!(
-        error.contains("a scheme, a host and a port only"),
+        error.contains("credentials in its URL and in its options"),
         "{error}"
     );
     assert!(!error.contains("hidden"), "{error}");

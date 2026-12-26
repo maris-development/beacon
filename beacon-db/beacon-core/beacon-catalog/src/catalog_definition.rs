@@ -214,29 +214,59 @@ impl StoredCredential {
     }
 }
 
-/// Checks that `url` has a scheme, a host and a port only. The scheme and the port are optional.
+/// Splits the URL of an `ATTACH` into an address and its credential.
 ///
-/// Beacon stores the URL as clear text, so it cannot hold a password.
+/// The address has the scheme, the host, the port and the path. Beacon stores and shows it, so the
+/// credential does not stay in it. Flight SQL has no query part, so `?` and `#` parts go.
 ///
 /// # Errors
 ///
-/// Returns an error for each other part. The error does not show the URL.
-pub fn check_attach_url(url: &str) -> anyhow::Result<()> {
+/// Returns an error for a URL without a host, for a username or a password without the other one,
+/// and for an `@` after the host. The error does not show the URL.
+pub fn split_attach_url(url: &str) -> anyhow::Result<(String, RemoteCredential)> {
     let url = url.trim();
-    let mut host = url;
-    for scheme in URL_SCHEMES {
-        if let Some(rest) = url.strip_prefix(scheme) {
-            host = rest;
+    let mut scheme = "";
+    for known in URL_SCHEMES {
+        if url.starts_with(known) {
+            scheme = known;
             break;
         }
     }
-    let host = host.strip_suffix('/').unwrap_or(host);
+    let rest = &url[scheme.len()..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, after) = rest.split_at(end);
+    // An unencoded password can hold a `/`, and a part of it is then the host.
     anyhow::ensure!(
-        !host.is_empty() && !host.contains(['@', '/', '?', '#', '\\']),
-        "an ATTACH URL has a scheme, a host and a port only; use a secret or the options of \
-         ATTACH for the credentials"
+        !after.contains('@'),
+        "the ATTACH URL has an '@' after its host; write the special characters of the username \
+         and the password as % codes, for example '%2F' for '/'"
     );
-    Ok(())
+    let path = &after[..after.find(['?', '#']).unwrap_or(after.len())];
+    if path.len() < after.len() {
+        tracing::warn!("ATTACH does not use the part of its URL after '?' or '#'");
+    }
+
+    let (login, host) = authority.rsplit_once('@').unwrap_or(("", authority));
+    anyhow::ensure!(!host.is_empty(), "the ATTACH URL has no host");
+    let (username, password) = match login.split_once(':') {
+        Some((username, password)) => (username, Some(decode(password)?)),
+        None => (login, None),
+    };
+    let username = match username {
+        "" => None,
+        username => Some(decode(username)?),
+    };
+    let credential = RemoteCredential::from_parts(None, username, password)
+        .context("the ATTACH URL has an incomplete credential")?;
+    Ok((format!("{scheme}{host}{path}"), credential))
+}
+
+/// The text of a URL part with `%` codes.
+fn decode(part: &str) -> anyhow::Result<String> {
+    let text = percent_encoding::percent_decode_str(part)
+        .decode_utf8()
+        .context("a % code in the ATTACH URL is not UTF-8")?;
+    Ok(text.into_owned())
 }
 
 #[cfg(test)]
@@ -408,29 +438,53 @@ mod tests {
     }
 
     #[test]
-    fn an_attach_url_is_a_scheme_a_host_and_a_port() {
-        for url in [
-            "beacon://h:32011",
-            "grpc://h:1",
-            "https://h:1/",
-            "http://h",
-            "h:32011",
-            "beacon://[::1]:32011",
+    fn an_attach_url_splits_into_an_address_and_a_credential() {
+        for (url, address) in [
+            ("beacon://h:32011", "beacon://h:32011"),
+            (" https://h:1/ ", "https://h:1/"),
+            ("http://h", "http://h"),
+            ("h:32011", "h:32011"),
+            ("beacon://[::1]:32011", "beacon://[::1]:32011"),
+            ("grpc://h:1/gate/beacon", "grpc://h:1/gate/beacon"),
+            ("h:1/gate?key=hidden", "h:1/gate"),
+            ("h:1?key=hidden", "h:1"),
+            ("h:1#hidden", "h:1"),
         ] {
-            assert!(check_attach_url(url).is_ok(), "{url}");
+            let split = split_attach_url(url).unwrap();
+            assert_eq!(split, (address.to_string(), RemoteCredential::Anonymous));
         }
+        for (url, address, username, password) in [
+            ("beacon://a:b@h:1", "beacon://h:1", "a", "b"),
+            ("a:b@h:1/gate", "h:1/gate", "a", "b"),
+            ("beacon://a:@h:1", "beacon://h:1", "a", ""),
+            ("beacon://a:b:c@h:1", "beacon://h:1", "a", "b:c"),
+            ("beacon://a:b@c@h:1", "beacon://h:1", "a", "b@c"),
+            ("a%40x:%2F%3a%25+@[::1]:1", "[::1]:1", "a@x", "/:%+"),
+        ] {
+            let credential = RemoteCredential::Basic {
+                username: username.to_string(),
+                password: password.to_string(),
+            };
+            let split = split_attach_url(url).unwrap();
+            assert_eq!(split, (address.to_string(), credential), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_attach_url_that_is_not_clear_is_an_error() {
         for url in [
-            "beacon://user:hidden@h:1",
-            "user:hidden@h:1",
-            "h:1?token=hidden",
-            "h:1/hidden",
-            "h:1#hidden",
-            "ftp://hidden:1",
             "beacon://",
             "",
+            "beacon://a:hidden@",
+            "beacon:///hidden",
+            "beacon://hidden@h:1",
+            "beacon://:hidden@h:1",
+            "beacon://a:hid/den@h:1",
+            "beacon://a:hid@den?hidden@h:1",
+            "beacon://a:hidden%FF@h:1",
         ] {
-            let error = check_attach_url(url).unwrap_err().to_string();
-            assert!(!error.contains("hidden"), "{error}");
+            let error = format!("{:#}", split_attach_url(url).unwrap_err());
+            assert!(!error.contains("hid"), "{error}");
         }
     }
 }

@@ -262,6 +262,60 @@ async fn without_a_key_the_password_is_stored_as_clear_text() {
     remote.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_can_hold_the_username_and_the_password() {
+    let remote = Remote::new(false).await;
+    let file = LocalFile::new();
+    let db = file.open_with_key(KEY).await;
+    let login = format!("{}:{}@", common::ADMIN_USERNAME, common::ADMIN_PASSWORD);
+    let url = remote.url().replace("beacon://", &format!("beacon://{login}"));
+    run_local(&db, &format!("ATTACH '{url}' AS lake")).await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    let stored = definitions(&db).await;
+    assert!(!stored[0].contains(common::ADMIN_PASSWORD), "{stored:?}");
+
+    // The credentials are not a part of the target, so this is the same ATTACH.
+    run_local(&db, &attach_with_password(&remote.url(), common::ADMIN_PASSWORD)).await;
+    drop(db);
+
+    let db = file.open_with_key(KEY).await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    drop(db);
+    remote.stop().await;
+}
+
+/// A reverse proxy can serve Beacon under a path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_can_hold_a_path() {
+    let remote = Remote::new(true).await;
+    let service =
+        beacon_server::flight_sql::flight_service(remote.server.harness.server.clone(), true)
+            .unwrap();
+    let flight = tonic::service::Routes::new(service).into_axum_router();
+    let routes = axum::Router::new().nest("/gate/beacon", flight);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let incoming = tonic::transport::server::TcpIncoming::from(listener);
+    let gate = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_routes(routes.into())
+            .serve_with_incoming(incoming),
+    );
+
+    let file = LocalFile::new();
+    let db = file.open().await;
+    let attach = format!("ATTACH 'beacon://{address}/gate/beacon/' AS lake");
+    run_local(&db, &attach).await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    drop(db);
+
+    let db = file.open().await;
+    assert_eq!(count(&db, &remote.count()).await, 3);
+    drop(db);
+    gate.abort();
+    remote.stop().await;
+}
+
 /// The secret is gone after a restart, so the row holds its credential and not its name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_secret_attaches_the_catalog_again() {

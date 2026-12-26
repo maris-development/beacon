@@ -2,6 +2,7 @@
 
 use anyhow::Context as _;
 use arrow::record_batch::RecordBatch;
+use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_flight::sql::client::FlightSqlServiceClient;
 use arrow_flight::FlightInfo;
 use base64::Engine as _;
@@ -101,13 +102,17 @@ impl RemoteConnection {
 
     /// Open a Flight SQL client to the remote, attaching the credential (if any).
     pub async fn connect(&self) -> anyhow::Result<FlightSqlServiceClient<Channel>> {
-        let channel = Endpoint::from_shared(self.url.clone())
-            .with_context(|| format!("invalid remote beacon endpoint '{}'", self.url))?
+        let endpoint = Endpoint::from_shared(self.url.clone())
+            .with_context(|| format!("invalid remote beacon endpoint '{}'", self.url))?;
+        let origin = endpoint.uri().clone();
+        let channel = endpoint
             .connect()
             .await
             .with_context(|| format!("failed to connect to remote beacon at '{}'", self.url))?;
 
-        let mut client = FlightSqlServiceClient::new(channel);
+        // The channel uses only the host of the URL. The origin adds the path to each call.
+        let client = FlightServiceClient::with_origin(channel, origin);
+        let mut client = FlightSqlServiceClient::new_from_inner(client);
         match &self.credential {
             RemoteCredential::Anonymous => {}
             // Sent as `authorization: Bearer <token>` on every subsequent call.

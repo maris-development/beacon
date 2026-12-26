@@ -17,6 +17,8 @@ datafusion = { workspace = true }
 futures = { workspace = true }
 object_store = { workspace = true }
 parking_lot = { workspace = true }
+# Reads the username and the password in the URL of an `ATTACH`.
+percent-encoding = "2"
 # Reads the plaintext out of a decrypted `EncryptedSecret` (a `secrecy::SecretString`).
 secrecy = { workspace = true }
 serde = { workspace = true }

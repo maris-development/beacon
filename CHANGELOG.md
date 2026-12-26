@@ -92,8 +92,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   fails too. Before, both replaced the catalog. The same `ATTACH` again, with an equal name, URL and
   `'tls'`, connects again and reads the new list of tables. A name holds only letters, digits, `_` and `-`. See
   [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
-- **An `ATTACH` URL has a scheme, a host and a port only.** A URL with a user name, a password, a
-  path or a query part fails. Give the credentials as options or as a secret.
+- **An `ATTACH` URL can hold a username, a password and a path.** Beacon connects with the username
+  and the password of `beacon://analyst:…@host:port`, and stores them as it stores the options. The
+  path is for a remote behind a reverse proxy. See
+  [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
 - **The default catalog is fixed.** `SET` and `RESET` of `datafusion.catalog.default_catalog` fail.
   `DETACH beacon` stays an error. In Python, `detach("beacon")` raises instead of `False`.
 - **`SHOW TABLES` lists only the catalog `beacon`.** Before, it also listed the tables of each attached
