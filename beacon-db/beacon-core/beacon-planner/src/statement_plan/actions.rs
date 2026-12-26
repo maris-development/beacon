@@ -588,6 +588,7 @@ pub(crate) async fn drop_view(
     name: &TableReference,
     if_exists: bool,
 ) -> anyhow::Result<()> {
+    connect_catalog_of(session, name).await?;
     let Ok(provider) = session.table_provider(name.clone()).await else {
         if if_exists {
             return Ok(());

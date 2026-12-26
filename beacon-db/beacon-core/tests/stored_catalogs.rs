@@ -169,6 +169,8 @@ async fn each_statement_on_a_catalog_without_connection_gives_the_reason() {
         "INSERT INTO lake.public.t VALUES (1)",
         "DROP TABLE lake.public.t",
         "DROP TABLE IF EXISTS lake.public.t",
+        "DROP VIEW lake.public.t",
+        "DROP VIEW IF EXISTS lake.public.t",
         "COMMENT ON TABLE lake.public.t IS 'x'",
         "COMPACT TABLE lake.public.t",
         "SHOW TABLES FROM lake",
@@ -238,12 +240,18 @@ async fn a_row_that_beacon_cannot_use_does_not_stop_the_start() {
             format!(r#"{{"url":"{url}","credential":"not_stored"}}"#),
             "its credential is not usable; run the same ATTACH again",
         ),
+        (
+            "e",
+            "beacon",
+            format!(r#"{{"url":"{url}","options":{{"later":"x"}}}}"#),
+            "its stored definition is not readable",
+        ),
     ];
     for (name, catalog_type, definition, _) in &rows {
         add_row(&rt, name, catalog_type, definition).await;
     }
     let rt = rt.restart().await;
-    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c", "d"]);
+    assert_eq!(catalogs(&rt).await, ["beacon", "a", "b", "c", "d", "e"]);
     for (name, _, _, reason) in &rows {
         let error = error_of(&rt, &format!("SELECT * FROM {name}.public.t")).await;
         let expected = format!("the catalog '{name}' is not available: {reason}");
@@ -299,7 +307,7 @@ async fn a_catalog_waits_for_its_secret() {
 async fn a_silent_remote_delays_the_start_by_its_limit_only() {
     let limits = |builder: RuntimeBuilder| {
         builder.with_connect_limits(ConnectLimits {
-            start: Duration::from_millis(500),
+            start: Duration::from_secs(4),
             attempt: Duration::from_secs(120),
             retry: Duration::ZERO,
         })
@@ -314,7 +322,7 @@ async fn a_silent_remote_delays_the_start_by_its_limit_only() {
     let started = Instant::now();
     let rt = rt.restart().await;
     assert!(
-        started.elapsed() < Duration::from_secs(30),
+        started.elapsed() < Duration::from_secs(8),
         "{:?}",
         started.elapsed()
     );
@@ -343,5 +351,41 @@ async fn a_failed_connection_waits_before_the_next_try() {
         let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
         assert!(error.contains(CONNECTION_FAILED), "{error}");
     }
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detach_finds_its_row_with_another_default_schema() {
+    let rt = restarted_with("other-schema", &closed_url()).await;
+    rt.sql("SET datafusion.catalog.default_schema = 'system'")
+        .await;
+    rt.sql("DETACH lake").await;
+    let rt = rt.restart().await;
+    assert_eq!(catalogs(&rt).await, ["beacon"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_query_does_not_stop_the_try() {
+    let (url, accepted) = silent_remote().await;
+    let rt = restartable_runtime("cancelled-try", |builder| {
+        builder.with_connect_limits(ConnectLimits {
+            start: Duration::from_secs(10),
+            attempt: Duration::from_secs(2),
+            retry: Duration::from_secs(600),
+        })
+    })
+    .await;
+    let definition = format!(r#"{{"url":"{url}","credential":{{"secret":"wod"}}}}"#);
+    add_row(&rt, "lake", "beacon", &definition).await;
+    let rt = rt.restart().await;
+    rt.sql("CREATE SECRET wod (TYPE BEACON, TOKEN 'invented')")
+        .await;
+
+    let query = rt.try_sql("SELECT * FROM lake.public.t");
+    let cancelled = tokio::time::timeout(Duration::from_millis(500), query).await;
+    assert!(cancelled.is_err());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let error = error_of(&rt, "SELECT * FROM lake.public.t").await;
+    assert!(error.contains(CONNECTION_FAILED), "{error}");
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }

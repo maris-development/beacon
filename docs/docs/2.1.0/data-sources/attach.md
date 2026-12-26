@@ -92,7 +92,26 @@ How Beacon stores the credentials depends on the `ATTACH`:
 | `'username'` and `'password'`, or `'token'`, with a master key | The credentials, encrypted | Beacon attaches the catalog again. |
 | `'username'` and `'password'`, or `'token'`, without a master key | A note that the credentials are absent | Run the same `ATTACH` again. |
 
-The master key is `BEACON_SECRETS_KEY`. Beacon never stores a password or a token as clear text.
+The master key is `BEACON_SECRETS_KEY`. A stored catalog never holds a password or a token as clear
+text.
+
+::: warning The text of a statement
+The log and `beacon.system.query_metrics` keep the text of each statement. A password or a token in
+the text of an `ATTACH` or a `CREATE SECRET` is readable there, and the metrics are in `beacon.db`.
+Keep `beacon.db` and the log private.
+:::
+
+::: warning Trust the file
+Beacon contacts the address of each stored catalog when it opens a `beacon.db`. It also sends the
+credentials of a named secret to that address. Let only trusted persons write to the file, and open
+only a file that you trust.
+:::
+
+### Views over an attached catalog
+
+A view over an attached table does not load after a restart, because the views load before the
+catalogs. Create the view again, or use a
+[materialized view](/docs/2.1.0/sql/create-materialized-view).
 
 ### Run the same `ATTACH` again
 
@@ -108,7 +127,7 @@ query on it connects again. If that fails, the query gives an error with the rea
 
 | Reason | Do this |
 |---|---|
-| `the connection to the remote failed` | Check the remote. Beacon tries again 10 seconds after a failure. |
+| `the connection to the remote failed` | Check the remote. After 10 seconds, the next query tries again. If the remote refuses the password or the token, run the same `ATTACH` with the new one, or change the secret. |
 | `its secret does not exist` | Create the secret with `CREATE SECRET`. |
 | `its credential is not usable` | Run the same `ATTACH` again. The master key is a different one, or the credentials are absent. |
 | `its type is unknown` | Use the Beacon version that made the catalog, or run `DETACH`. |

@@ -471,3 +471,49 @@ async fn the_rust_function_stores_the_attach() {
     assert!(file.open().await.attached_catalogs().is_empty());
     remote.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detach_during_the_connect_of_the_start_wins() {
+    let remote = Remote::new(true).await;
+    let proxy = Proxy::new(&remote).await;
+    let file = LocalFile::new();
+    let db = file.open().await;
+    run_local(&db, &format!("ATTACH '{}' AS lake", proxy.url)).await;
+    drop(db);
+
+    proxy.set(Gate::Hold);
+    let db = file.open().await;
+    run_local(&db, "DETACH lake").await;
+    proxy.set(Gate::Open);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(db.attached_catalogs().is_empty());
+    assert!(definitions(&db).await.is_empty());
+    remote.stop().await;
+}
+
+/// The internal table gets other columns during the connect, so the row does not store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_save_detaches_the_catalog() {
+    let remote = Remote::new(true).await;
+    let proxy = Proxy::new(&remote).await;
+    proxy.set(Gate::Hold);
+    let file = LocalFile::new();
+    let db = file.open().await;
+    let runtime = db.runtime().clone();
+    let query = beacon_core::query::Query::sql(format!("ATTACH '{}' AS lake", proxy.url));
+    let attach = tokio::spawn(async move {
+        let all = beacon_core::plan_validator::allow_all();
+        runtime.run_query(query, all).await.map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    run_local(&db, "DROP TABLE __beacon_catalogs").await;
+    run_local(&db, "CREATE TABLE __beacon_catalogs (other BIGINT)").await;
+    proxy.set(Gate::Open);
+    let error = format!("{:#}", attach.await.unwrap().unwrap_err());
+    assert!(
+        error.contains("failed to store the catalog 'lake'"),
+        "{error}"
+    );
+    assert!(db.attached_catalogs().is_empty());
+    remote.stop().await;
+}

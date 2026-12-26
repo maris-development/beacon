@@ -55,6 +55,12 @@ it refuses `attach` and `detach`.
 - For `secret=`, it stores the name of the secret. Use a
   [persistent secret](/docs/2.1.0/beacondb/secrets).
 
+::: warning Trust the file
+BeaconDB contacts the address of each stored catalog when it opens a `beacon.db`. It also sends the
+credentials of a named secret to that address. Let only trusted persons write to the file, and open
+only a file that you trust.
+:::
+
 You can call the same `attach` in each session. The name, the URL and `tls` must be equal to those of
 the first call. A remote server that is down does not stop `connect`. See
 [After a restart](/docs/2.1.0/data-sources/attach#after-a-restart).

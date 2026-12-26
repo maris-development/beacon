@@ -7,13 +7,18 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use arrow::array::AsArray;
+use beacon_catalog::attached_catalogs::default_catalog;
 use beacon_catalog::catalog_definition::CatalogDefinition;
+use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
-use crate::internal_sql::{internal_table, literal, run};
+use crate::internal_sql::{literal, run};
 
 /// The internal managed table that holds the attached catalogs.
 const CATALOGS_TABLE: &str = "__beacon_catalogs";
+
+/// Fixed, because `SET datafusion.catalog.default_schema` must not hide the table.
+const CATALOGS_SCHEMA: &str = "public";
 
 /// One row of the table.
 pub(crate) struct CatalogRow {
@@ -22,9 +27,15 @@ pub(crate) struct CatalogRow {
     pub(crate) definition: String,
 }
 
+/// The full SQL name of the table.
+fn store_name(session: &SessionContext) -> String {
+    let catalog = default_catalog(session);
+    format!("\"{catalog}\".\"{CATALOGS_SCHEMA}\".\"{CATALOGS_TABLE}\"")
+}
+
 /// Create the catalogs table if it does not exist.
 pub async fn ensure_catalogs_table(session: &Arc<SessionContext>) -> anyhow::Result<()> {
-    let store = internal_table(session, CATALOGS_TABLE);
+    let store = store_name(session);
     let sql = format!(
         "CREATE TABLE IF NOT EXISTS {store} (name VARCHAR, type VARCHAR, definition VARCHAR)"
     );
@@ -41,7 +52,7 @@ pub(crate) async fn save(
     // The super-user can drop the table while Beacon runs.
     ensure_catalogs_table(session).await?;
     let exists = load(session, name).await?.is_some();
-    let store = internal_table(session, CATALOGS_TABLE);
+    let store = store_name(session);
     let name = literal(name);
     let catalog_type = literal(&definition.catalog_type);
     let definition = literal(&definition.to_json()?);
@@ -62,7 +73,7 @@ pub(crate) async fn delete(session: &Arc<SessionContext>, name: &str) -> anyhow:
     if load(session, name).await?.is_none() {
         return Ok(false);
     }
-    let store = internal_table(session, CATALOGS_TABLE);
+    let store = store_name(session);
     let sql = format!("DELETE FROM {store} WHERE name = {}", literal(name));
     run(session, sql).await?;
     Ok(true)
@@ -83,10 +94,11 @@ pub(crate) async fn load(
 
 /// Each row, sorted by name. A missing table has no rows.
 pub(crate) async fn load_all(session: &Arc<SessionContext>) -> anyhow::Result<Vec<CatalogRow>> {
-    if !session.table_exist(CATALOGS_TABLE)? {
+    let table = TableReference::full(default_catalog(session), CATALOGS_SCHEMA, CATALOGS_TABLE);
+    if !session.table_exist(table)? {
         return Ok(Vec::new());
     }
-    let store = internal_table(session, CATALOGS_TABLE);
+    let store = store_name(session);
     let sql = format!("SELECT name, type, definition FROM {store} ORDER BY name");
     let mut rows = Vec::new();
     for batch in run(session, sql).await? {

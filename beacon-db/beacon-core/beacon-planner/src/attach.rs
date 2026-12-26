@@ -67,7 +67,7 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
     let secrets = secret_store(session)?;
     let stored = match &credential {
         AttachCredential::Inline(inline) => {
-            StoredCredential::from_inline(inline, &url, secrets.master_key())?
+            StoredCredential::from_inline(inline, &url, tls, secrets.master_key())?
         }
         AttachCredential::Secret(secret) => StoredCredential::Secret(secret.clone()),
     };
@@ -84,7 +84,11 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
 
     let credential = match credential {
         AttachCredential::Inline(inline) => inline,
-        AttachCredential::Secret(_) => definition.credential.resolve(&secrets, &definition.url)?,
+        AttachCredential::Secret(_) => {
+            definition
+                .credential
+                .resolve(&secrets, &definition.url, tls)?
+        }
     };
     // The connect runs without the lock, so a slow remote does not stop another `ATTACH`.
     let catalog = open_catalog(&definition, credential).await?;

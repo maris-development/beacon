@@ -118,6 +118,14 @@ impl UnavailableCatalog {
     /// Returns an error with a short reason when the catalog does not open, and also during the
     /// wait after a failed connection. Returns an error when the catalog is detached.
     pub async fn connect(&self) -> anyhow::Result<Arc<dyn CatalogProvider>> {
+        let this = self.this.upgrade().with_context(|| self.detached())?;
+        // A task of its own completes when the query is cancelled, so its failure starts the wait.
+        tokio::spawn(this.try_connect())
+            .await
+            .context("the connection did not complete")?
+    }
+
+    async fn try_connect(self: Arc<Self>) -> anyhow::Result<Arc<dyn CatalogProvider>> {
         let _attempt = self.attempt.lock().await;
         if let Some(present) = self.present()? {
             return Ok(present);
@@ -183,7 +191,10 @@ impl UnavailableCatalog {
         }
         let session = upgrade_session(&self.session, "attached catalog")?;
         let secrets = secret_store(&session)?;
-        match definition.credential.resolve(&secrets, &definition.url) {
+        match definition
+            .credential
+            .resolve(&secrets, &definition.url, definition.tls())
+        {
             Ok(credential) => Ok((definition, credential)),
             Err(error) => {
                 let short = match &definition.credential {

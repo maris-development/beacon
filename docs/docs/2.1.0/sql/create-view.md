@@ -7,7 +7,8 @@ CREATE VIEW north_atlantic AS
 ```
 
 A view is a saved `SELECT` statement. It behaves like a table. It holds no data. Beacon runs the
-query each time that you reference the view. Beacon stores a view. It survives a restart.
+query each time that you reference the view. Beacon stores a view. It survives a restart, except a view
+over an [attached catalog](/docs/2.1.0/data-sources/attach#views-over-an-attached-catalog).
 
 ## Syntax
 

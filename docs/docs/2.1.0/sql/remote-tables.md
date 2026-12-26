@@ -84,7 +84,7 @@ DETACH lake;
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
-- **Name**: use letters, digits, `_` and `-`. The name cannot be `beacon` or a name in use.
+- **Name**: use letters, digits, `_` and `-`. The name cannot be `beacon` or the name of another remote.
 - To see new remote tables, run the same `ATTACH` again.
 - Beacon attaches the catalog again
   [after a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
