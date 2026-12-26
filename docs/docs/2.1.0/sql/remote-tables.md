@@ -85,7 +85,9 @@ DETACH lake;
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
 - **Name**: use letters, digits, `_` and `-`. The name cannot be `beacon` or a name in use.
-- To see new remote tables, run `DETACH` and then `ATTACH`. After a restart, run `ATTACH` again.
+- To see new remote tables, run the same `ATTACH` again.
+- Beacon attaches the catalog again
+  [after a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
 - `SHOW CATALOGS` lists `beacon` and the attached catalogs. `SHOW TABLES FROM lake` lists the tables of
   one catalog, and `SHOW TABLES FROM lake.public` lists the tables of one schema.
 

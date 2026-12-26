@@ -12,6 +12,12 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Attached catalogs stay after a restart.** Beacon stores each `ATTACH` in the internal table
+  `__beacon_catalogs`, and the next start attaches the catalog again. `DETACH` deletes the row. With
+  `BEACON_SECRETS_KEY`, a password or a token in the statement is stored encrypted. Without the key,
+  it is not stored, and the same `ATTACH` is necessary after a restart. A remote that is down does
+  not stop the start, and a later query connects it. See
+  [After a restart](docs/docs/2.1.0/data-sources/attach.md#after-a-restart).
 - **Plugins in BeaconDB.** The `beacondb` package runs `INSTALL` and `UNINSTALL`. It keeps the
   plugins in `<home>/.beacondb/plugins/v<version>/<os>-<arch>`, and each `connect()` loads them.
   `connect()` has the new options `plugins_dir` and `plugins`. `BEACONDB_PLUGINS_DIR` replaces the
@@ -83,9 +89,11 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
   ([#710](https://github.com/maris-development/beacon/issues/710))
 - **`ATTACH` never replaces a catalog.** `ATTACH` with a name in use fails, and `ATTACH ... AS beacon`
-  fails too. Before, both replaced the catalog. To see new remote tables, run `DETACH` and then
-  `ATTACH`. A name holds only letters, digits, `_` and `-`. See
+  fails too. Before, both replaced the catalog. The same `ATTACH` again, with an equal name, URL and
+  `'tls'`, connects again and reads the new list of tables. A name holds only letters, digits, `_` and `-`. See
   [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
+- **An `ATTACH` URL has a scheme, a host and a port only.** A URL with a user name, a password, a
+  path or a query part fails. Give the credentials as options or as a secret.
 - **The default catalog is fixed.** `SET` and `RESET` of `datafusion.catalog.default_catalog` fail.
   `DETACH beacon` stays an error. In Python, `detach("beacon")` raises instead of `False`.
 - **`SHOW TABLES` lists only the catalog `beacon`.** Before, it also listed the tables of each attached

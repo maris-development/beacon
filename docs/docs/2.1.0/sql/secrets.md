@@ -136,6 +136,10 @@ ATTACH 'beacon://wod.example.org:32011' AS wod WITH ('secret' 'wod');
 SELECT count(*) FROM wod.profiles;
 ```
 
+Beacon stores the name of the secret with the attached catalog, and attaches the catalog again after a
+restart. Use a [persistent secret](#session-or-persistent) for this. A session secret is gone after a
+restart. The catalog then connects when you create the secret again.
+
 The secret name and the catalog alias are independent. They are the same above only for
 readability.
 
@@ -169,7 +173,8 @@ Beacon stores the name and the type in the clear. It encrypts the values.
 
 ::: warning Key changes
 Beacon decrypts a persistent secret with the same key only. Do you change `BEACON_SECRETS_KEY`? Then
-drop each persistent secret. Create each one again under the new key.
+drop each persistent secret. Create each one again under the new key. Run each `ATTACH` with a password
+or a token again.
 :::
 
 ## Next

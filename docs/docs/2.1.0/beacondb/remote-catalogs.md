@@ -38,14 +38,26 @@ only the answer.
 
 `attach` contacts the remote server at once. It lists the schemas and tables. An unreachable or
 unauthorized endpoint therefore fails at that moment, not at the first query. The list is a
-snapshot. To get the tables that the remote server creates later, call `detach` and then `attach`.
+snapshot. To get the tables that the remote server creates later, call the same `attach` again.
 Beacon resolves the schema of each table at the first use.
 
-The name cannot be `beacon` or a name in use. Use only letters, digits, `_` and `-`. An
-attach is not stored in `beacon.db`. Call `attach` again in the next session.
+The name cannot be `beacon` or the name of another remote. Use only letters, digits, `_` and `-`.
+Connections to the same file in one process share the attached catalogs.
 
-Connections to the same file in one process share the attached catalogs. A second `attach` with the
-same name therefore fails. Check `con.attached()` first.
+## In the next session
+
+BeaconDB stores each attached catalog in `beacon.db`. The next `connect` attaches it again.
+`detach` deletes the stored catalog. A read-only connection also attaches the stored catalogs, but
+it refuses `attach` and `detach`.
+
+- With a `secrets_key`, BeaconDB stores a password or a token encrypted.
+- Without a `secrets_key`, it does not store them. Call the same `attach` again in the next session.
+- For `secret=`, it stores the name of the secret. Use a
+  [persistent secret](/docs/2.1.0/beacondb/secrets).
+
+You can call the same `attach` in each session. The name, the URL and `tls` must be equal to those of
+the first call. A remote server that is down does not stop `connect`. See
+[After a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
 
 ## Credentials
 

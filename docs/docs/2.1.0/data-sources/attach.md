@@ -29,7 +29,8 @@ DETACH lake;
 ```
 
 - **URL**: `beacon://host:port`, `grpc://…`, `http(s)://…` or a bare `host:port`. Beacon uses TLS
-  with `'tls' 'true'` or with an `https://` URL.
+  with `'tls' 'true'` or with an `https://` URL. The URL has no user name, no password, no path and
+  no query part.
 - **Credentials**: give exactly one of three options. Use `'username'` and `'password'` for HTTP
   Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
   [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all three for anonymous access.
@@ -44,7 +45,7 @@ DETACH lake;
 - Use only letters, digits, `_` and `-`.
 - Put a name with `-`, or a name that starts with a digit, in double quotes.
 - The name cannot be `beacon`, in any case. That is the default catalog.
-- The name cannot be in use. Run `DETACH` first.
+- The name cannot be in use for another remote. Run `DETACH` first.
 
 ### The default catalog stays `beacon`
 
@@ -77,6 +78,45 @@ the **same** attached catalog on the remote. Only the reduced result travels ove
 [Remote Tables](/docs/2.1.0/data-sources/remote-tables#how-pushdown-works) for the
 details and the limitations. They apply here in the same way.
 
+## After a restart
+
+Beacon stores each attached catalog in `beacon.db`. The next start attaches it again and reads its
+list of tables again. `DETACH` deletes the stored catalog.
+
+How Beacon stores the credentials depends on the `ATTACH`:
+
+| Credentials | Stored in `beacon.db` | After a restart |
+|---|---|---|
+| None | Nothing | Beacon attaches the catalog again. |
+| `'secret'` | The name of the secret | Beacon attaches the catalog again if the secret exists. Use a [persistent secret](/docs/2.1.0/sql/secrets#session-or-persistent). |
+| `'username'` and `'password'`, or `'token'`, with a master key | The credentials, encrypted | Beacon attaches the catalog again. |
+| `'username'` and `'password'`, or `'token'`, without a master key | A note that the credentials are absent | Run the same `ATTACH` again. |
+
+The master key is `BEACON_SECRETS_KEY`. Beacon never stores a password or a token as clear text.
+
+### Run the same `ATTACH` again
+
+You can run the same `ATTACH` again at any time, for example in a script that runs at each start.
+Beacon then connects again, reads the new list of tables and stores the credentials of that
+statement. The name, the URL and `'tls'` must be equal to those of the first `ATTACH`.
+
+### A remote that does not answer
+
+A remote that is down does not stop the start of Beacon. The start waits at most 5 seconds for all
+catalogs together. A catalog without a connection keeps its name, and `SHOW CATALOGS` lists it. A
+query on it connects again. If that fails, the query gives an error with the reason:
+
+| Reason | Do this |
+|---|---|
+| `the connection to the remote failed` | Check the remote. Beacon tries again 10 seconds after a failure. |
+| `its secret does not exist` | Create the secret with `CREATE SECRET`. |
+| `its credential is not usable` | Run the same `ATTACH` again. The master key is a different one, or the credentials are absent. |
+| `its type is unknown` | Use the Beacon version that made the catalog, or run `DETACH`. |
+| `its stored definition is not readable` | Run `DETACH` and then `ATTACH`. |
+
+The server log has the full reason. `information_schema.tables` shows no tables of a catalog without
+a connection.
+
 ## Detach a catalog
 
 ```sql
@@ -86,9 +126,7 @@ DETACH lake;
 `DETACH` removes the mirrored catalog from the local session. It changes nothing on the remote
 server. A query that runs at that moment continues to its end.
 
-- **To see new remote tables**, run `DETACH` and then `ATTACH`. A second `ATTACH` with the same name
-  fails.
-- **An attached catalog does not survive a restart.** Run `ATTACH` again after a restart.
+- **To see new remote tables**, run the same `ATTACH` again.
 - **A grant stays after `DETACH`.** A grant on `lake.public.obs` applies again to the next catalog
   with the name `lake`. See [Access control](/docs/2.1.0/security/access-control).
 - **A comment stays after `DETACH`.** It also applies again to the next catalog with the name
