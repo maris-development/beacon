@@ -14,6 +14,7 @@ use anyhow::Context;
 use arrow::array::{Array, AsArray, StringArray};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
+use beacon_catalog::attached_catalogs::connect_catalog_of;
 use beacon_catalog::comments::{ensure_column, TableComments};
 use datafusion::common::{ResolvedTableReference, TableReference};
 use datafusion::prelude::SessionContext;
@@ -211,6 +212,7 @@ async fn can_comment(
             "table '{table}' is in a metadata schema, so it cannot have comments"
         );
     }
+    let connected = connect_catalog_of(session, table).await;
     // The check fails for a catalog that is not attached.
     if session.table_exist(table.clone()).unwrap_or(false) {
         return Ok(true);
@@ -218,6 +220,7 @@ async fn can_comment(
     if removes && !load_comments(session, table).await?.is_empty() {
         return Ok(true);
     }
+    connected?;
     anyhow::ensure!(if_exists, "table '{table}' not found");
     Ok(false)
 }

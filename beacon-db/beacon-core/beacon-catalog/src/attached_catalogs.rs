@@ -11,6 +11,31 @@ use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
 use crate::name_rule::check_new_name;
+use crate::unavailable_catalog::UnavailableCatalog;
+
+/// Runs each change of the attached catalogs and of their rows one by one.
+#[derive(Default)]
+pub struct AttachLock(tokio::sync::Mutex<()>);
+
+impl AttachLock {
+    /// Waits for the lock.
+    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+}
+
+/// The lock of `session`.
+///
+/// # Errors
+///
+/// Returns an error when the session has no [`AttachLock`] extension.
+pub fn attach_lock(session: &SessionContext) -> anyhow::Result<Arc<AttachLock>> {
+    session
+        .state()
+        .config()
+        .get_extension::<AttachLock>()
+        .context("the attach lock is not registered on the session")
+}
 
 /// Check that a catalog can be attached under `name`.
 ///
@@ -49,6 +74,37 @@ pub fn attach_catalog(
     Ok(())
 }
 
+/// Put `new` in the place of the catalog `name`. Returns whether it did.
+///
+/// With `old`, it replaces only the catalog at that address. It never adds a name, so a detached
+/// catalog stays detached.
+///
+/// # Errors
+///
+/// Returns an error for the default catalog.
+pub fn replace_catalog(
+    session: &SessionContext,
+    name: &str,
+    old: Option<*const ()>,
+    new: Arc<dyn CatalogProvider>,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        name != default_catalog(session),
+        "the default catalog '{name}' cannot be replaced"
+    );
+    let list = session.state().catalog_list().clone();
+    let Some(mut entry) = catalogs(&list)?.catalogs.get_mut(name) else {
+        return Ok(false);
+    };
+    if let Some(old) = old {
+        if !std::ptr::addr_eq(Arc::as_ptr(entry.value()), old) {
+            return Ok(false);
+        }
+    }
+    *entry.value_mut() = new;
+    Ok(true)
+}
+
 /// Detach the catalog `name`. Returns whether a catalog was attached under that name.
 ///
 /// A query that is planned already keeps its tables and runs to its end.
@@ -66,20 +122,57 @@ pub fn detach_catalog(session: &SessionContext, name: &str) -> anyhow::Result<bo
     Ok(catalogs(&list)?.catalogs.remove(name).is_some())
 }
 
+/// The catalog `name`. A stored catalog without a connection connects first.
+///
+/// # Errors
+///
+/// Returns an error when no catalog has that name, or when it does not connect.
+pub async fn connected_catalog(
+    session: &SessionContext,
+    name: &str,
+) -> anyhow::Result<Arc<dyn CatalogProvider>> {
+    let catalog = session
+        .catalog(name)
+        .with_context(|| format!("no catalog named '{name}'"))?;
+    match catalog.downcast_ref::<UnavailableCatalog>() {
+        Some(unavailable) => unavailable.connect().await,
+        None => Ok(catalog),
+    }
+}
+
+/// Connects the attached catalog of `table`, so a check of its name gets the real answer.
+///
+/// An unknown catalog is no error here.
+///
+/// # Errors
+///
+/// Returns an error when the catalog does not connect.
+pub async fn connect_catalog_of(
+    session: &SessionContext,
+    table: &TableReference,
+) -> anyhow::Result<()> {
+    let Some(name) = table.catalog() else {
+        return Ok(());
+    };
+    if session.catalog(name).is_some() {
+        connected_catalog(session, name).await?;
+    }
+    Ok(())
+}
+
 /// The operations of the catalog that holds `table`. A name without a catalog is in the default one.
 ///
 /// # Errors
 ///
-/// Returns an error when no catalog has that name, or when the catalog has no operations.
-pub fn catalog_operations(
+/// Returns an error when no catalog has that name, when it does not connect, or when it has no
+/// operations.
+pub async fn catalog_operations(
     session: &SessionContext,
     table: &TableReference,
 ) -> anyhow::Result<Arc<dyn CatalogOperations>> {
     let default = default_catalog(session);
     let name = table.catalog().unwrap_or(&default);
-    let catalog = session
-        .catalog(name)
-        .with_context(|| format!("no catalog named '{name}'"))?;
+    let catalog = connected_catalog(session, name).await?;
     match catalog.downcast_ref::<BeaconCatalog>() {
         Some(catalog) => Ok(catalog.operations().clone()),
         None => anyhow::bail!("the catalog '{name}' does not support this statement"),
@@ -146,7 +239,10 @@ mod tests {
         let ctx = session();
         for name in ["beacon", "Beacon", "BEACON"] {
             let error = error(attach_catalog(&ctx, name, lake()));
-            assert!(error.contains("reserved for the default catalog"), "{error}");
+            assert!(
+                error.contains("reserved for the default catalog"),
+                "{error}"
+            );
         }
         assert_eq!(ctx.catalog_names(), ["beacon"]);
     }
@@ -188,6 +284,24 @@ mod tests {
         let error = error(detach_catalog(&ctx, "beacon"));
         assert!(error.contains("cannot be detached"), "{error}");
         assert!(ctx.catalog("beacon").is_some());
+    }
+
+    #[test]
+    fn a_replace_changes_only_the_expected_catalog() {
+        let ctx = session();
+        let first = lake();
+        attach_catalog(&ctx, "lake", first.clone()).unwrap();
+        let old = Arc::as_ptr(&first).cast::<()>();
+        let second = lake();
+        assert!(replace_catalog(&ctx, "lake", Some(old), second.clone()).unwrap());
+        assert!(!replace_catalog(&ctx, "lake", Some(old), lake()).unwrap());
+        assert!(Arc::ptr_eq(&ctx.catalog("lake").unwrap(), &second));
+
+        detach_catalog(&ctx, "lake").unwrap();
+        assert!(!replace_catalog(&ctx, "lake", None, lake()).unwrap());
+        assert!(ctx.catalog("lake").is_none());
+        let error = error(replace_catalog(&ctx, "beacon", None, lake()));
+        assert!(error.contains("cannot be replaced"), "{error}");
     }
 
     #[test]

@@ -17,3 +17,4 @@ pub mod schema_persistence;
 pub mod secret_persistence;
 pub mod settings;
 pub mod table_name;
+pub mod unavailable_catalog;

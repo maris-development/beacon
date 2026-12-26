@@ -169,7 +169,9 @@ impl StoredCredential {
                 );
                 RemoteCredential::from_parts(inline.token, inline.username, inline.password)
             }
-            Self::NotStored => anyhow::bail!("the credential is not stored, because no master key was set"),
+            Self::NotStored => {
+                anyhow::bail!("the credential is not stored, because no master key was set")
+            }
         }
     }
 }
@@ -232,7 +234,9 @@ mod tests {
     }
 
     fn json_of(credential: StoredCredential, tls: bool) -> String {
-        CatalogDefinition::remote(URL, credential, tls).to_json().unwrap()
+        CatalogDefinition::remote(URL, credential, tls)
+            .to_json()
+            .unwrap()
     }
 
     #[test]
@@ -289,7 +293,10 @@ mod tests {
                 let form = StoredCredential::from_inline(&credential, URL, key).unwrap();
                 let shown = format!("{form:?}");
                 let json = json_of(form, false);
-                assert!(!json.contains("hidden") && !json.contains("analyst"), "{json}");
+                assert!(
+                    !json.contains("hidden") && !json.contains("analyst"),
+                    "{json}"
+                );
                 assert!(!shown.contains("hidden"), "{shown}");
                 assert_eq!(json.contains("not_stored"), key.is_none());
             }
@@ -299,7 +306,9 @@ mod tests {
     #[test]
     fn an_encrypted_credential_needs_its_key_and_its_url() {
         let form = StoredCredential::from_inline(&password(), URL, Some(&KEY)).unwrap();
-        assert!(form.resolve(&store(Some(KEY)), "beacon://other:32011").is_err());
+        assert!(form
+            .resolve(&store(Some(KEY)), "beacon://other:32011")
+            .is_err());
         assert!(form.resolve(&store(Some([8; 32])), URL).is_err());
         assert!(form.resolve(&store(None), URL).is_err());
     }
@@ -316,8 +325,16 @@ mod tests {
         let base = CatalogDefinition::remote(URL, StoredCredential::None, false);
         let secret = StoredCredential::Secret("wod".to_string());
         assert!(base.same_target(&CatalogDefinition::remote(URL, secret, false)));
-        assert!(!base.same_target(&CatalogDefinition::remote(URL, StoredCredential::None, true)));
-        assert!(!base.same_target(&CatalogDefinition::remote("h:1", StoredCredential::None, false)));
+        assert!(!base.same_target(&CatalogDefinition::remote(
+            URL,
+            StoredCredential::None,
+            true
+        )));
+        assert!(!base.same_target(&CatalogDefinition::remote(
+            "h:1",
+            StoredCredential::None,
+            false
+        )));
         let mut other_type = base.clone();
         other_type.catalog_type = "glue".to_string();
         assert!(!base.same_target(&other_type));

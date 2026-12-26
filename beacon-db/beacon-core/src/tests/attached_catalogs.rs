@@ -151,9 +151,13 @@ async fn the_default_catalog_has_operations() {
     let rt = test_runtime().await;
     let session = &rt.runtime.session_ctx;
 
-    let operations = catalog_operations(session, &table_reference("obs")).unwrap();
+    let operations = catalog_operations(session, &table_reference("obs"))
+        .await
+        .unwrap();
     for name in ["public.obs", "beacon.public.obs"] {
-        let found = catalog_operations(session, &table_reference(name)).unwrap();
+        let found = catalog_operations(session, &table_reference(name))
+            .await
+            .unwrap();
         assert!(Arc::ptr_eq(&found, &operations), "{name}");
     }
 

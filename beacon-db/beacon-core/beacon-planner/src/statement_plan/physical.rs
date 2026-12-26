@@ -37,6 +37,7 @@ use super::{
     materialized_view, SessionCell,
 };
 use super::comments;
+use crate::attach::{self, AttachCredential, AttachRequest};
 
 /// `PlanProperties` for a single-partition node producing `schema`.
 fn plan_properties(schema: SchemaRef) -> PlanProperties {
@@ -423,15 +424,18 @@ impl AttachExec {
 
 side_effect_exec!(AttachExec, "AttachExec", |exec: &AttachExec| {
     let session = upgrade_session(&exec.session)?;
-    let name = exec.name.clone();
-    let url = exec.url.clone();
-    let credential = exec.credential.clone();
-    let secret = exec.secret.clone();
-    let tls = exec.tls;
+    let credential = match &exec.secret {
+        Some(secret) => AttachCredential::Secret(secret.clone()),
+        None => AttachCredential::Inline(exec.credential.clone()),
+    };
+    let request = AttachRequest {
+        name: exec.name.clone(),
+        url: exec.url.clone(),
+        credential,
+        tls: exec.tls,
+    };
     Ok(side_effect_stream(async move {
-        actions::attach_remote(&session, &name, &url, credential, secret, tls)
-            .await
-            .map_err(to_df_err)
+        attach::attach(&session, request).await.map_err(to_df_err)
     }))
 });
 
@@ -460,9 +464,13 @@ side_effect_exec!(DetachExec, "DetachExec", |exec: &DetachExec| {
     let session = upgrade_session(&exec.session)?;
     let name = exec.name.clone();
     Ok(side_effect_stream(async move {
-        actions::detach(&session, &name)
-            .await
-            .map_err(to_df_err)
+        // A wrong name is an error, so a typo is visible.
+        if attach::detach(&session, &name).await.map_err(to_df_err)? {
+            return Ok(());
+        }
+        Err(to_df_err(anyhow::anyhow!(
+            "no catalog named '{name}' is attached"
+        )))
     }))
 });
 

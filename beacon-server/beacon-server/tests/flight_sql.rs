@@ -12,15 +12,15 @@ use tonic::transport::{Channel, Endpoint, Server};
 
 /// A running loopback Flight SQL server: its address, the server it serves (held
 /// so its temp root outlives the server), and the serve task's handle.
-struct FlightHarness {
-    addr: SocketAddr,
-    harness: common::TestServer,
-    handle: tokio::task::JoinHandle<()>,
+pub(crate) struct FlightHarness {
+    pub(crate) addr: SocketAddr,
+    pub(crate) harness: common::TestServer,
+    pub(crate) handle: tokio::task::JoinHandle<()>,
 }
 
 /// Spawns a Flight SQL server on an ephemeral loopback port, backed by a fresh
 /// ephemeral server. `allow_anonymous` sets the service's anonymous-access policy.
-async fn spawn_server(allow_anonymous: bool) -> FlightHarness {
+pub(crate) async fn spawn_server(allow_anonymous: bool) -> FlightHarness {
     spawn_server_with(common::config(false), allow_anonymous).await
 }
 
@@ -60,7 +60,7 @@ async fn spawn_server_with(
     FlightHarness { addr, harness, handle }
 }
 
-async fn run_sql_rows(
+pub(crate) async fn run_sql_rows(
     runtime: &beacon_server::Server,
     sql: &str,
 ) -> Vec<arrow::array::RecordBatch> {
@@ -207,7 +207,7 @@ async fn open_local() -> LocalDatabase {
 }
 
 /// Collect a query run against a local embedded [`Database`].
-async fn run_local(
+pub(crate) async fn run_local(
     db: &beacon_core::embedded::Database,
     sql: &str,
 ) -> Vec<arrow::array::RecordBatch> {
@@ -298,7 +298,7 @@ async fn attached_remote_catalog_resolves_and_queries_tables() {
     );
 
     // Detaching removes it: the catalog list is empty and the table no longer resolves.
-    assert!(local.detach("remote").expect("detach"));
+    assert!(local.detach("remote").await.expect("detach"));
     assert!(local.attached_catalogs().is_empty());
     assert!(
         local

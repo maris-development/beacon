@@ -17,11 +17,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use beacon_datafusion_ext::secrets::{Secret, SecretType};
+use beacon_datafusion_ext::secrets::{Secret, SecretStore, SecretType};
 use beacon_sql_databases::EncryptedSecret;
+use datafusion::prelude::SessionContext;
 use futures::StreamExt as _;
 use object_store::{path::Path, ObjectStore, ObjectStoreExt as _};
 use secrecy::ExposeSecret as _;
+
+/// The secrets of `session`.
+///
+/// # Errors
+///
+/// Returns an error when the session has no [`SecretStore`] extension.
+pub fn secret_store(session: &SessionContext) -> anyhow::Result<Arc<SecretStore>> {
+    session
+        .state()
+        .config()
+        .get_extension::<SecretStore>()
+        .context("secret store is not registered on the session")
+}
 
 /// The store prefix persisted secrets live under. Distinct from the table (`.../table.json`)
 /// layout so the two never collide in the same object store.

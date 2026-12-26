@@ -17,6 +17,7 @@ use beacon_arrow_tiff::datafusion::TiffFormatFactory;
 use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
 use beacon_catalog::local_catalog::LocalCatalog;
+use beacon_catalog::unavailable_catalog::ConnectLimits;
 use beacon_datafusion_ext::{
     catalog::BeaconCatalog,
     consts::{DEFAULT_DB_STORE_URL_OBJECT_URL, TMP_STORE_URL_OBJECT_URL},
@@ -114,6 +115,8 @@ pub struct RuntimeBuilder {
     pub read_only: bool,
 
     pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,
+
+    connect_limits: Option<ConnectLimits>,
 }
 
 impl RuntimeBuilder {
@@ -262,6 +265,13 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Set the time limits for the connection of the stored catalogs. Only the tests need this.
+    #[doc(hidden)]
+    pub fn with_connect_limits(mut self, limits: ConnectLimits) -> Self {
+        self.connect_limits = Some(limits);
+        self
+    }
+
     /// Set the rule for every schema merge in this runtime.
     ///
     /// Each format merges the files behind one URL. `FastObjectTable` merges the
@@ -384,10 +394,11 @@ impl RuntimeBuilder {
         ));
         query_metrics.ensure_table().await?;
 
-        // The comments and crawlers tables always exist. `read_only` refuses only the statements of a caller,
+        // The comments, crawlers and catalogs tables always exist. `read_only` refuses only the statements of a caller,
         // so a read-only database gets the tables too.
         crate::statement_plan::comments::ensure_comments_table(&session_ctx).await?;
         beacon_planner::crawler_table::ensure_crawlers_table(&session_ctx).await?;
+        beacon_planner::attach::ensure_catalogs_table(&session_ctx).await?;
 
         // The migrations need the loaded tables and the internal tables above. No user query runs
         // yet, and the crawlers load later.
@@ -397,6 +408,15 @@ impl RuntimeBuilder {
         {
             tracing::error!("Beacon starts without all migrations, and the next start tries again: {error:#}");
         }
+
+        // The crawlers can start queries, so the stored catalogs come first.
+        beacon_planner::attach::attach_stored_catalogs(
+            &session_ctx,
+            &session_cell,
+            &runtime_handle,
+            self.connect_limits.unwrap_or_default(),
+        )
+        .await;
 
         // `beacon.system` — the runtime state and the query metrics as SQL tables.
         let queries = Arc::new(crate::query_registry::QueryRegistry::default());
@@ -885,6 +905,8 @@ fn build_session_config(
         .with_extension(Arc::new(
             crate::statement_plan::comments::CommentWriter::default(),
         ))
+        // Runs the changes of the attached catalogs one by one.
+        .with_extension(Arc::new(crate::attached_catalogs::AttachLock::default()))
         // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
         .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges

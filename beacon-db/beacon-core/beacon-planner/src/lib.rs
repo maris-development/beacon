@@ -4,13 +4,14 @@
 //! physical operators of Beacon's own statements. It is the top layer below
 //! `beacon-core`. It holds no query limit. The run of a user query stays in `beacon-core`.
 
+pub mod attach;
+mod catalog_table;
 pub mod crawler_table;
 mod internal_sql;
 pub mod migrations;
 pub mod statement_plan;
 
 use beacon_catalog::{
-    attached_catalogs, crawler, metadata_names, name_rule, remote_catalog,
-    schema_persistence, secret_persistence, table_name,
+    attached_catalogs, crawler, metadata_names, name_rule, schema_persistence, secret_persistence, table_name,
 };
 use beacon_plugin_loader::plugins;
