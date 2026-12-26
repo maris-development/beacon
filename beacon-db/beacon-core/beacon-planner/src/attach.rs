@@ -4,6 +4,7 @@
 //! also changes the internal table `__beacon_catalogs`, under one lock.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use beacon_catalog::attached_catalogs::{
@@ -12,13 +13,15 @@ use beacon_catalog::attached_catalogs::{
 };
 use beacon_catalog::catalog_definition::{check_attach_url, CatalogDefinition, StoredCredential};
 use beacon_catalog::remote_catalog::open_catalog;
+use beacon_catalog::schema_persistence::load_unloaded_views;
 use beacon_catalog::secret_persistence::secret_store;
 pub use beacon_catalog::unavailable_catalog::ConnectLimits;
 use beacon_catalog::unavailable_catalog::UnavailableCatalog;
-use beacon_datafusion_ext::session_cell::SessionCell;
+use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 use beacon_remote::RemoteCredential;
 use datafusion::catalog::CatalogProvider;
 use datafusion::prelude::SessionContext;
+use tokio::task::JoinHandle;
 
 pub use crate::catalog_table::ensure_catalogs_table;
 use crate::catalog_table::{self, CatalogRow};
@@ -171,10 +174,11 @@ async fn unregister(session: Arc<SessionContext>, name: String) -> anyhow::Resul
     Ok(stored || attached)
 }
 
-/// Attaches each stored catalog again. A catalog that does not connect keeps its name.
+/// Attaches each stored catalog again, and then loads the views that need one. A catalog that does
+/// not connect keeps its name.
 ///
-/// The connects run in parallel on `runtime`. This waits at most `limits.start` for them, and a
-/// connect that takes longer continues.
+/// The connects run in parallel on `runtime`. This waits at most `limits.start` for all of this, and
+/// work that takes longer continues.
 pub async fn attach_stored_catalogs(
     session: &Arc<SessionContext>,
     cell: &SessionCell,
@@ -185,7 +189,7 @@ pub async fn attach_stored_catalogs(
         Ok(rows) => rows,
         Err(error) => {
             tracing::error!("Beacon starts without its stored catalogs: {error:#}");
-            return;
+            Vec::new()
         }
     };
     let mut connects = Vec::new();
@@ -198,11 +202,21 @@ pub async fn attach_stored_catalogs(
         }
         connects.push(runtime.spawn(connect(catalog)));
     }
-    let end = tokio::time::Instant::now() + limits.start;
+    let views = runtime.spawn(load_views(connects, cell.clone(), limits.attempt));
+    // A dropped handle does not stop its task.
+    let _ = tokio::time::timeout(limits.start, views).await;
+}
+
+/// Loads the views that did not load before the catalogs, after the end of each connect.
+async fn load_views(connects: Vec<JoinHandle<()>>, cell: SessionCell, limit: Duration) {
     for task in connects {
-        // A dropped handle does not stop its task.
-        let _ = tokio::time::timeout_at(end, task).await;
+        let _ = task.await;
     }
+    // No session is held before this point, so a closed database frees its file.
+    let Ok(session) = upgrade_session(&cell, "stored views") else {
+        return;
+    };
+    let _ = tokio::time::timeout(limit, load_unloaded_views(&session)).await;
 }
 
 /// Connects `catalog`. It logs its own failure.

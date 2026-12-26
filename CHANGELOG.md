@@ -101,6 +101,11 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A view that does not load at the start is not lost.** A view over an attached table, over a table
+  that is gone, or over a view with a later name was absent after a restart. The view now keeps its
+  name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
+  such a view now fails, so use `CREATE OR REPLACE VIEW`. See
+  [CREATE VIEW](docs/docs/2.1.0/sql/create-view.md).
 - **Index statements and `COMPACT TABLE` accept each table name.** `CREATE INDEX`, `DROP INDEX`,
   `SHOW INDEXES` and `COMPACT TABLE` did not find a table such as `public."my-table"`, with a schema
   and a dash in its name.

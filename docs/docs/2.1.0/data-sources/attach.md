@@ -117,9 +117,12 @@ only a file that you trust.
 
 ### Views over an attached catalog
 
-A view over an attached table does not load after a restart, because the views load before the
-catalogs. Create the view again, or use a
-[materialized view](/docs/2.1.0/sql/create-materialized-view).
+A [view](/docs/2.1.0/sql/create-view) can read an attached table. After a restart, Beacon loads such
+a view when the catalog has its connection. If the remote is down, a query on the view gives the
+reason, and a later query loads the view. Until then, `SHOW TABLES` does not list the view.
+
+A view keeps the connection that it had when it loaded. After an `ATTACH` with a new password or a new
+token, create the view again.
 
 ### Run the same `ATTACH` again
 

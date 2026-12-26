@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use beacon_catalog::attached_catalogs::{catalog_operations, connect_catalog_of};
 use beacon_catalog::local_catalog::lance_warehouse;
+use beacon_catalog::schema_persistence::is_unloaded_view;
 use beacon_catalog::secret_persistence::secret_store;
 use beacon_datafusion_ext::catalog::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
@@ -589,14 +590,17 @@ pub(crate) async fn drop_view(
     if_exists: bool,
 ) -> anyhow::Result<()> {
     connect_catalog_of(session, name).await?;
-    let Ok(provider) = session.table_provider(name.clone()).await else {
-        if if_exists {
-            return Ok(());
+    // A view that does not load has no provider to check.
+    if !is_unloaded_view(session, name) {
+        let Ok(provider) = session.table_provider(name.clone()).await else {
+            if if_exists {
+                return Ok(());
+            }
+            anyhow::bail!("View '{name}' does not exist");
+        };
+        if !provider.is::<ViewTable>() {
+            anyhow::bail!("'{name}' is not a view; use DROP TABLE");
         }
-        anyhow::bail!("View '{name}' does not exist");
-    };
-    if !provider.is::<ViewTable>() {
-        anyhow::bail!("'{name}' is not a view; use DROP TABLE");
     }
     session.deregister_table(name.clone())?;
     super::comments::remove_dropped(session, name).await;

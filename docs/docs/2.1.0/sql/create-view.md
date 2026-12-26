@@ -7,8 +7,12 @@ CREATE VIEW north_atlantic AS
 ```
 
 A view is a saved `SELECT` statement. It behaves like a table. It holds no data. Beacon runs the
-query each time that you reference the view. Beacon stores a view. It survives a restart, except a view
-over an [attached catalog](/docs/2.1.0/data-sources/attach#views-over-an-attached-catalog).
+query each time that you reference the view. Beacon stores a view. It survives a restart.
+
+A view that does not load at the start keeps its name, for example when a table of the view does not
+exist. `SHOW TABLES` does not list it, and a query on it gives the reason. The view loads at the first
+query after the problem is gone. `DROP VIEW` removes it. See also
+[Views over an attached catalog](/docs/2.1.0/data-sources/attach#views-over-an-attached-catalog).
 
 ## Syntax
 

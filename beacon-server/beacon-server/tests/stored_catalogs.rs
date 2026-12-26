@@ -557,3 +557,51 @@ async fn one_remote_can_have_many_names() {
     drop(db);
     remote.stop().await;
 }
+
+/// The count of `v` in the listing of the local tables.
+const LISTED: &str = "SELECT count(*) FROM information_schema.tables \
+                      WHERE table_catalog = 'beacon' AND table_name = 'v'";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_over_an_attached_table_is_back_after_a_restart() {
+    let remote = Remote::new(true).await;
+    let file = LocalFile::new();
+    let db = file.open().await;
+    run_local(&db, &format!("ATTACH '{}' AS lake", remote.url())).await;
+    let view = format!("CREATE VIEW v AS SELECT id FROM lake.public.{}", remote.obs);
+    run_local(&db, &view).await;
+    drop(db);
+
+    let db = file.open().await;
+    assert_eq!(count(&db, LISTED).await, 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM v").await, 3);
+    drop(db);
+    remote.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_loads_when_its_remote_is_back() {
+    let remote = Remote::new(true).await;
+    let proxy = Proxy::new(&remote).await;
+    let file = LocalFile::new();
+    let db = file.open().await;
+    run_local(&db, &format!("ATTACH '{}' AS lake", proxy.url)).await;
+    let view = format!("CREATE VIEW v AS SELECT id FROM lake.public.{}", remote.obs);
+    run_local(&db, &view).await;
+    drop(db);
+
+    proxy.set(Gate::Closed);
+    let db = file.open().await;
+    let error = error_of(&db, "SELECT count(*) FROM v").await;
+    let reason = "the catalog 'lake' is not available: the connection to the remote failed";
+    assert!(error.contains(reason), "{error}");
+    run_local(&db, "SELECT * FROM information_schema.columns").await;
+
+    proxy.set(Gate::Open);
+    // The next try is 10 seconds after the failure.
+    tokio::time::sleep(Duration::from_millis(10_500)).await;
+    assert_eq!(count(&db, "SELECT count(*) FROM v").await, 3);
+    assert_eq!(count(&db, LISTED).await, 1);
+    drop(db);
+    remote.stop().await;
+}
