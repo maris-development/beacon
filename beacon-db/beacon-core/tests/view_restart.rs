@@ -8,9 +8,10 @@ async fn runtime(tag: &str) -> TestRuntime {
     restartable_runtime(tag, |builder| builder).await
 }
 
-async fn tables(rt: &TestRuntime) -> Vec<String> {
-    rt.strings("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")
-        .await
+/// Whether the listing of the tables has `name`.
+async fn is_listed(rt: &TestRuntime, name: &str) -> bool {
+    let tables = rt.strings("SELECT table_name FROM information_schema.tables");
+    tables.await.contains(&name.to_string())
 }
 
 /// A runtime after a restart, with the view `v` over the table `t`, which does not exist.
@@ -27,16 +28,7 @@ async fn a_view_loads_when_its_table_is_back() {
     let rt = view_without_its_table("view-later").await;
     rt.assert_error("SELECT count(*) FROM v", "the view 'v' does not load")
         .await;
-    assert!(!tables(&rt).await.contains(&"v".to_string()));
-
-    rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
-    assert_eq!(scalar_i64(&rt.sql("SELECT count(*) FROM v").await), 1);
-    assert!(tables(&rt).await.contains(&"v".to_string()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_view_that_does_not_load_breaks_no_listing() {
-    let rt = view_without_its_table("view-listing").await;
+    assert!(!is_listed(&rt, "v").await);
     for sql in [
         "SHOW TABLES",
         "SELECT * FROM information_schema.columns",
@@ -44,6 +36,10 @@ async fn a_view_that_does_not_load_breaks_no_listing() {
     ] {
         rt.sql(sql).await;
     }
+
+    rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
+    assert_eq!(scalar_i64(&rt.sql("SELECT count(*) FROM v").await), 1);
+    assert!(is_listed(&rt, "v").await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -74,7 +70,7 @@ async fn a_view_over_a_view_loads_in_each_name_order() {
     rt.sql("CREATE VIEW z_base AS SELECT id FROM t").await;
     rt.sql("CREATE VIEW a_top AS SELECT id FROM z_base").await;
     let rt = rt.restart().await;
-    assert!(tables(&rt).await.contains(&"a_top".to_string()));
+    assert!(is_listed(&rt, "a_top").await);
     assert_eq!(scalar_i64(&rt.sql("SELECT id FROM a_top").await), 1);
 }
 
@@ -87,4 +83,23 @@ async fn views_that_read_each_other_give_an_error() {
     let rt = rt.restart().await;
     rt.assert_error("SELECT * FROM a", "the view 'a' reads itself")
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crawler_keeps_a_view_that_does_not_load() {
+    let rt = view_without_its_table("view-crawler").await;
+    common::write_file(&rt.datasets_dir().join("v/a.csv"), "x\n5\n");
+    rt.sql("CREATE CRAWLER c ON 'v/'").await;
+    rt.sql("RUN CRAWLER c").await;
+    rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
+    rt.sql("SELECT id FROM v").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_over_the_system_schema_loads_at_the_start() {
+    let rt = runtime("view-system").await;
+    rt.sql("CREATE VIEW v AS SELECT * FROM beacon.system.comments")
+        .await;
+    let rt = rt.restart().await;
+    assert!(is_listed(&rt, "v").await);
 }

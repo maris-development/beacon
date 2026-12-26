@@ -418,15 +418,6 @@ impl RuntimeBuilder {
             tracing::error!("Beacon starts without all migrations, and the next start tries again: {error:#}");
         }
 
-        // The crawlers can start queries, so the stored catalogs come first.
-        beacon_planner::attach::attach_stored_catalogs(
-            &session_ctx,
-            &session_cell,
-            &runtime_handle,
-            self.connect_limits,
-        )
-        .await;
-
         // `beacon.system` — the runtime state and the query metrics as SQL tables.
         let queries = Arc::new(crate::query_registry::QueryRegistry::default());
         let system_schema = register_system_schema(
@@ -435,6 +426,16 @@ impl RuntimeBuilder {
             plugins.clone(),
             queries.clone(),
         )?;
+
+        // This also loads views, which can read `beacon.system`. The crawlers can start queries, so they
+        // come last.
+        beacon_planner::attach::attach_stored_catalogs(
+            &session_ctx,
+            &session_cell,
+            &runtime_handle,
+            self.connect_limits,
+        )
+        .await;
 
         init_crawler_manager(&self, &session_ctx, session_cell.clone(), file_formats).await?;
 

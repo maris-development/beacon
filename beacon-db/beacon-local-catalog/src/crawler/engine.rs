@@ -119,22 +119,23 @@ impl CrawlEngine {
         // 3. Build + register each candidate. Directory tables follow the file groups.
         for (index, name) in names.into_iter().enumerate() {
             // Ownership guard: only (re)write tables this crawler owns.
-            let is_update = match session_ctx.table_provider(name.as_str()).await {
-                Err(_) => false, // does not exist yet
-                Ok(provider) => {
-                    let owned = crawler_owner(provider.as_ref()).is_some_and(|owner| owner == def.name);
-                    if !owned {
-                        tracing::debug!(
-                            "crawler '{}' skipping '{}' (not crawler-owned)",
-                            def.name,
-                            name
-                        );
-                        report.skipped.push(name);
-                        continue;
-                    }
-                    true
+            let is_update = session_ctx.table_exist(name.as_str())?;
+            if is_update {
+                let owned = match session_ctx.table_provider(name.as_str()).await {
+                    Ok(provider) => crawler_owner(provider.as_ref()).as_ref() == Some(&def.name),
+                    // A stored view that does not load gives an error.
+                    Err(_) => false,
+                };
+                if !owned {
+                    tracing::debug!(
+                        "crawler '{}' skipping '{}' (not crawler-owned)",
+                        def.name,
+                        name
+                    );
+                    report.skipped.push(name);
+                    continue;
                 }
-            };
+            }
 
             let owner = (CRAWLER_OWNER_OPTION.to_string(), def.name.clone());
             let table_def: Box<dyn TableDefinition> = match candidates.get(index) {

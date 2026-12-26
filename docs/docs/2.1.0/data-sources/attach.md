@@ -153,7 +153,7 @@ query on it connects again. If that fails, the query gives an error with the rea
 | Reason | Do this |
 |---|---|
 | `the connection to the remote failed` | Check the remote. After 10 seconds, the next query tries again. If the remote refuses the password or the token, run the same `ATTACH` with the new one, or change the persistent secret. |
-| `its secret does not exist` | Create the secret again with `CREATE PERSISTENT SECRET`. |
+| `its secret does not exist` | Check `BEACON_SECRETS_KEY` first. Beacon loads no persistent secret when the key is absent or a different one. If the key is correct, create the secret again with `CREATE PERSISTENT SECRET`. |
 | `its credential is not usable` | Run the same `ATTACH` again. The master key is absent or a different one. |
 | `its type is unknown` | Use the Beacon version that made the catalog, or run `DETACH`. |
 | `its stored definition is not readable` | Run `DETACH` and then `ATTACH`. |
