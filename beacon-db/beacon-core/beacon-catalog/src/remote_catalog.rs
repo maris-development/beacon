@@ -17,7 +17,7 @@ use crate::catalog_definition::{CatalogDefinition, REMOTE_CATALOG_TYPE};
 /// Returns an error for an unknown catalog type, and when the remote refuses or does not answer.
 pub async fn open_catalog(
     definition: &CatalogDefinition,
-    credential: beacon_remote::RemoteCredential,
+    credential: beacon_remote_catalog::RemoteCredential,
 ) -> anyhow::Result<Arc<dyn CatalogProvider>> {
     anyhow::ensure!(
         definition.catalog_type == REMOTE_CATALOG_TYPE,
@@ -25,8 +25,8 @@ pub async fn open_catalog(
         definition.catalog_type
     );
     let endpoint = normalize_remote_endpoint(&definition.url, definition.tls())?;
-    let connection = beacon_remote::RemoteConnection::with_credential(endpoint, credential);
-    let catalog = beacon_remote::RemoteCatalogProvider::connect(connection).await?;
+    let connection = beacon_remote_catalog::RemoteConnection::with_credential(endpoint, credential);
+    let catalog = beacon_remote_catalog::RemoteCatalogProvider::connect(connection).await?;
     Ok(Arc::new(catalog))
 }
 

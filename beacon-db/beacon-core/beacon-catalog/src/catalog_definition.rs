@@ -8,7 +8,7 @@ use std::fmt;
 
 use anyhow::Context as _;
 use beacon_datafusion_ext::secrets::SecretStore;
-use beacon_remote::RemoteCredential;
+use beacon_remote_catalog::RemoteCredential;
 use beacon_sql_databases::EncryptedSecret;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};

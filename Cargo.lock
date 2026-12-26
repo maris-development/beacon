@@ -1438,7 +1438,7 @@ dependencies = [
  "beacon-icechunk",
  "beacon-lance",
  "beacon-plugin-tables",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-sql-databases",
  "datafusion",
  "futures",
@@ -1510,7 +1510,7 @@ dependencies = [
  "beacon-plugin-loader",
  "beacon-plugin-tables",
  "beacon-redb-store",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-type-widening",
  "bytes",
  "chrono",
@@ -2111,7 +2111,7 @@ dependencies = [
  "beacon-lance",
  "beacon-plugin-loader",
  "beacon-plugin-tables",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-sql-databases",
  "beacon-sql-functions",
  "beacon-sql-parser",
@@ -2158,7 +2158,7 @@ dependencies = [
  "beacon-plugin-registry",
  "beacon-plugin-sdk",
  "beacon-plugin-tables",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-sql-functions",
  "bytes",
  "chrono",
@@ -2253,7 +2253,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "beacon-remote"
+name = "beacon-remote-catalog"
 version = "2.1.0"
 dependencies = [
  "anyhow",
@@ -2357,7 +2357,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "beacon-datafusion-ext",
- "beacon-remote",
+ "beacon-remote-catalog",
  "chacha20poly1305",
  "datafusion",
  "datafusion-federation",

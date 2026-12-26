@@ -15,7 +15,7 @@ use beacon_catalog::secret_persistence::secret_store;
 use beacon_datafusion_ext::catalog::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
-use beacon_remote::{unresolved_schema, RemoteTableDefinition};
+use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
 use beacon_sql_databases::{EncryptedSecret, SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
     catalog::TableProviderFactory,

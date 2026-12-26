@@ -269,7 +269,7 @@ pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalP
     );
     // Inline credential (used when no `secret` is named); a named secret is resolved at execution.
     let credential =
-        beacon_remote::RemoteCredential::from_parts(token, username, password)?;
+        beacon_remote_catalog::RemoteCredential::from_parts(token, username, password)?;
     let credential = match secret {
         Some(secret) => AttachCredential::Secret(secret),
         None => AttachCredential::Inline(credential),
@@ -279,7 +279,7 @@ pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalP
     let (credential, secret) = match credential {
         AttachCredential::Inline(credential) => (credential, None),
         AttachCredential::Secret(secret) => {
-            (beacon_remote::RemoteCredential::Anonymous, Some(secret))
+            (beacon_remote_catalog::RemoteCredential::Anonymous, Some(secret))
         }
     };
     let tls = statement

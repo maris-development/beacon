@@ -77,7 +77,7 @@ beacon-arrow-atlas = { path = "../beacon-file-formats/beacon-arrow-atlas" }
 beacon-json-query = { path = "../beacon-json-query" }
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
 beacon-type-widening = { path = "../beacon-type-widening" }
-beacon-remote = { path = "../beacon-remote" }
+beacon-remote-catalog = { path = "../beacon-remote-catalog" }
 beacon-external-table = { path = "../beacon-external-table" }
 beacon-nd-execution = { path = "../beacon-nd-execution" }
 beacon-plugin-formats = { path = "../beacon-plugin/beacon-plugin-formats" }

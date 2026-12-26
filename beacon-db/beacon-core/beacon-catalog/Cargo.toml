@@ -35,7 +35,7 @@ beacon-external-table = { path = "../../beacon-external-table" }
 # `default-features = false` keeps PROJ off here. `beacon-core` holds the one switch.
 beacon-functions = { path = "../../beacon-functions", default-features = false }
 beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
-beacon-remote = { path = "../../beacon-remote" }
+beacon-remote-catalog = { path = "../../beacon-remote-catalog" }
 beacon-sql-databases = { path = "../../beacon-sql-databases" }
 beacon-delta = { path = "../../beacon-table-providers/beacon-delta" }
 beacon-erddap = { path = "../../beacon-table-providers/beacon-erddap" }

@@ -1,5 +1,5 @@
 [package]
-name = "beacon-remote"
+name = "beacon-remote-catalog"
 version.workspace = true
 edition = "2024"
 rust-version.workspace = true

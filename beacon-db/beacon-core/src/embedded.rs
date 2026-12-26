@@ -46,7 +46,7 @@ pub const DATASETS_STORE_URL: &str = "datasets://";
 pub use beacon_datafusion_ext::listing_factory::RootStore;
 // The credential for [`Database::attach_remote`], re-exported so an embedder names it through this
 // module rather than depending on beacon-datafusion-ext directly.
-pub use beacon_remote::RemoteCredential;
+pub use beacon_remote_catalog::RemoteCredential;
 pub use datafusion::execution::object_store::ObjectStoreUrl;
 
 /// Where a database's container lives: one file, or nothing at all.

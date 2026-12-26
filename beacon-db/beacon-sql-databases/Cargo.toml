@@ -17,7 +17,7 @@ odbc = ["datafusion-table-providers/odbc"]
 
 [dependencies]
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
-beacon-remote = { path = "../beacon-remote" }
+beacon-remote-catalog = { path = "../beacon-remote-catalog" }
 
 datafusion = { workspace = true }
 datafusion-federation = { workspace = true }

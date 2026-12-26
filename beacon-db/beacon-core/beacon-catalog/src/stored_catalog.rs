@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
-use beacon_remote::RemoteCredential;
+use beacon_remote_catalog::RemoteCredential;
 use datafusion::catalog::{CatalogProvider, SchemaProvider, TableProvider};
 use datafusion::error::{DataFusionError, Result as DFResult};
 use parking_lot::Mutex;

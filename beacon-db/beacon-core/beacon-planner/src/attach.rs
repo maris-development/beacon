@@ -18,7 +18,7 @@ use beacon_catalog::secret_persistence::secret_store;
 pub use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_catalog::stored_catalog::StoredCatalog;
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
-use beacon_remote::RemoteCredential;
+use beacon_remote_catalog::RemoteCredential;
 use datafusion::catalog::CatalogProvider;
 use datafusion::prelude::SessionContext;
 use tokio::task::JoinHandle;
