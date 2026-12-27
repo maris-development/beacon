@@ -305,7 +305,9 @@ mod tests {
     use super::*;
     use datafusion::datasource::ViewTable;
     use futures::StreamExt;
-    use object_store::{memory::InMemory, path::Path, ObjectStore, ObjectStoreExt};
+    use object_store::{
+        local::LocalFileSystem, memory::InMemory, path::Path, ObjectStore, ObjectStoreExt,
+    };
     use url::Url;
 
     // The persistence side effect runs the async store I/O via `block_in_place`,
@@ -402,6 +404,33 @@ mod tests {
             listing.next().await.is_none(),
             "the persisted definition should be removed"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_definition_that_does_not_delete_keeps_its_table() {
+        let (provider, ctx, _store) = fixture();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let files = LocalFileSystem::new_with_prefix(dir.path()).expect("a local store");
+        let url = Url::parse("db://").expect("db url should be valid");
+        ctx.register_object_store(&url, Arc::new(files));
+        provider
+            .register_table("v".to_string(), view(&ctx, "SELECT 1 AS x").await)
+            .expect("registration should succeed");
+
+        // The store cannot delete a folder.
+        let definition = dir.path().join("v/table.json");
+        std::fs::remove_file(&definition).expect("the definition is there");
+        std::fs::create_dir(&definition).expect("a folder in its place");
+
+        let error = provider
+            .deregister_table("v")
+            .expect_err("the delete fails");
+        let error = error.to_string();
+        assert!(
+            error.contains("Failed to delete the definition of table v"),
+            "{error}"
+        );
+        assert!(provider.table_exist("v"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

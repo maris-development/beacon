@@ -333,3 +333,20 @@ async fn storage_statements_need_a_lance_table_and_a_known_index_type() {
         assert!(error.contains(expected), "{sql}: {error}");
     }
 }
+
+/// Beacon stores the data below `lance/` and `__materialized__/`, next to the table definitions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_keeps_the_data_of_the_other_tables() {
+    let rt = common::restartable_runtime("drop-one-table", |builder| builder).await;
+    rt.sql("CREATE TABLE t AS SELECT 1 AS id").await;
+    rt.sql("CREATE MATERIALIZED VIEW mv AS SELECT 2 AS id").await;
+    for name in ["lance", "__materialized__"] {
+        rt.sql(&format!("CREATE TABLE {name} AS SELECT 3 AS id")).await;
+        rt.sql(&format!("DROP TABLE {name}")).await;
+    }
+
+    let rt = rt.restart().await;
+    assert_eq!(common::scalar_i64(&rt.sql("SELECT id FROM t").await), 1);
+    assert_eq!(common::scalar_i64(&rt.sql("SELECT id FROM mv").await), 2);
+    rt.assert_error("SELECT * FROM lance", "not found").await;
+}

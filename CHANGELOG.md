@@ -107,6 +107,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **`DROP` deletes only its own table.** `DROP TABLE lance` deleted the data of all managed tables, and
+  `DROP TABLE __materialized__` deleted the data of all materialized views. A `DROP` that cannot delete
+  the definition of the table now fails, and the table stays. Before, Beacon only logged this, and the
+  table came back after a restart.
 - **A view that does not load at the start is not lost.** A view over an attached table, over
   `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
   restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
