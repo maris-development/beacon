@@ -13,15 +13,27 @@ use datafusion::common::TableReference;
 use datafusion::error::Result as DataFusionResult;
 use datafusion::logical_expr::{CreateExternalTable, CreateView};
 
-/// A catalog in the session. It makes the operations reachable from the name of the catalog.
+use crate::name_lock::{LockedName, NameLocks};
+
+/// A catalog in the session. It makes the operations reachable from the name of the catalog, and has
+/// one lock for each table name.
 #[derive(Debug, Clone)]
 pub struct BeaconCatalog {
     operations: Arc<dyn CatalogOperations>,
+    names: NameLocks,
 }
 
 impl BeaconCatalog {
     pub fn new(operations: Arc<dyn CatalogOperations>) -> Self {
-        Self { operations }
+        Self {
+            operations,
+            names: NameLocks::default(),
+        }
+    }
+
+    /// Waits until no other statement changes `table`, and locks its name.
+    pub async fn lock(&self, table: &TableReference) -> LockedName {
+        self.names.lock(table).await
     }
 
     /// The catalog that does the work.
@@ -226,6 +238,7 @@ pub struct CompactionReport {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use datafusion::arrow::datatypes::Schema;
     use datafusion::catalog::{
@@ -403,5 +416,23 @@ mod tests {
         let catalog: Arc<dyn CatalogProvider> = Arc::new(BeaconCatalog::new(operations.clone()));
         let found = catalog.downcast_ref::<BeaconCatalog>().unwrap();
         assert!(Arc::ptr_eq(found.operations(), &operations));
+    }
+
+    #[tokio::test]
+    async fn a_name_has_one_lock_in_a_catalog() {
+        let catalog = BeaconCatalog::new(Arc::new(Empty::default()));
+        let _lock = catalog.lock(&TableReference::bare("a")).await;
+        for (table, waits) in [
+            (TableReference::bare("a"), true),
+            (TableReference::partial("public", "a"), true),
+            (TableReference::full("lake", "public", "a"), true),
+            (TableReference::bare("b"), false),
+        ] {
+            let clone = catalog.clone();
+            let second = tokio::time::timeout(Duration::from_millis(50), clone.lock(&table)).await;
+            assert_eq!(second.is_err(), waits, "{table}");
+        }
+        let other = BeaconCatalog::new(Arc::new(Empty::default()));
+        let _free = other.lock(&TableReference::bare("a")).await;
     }
 }

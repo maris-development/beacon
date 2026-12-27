@@ -2,3 +2,4 @@
 
 mod attached_catalogs;
 mod migrations;
+mod name_lock;

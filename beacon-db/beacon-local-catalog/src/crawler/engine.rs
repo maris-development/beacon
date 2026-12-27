@@ -14,6 +14,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use arrow::datatypes::Schema;
+use beacon_catalog::attached_catalogs::lock_table_name;
 use beacon_datafusion_ext::format_ext::FileFormatFactoryExt;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
 use beacon_datafusion_ext::table_ext::TableDefinition;
@@ -118,6 +119,8 @@ impl CrawlEngine {
 
         // 3. Build + register each candidate. Directory tables follow the file groups.
         for (index, name) in names.into_iter().enumerate() {
+            // The lock covers the check of the owner and the registration.
+            let _lock = lock_table_name(&session_ctx, &name.as_str().into()).await?;
             // Ownership guard: only (re)write tables this crawler owns.
             let is_update = session_ctx.table_exist(name.as_str())?;
             if is_update {

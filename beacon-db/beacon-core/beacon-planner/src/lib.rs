@@ -9,6 +9,7 @@ pub mod crawler_table;
 mod definition_table;
 mod internal_sql;
 pub mod migrations;
+mod run_to_end;
 pub mod statement_plan;
 
 use beacon_catalog::{attached_catalogs, name_rule};
