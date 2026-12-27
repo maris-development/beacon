@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::array::AsArray;
 use arrow::record_batch::RecordBatch;
-use beacon_catalog::attached_catalogs::{attach_catalog, attached_catalogs, catalog_operations};
+use beacon_catalog::attached_catalogs::{attach_catalog, attached_catalogs, beacon_catalog};
 use beacon_local_catalog::table_name::table_reference;
 use futures::TryStreamExt;
 
@@ -55,16 +55,16 @@ impl PlanValidator for OnlyTables {
 }
 
 /// Runs `sql` with no access limits.
-async fn run_sql(runtime: &Runtime, sql: &str) -> Vec<RecordBatch> {
-    runtime
+pub(super) async fn try_sql(runtime: &Runtime, sql: &str) -> anyhow::Result<Vec<RecordBatch>> {
+    let result = runtime
         .run_query(Query::sql(sql.to_string()), allow_all())
-        .await
-        .expect("sql should run")
-        .into_record_stream()
-        .expect("streamed result")
-        .try_collect()
-        .await
-        .expect("sql should drain")
+        .await?;
+    Ok(result.into_record_stream()?.try_collect().await?)
+}
+
+/// Runs `sql`, which must succeed.
+pub(super) async fn run_sql(runtime: &Runtime, sql: &str) -> Vec<RecordBatch> {
+    try_sql(runtime, sql).await.expect("sql should run")
 }
 
 /// The `catalog.schema.table` names that a caller with only `names` sees.
@@ -103,22 +103,14 @@ async fn a_listing_checks_the_full_name_and_loads_no_table() {
 }
 
 /// The error text of `sql`, from the plan or from the run.
-async fn sql_error(runtime: &Runtime, sql: &str) -> String {
-    let result = match runtime
-        .run_query(Query::sql(sql.to_string()), allow_all())
-        .await
-    {
-        Ok(result) => result,
-        Err(error) => return format!("{error:#}"),
-    };
-    let stream = result.into_record_stream().expect("streamed result");
-    match stream.try_collect::<Vec<_>>().await {
+pub(super) async fn sql_error(runtime: &Runtime, sql: &str) -> String {
+    match try_sql(runtime, sql).await {
         Ok(_) => panic!("the statement should fail: {sql}"),
-        Err(error) => error.to_string(),
+        Err(error) => format!("{error:#}"),
     }
 }
 
-fn total_rows(batches: &[RecordBatch]) -> usize {
+pub(super) fn total_rows(batches: &[RecordBatch]) -> usize {
     let mut rows = 0;
     for batch in batches {
         rows += batch.num_rows();
@@ -151,14 +143,14 @@ async fn the_default_catalog_has_operations() {
     let rt = test_runtime().await;
     let session = &rt.runtime.session_ctx;
 
-    let operations = catalog_operations(session, &table_reference("obs"))
+    let catalog = beacon_catalog(session, &table_reference("obs"))
         .await
         .unwrap();
     for name in ["public.obs", "beacon.public.obs"] {
-        let found = catalog_operations(session, &table_reference(name))
+        let found = beacon_catalog(session, &table_reference(name))
             .await
             .unwrap();
-        assert!(Arc::ptr_eq(&found, &operations), "{name}");
+        assert!(Arc::ptr_eq(found.operations(), catalog.operations()), "{name}");
     }
 
     assert_eq!(session.catalog_names(), ["beacon"]);
@@ -212,6 +204,7 @@ async fn a_second_attach_keeps_the_first_catalog() {
 
     // The statement in the error text works for each valid name.
     run_sql(&rt.runtime, "DETACH \"my-lake\"").await;
+    run_sql(&rt.runtime, "DROP VIEW IF EXISTS \"my-lake\".public.v").await;
     assert!(attached_catalogs(&rt.runtime.session_ctx).is_empty());
 }
 

@@ -23,6 +23,7 @@ use datafusion::prelude::SessionContext;
 use futures::future::join_all;
 
 use crate::definition_table::DefinitionTable;
+use crate::run_to_end::run_to_end;
 
 const CATALOGS: DefinitionTable = DefinitionTable("__beacon_catalogs");
 
@@ -127,9 +128,7 @@ pub async fn attach(session: &Arc<SessionContext>, request: AttachRequest) -> an
     let catalog = open_catalog(catalog_type.as_ref(), &source).await?;
 
     // A task of its own completes when the query is cancelled, so the list and the row agree.
-    tokio::spawn(register(session.clone(), name, definition, catalog, same))
-        .await
-        .context("the ATTACH did not complete")?
+    run_to_end(register(session.clone(), name, definition, catalog, same)).await
 }
 
 /// Adds or replaces the opened catalog, and stores its row.

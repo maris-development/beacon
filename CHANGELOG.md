@@ -107,6 +107,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **Statements for one table name run one by one.** `CREATE`, `DROP`, `ALTER`, `REFRESH` and the
+  crawlers lock the name of the table. Two `CREATE VIEW` statements for one name could both succeed,
+  and a `REFRESH` next to a `DROP` could bring the table back. A `DROP` now waits for a `REFRESH`, a
+  `CREATE MATERIALIZED VIEW`, a `CREATE EXTERNAL TABLE` or a crawler that works on the same name.
+- **A cancelled `DROP TABLE` completes.** A cancel could remove the table and keep its data. A later
+  `CREATE TABLE` with that name then failed. `ALTER TABLE` and `DROP VIEW` complete too. A cancel
+  before the statement has the lock of the name still stops it.
 - **A view that does not load at the start is not lost.** A view over an attached table, over
   `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
   restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of

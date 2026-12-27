@@ -289,26 +289,20 @@ mod tests {
             .unwrap();
 
         // ADD COLUMN age INT (existing rows read NULL), then RENAME name -> full_name.
-        alter_table(
-            &warehouse,
-            &location,
-            &[SchemaChange::AddColumn {
+        let changes = [
+            SchemaChange::AddColumn {
                 name: "age".to_string(),
                 data_type: DataType::Int32,
-            }],
-        )
-        .await
-        .expect("add column should succeed");
-        alter_table(
-            &warehouse,
-            &location,
-            &[SchemaChange::RenameColumn {
+            },
+            SchemaChange::RenameColumn {
                 from: "name".to_string(),
                 to: "full_name".to_string(),
-            }],
-        )
-        .await
-        .expect("rename column should succeed");
+            },
+        ];
+        let lock = warehouse.lock(&location).lock_owned().await;
+        alter_table(&warehouse, &location, &changes, lock)
+            .await
+            .expect("the changes should succeed");
 
         // Reopen to pick up the evolved schema.
         let reopened = LanceTable::open(
