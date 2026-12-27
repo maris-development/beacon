@@ -14,11 +14,11 @@ use std::{
 
 use arrow::datatypes::{DataType, Field, Schema};
 use crate::attach::AttachRequest;
+use beacon_catalog::operations::SchemaChange;
 use datafusion::{
     common::{DFSchema, DFSchemaRef, TableReference},
     error::Result,
     logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore},
-    sql::sqlparser::ast::{AlterTableOperation, ObjectName},
 };
 
 pub(crate) use super::functions::show_create_function_arrow_schema;
@@ -79,12 +79,11 @@ impl<T> Hash for Keyed<T> {
     }
 }
 
-/// The `name` + `operations` of an `ALTER TABLE`, carried as an opaque payload
-/// (sqlparser AST does not implement the ordering/hashing the node trait needs).
+/// The table and the changes of an `ALTER TABLE`. [`SchemaChange`] has no order and no hash.
 #[derive(Debug, Clone)]
 pub(crate) struct AlterTableSpec {
-    pub(crate) name: ObjectName,
-    pub(crate) operations: Vec<AlterTableOperation>,
+    pub(crate) table: TableReference,
+    pub(crate) changes: Vec<SchemaChange>,
 }
 
 /// Logical node for `CREATE MATERIALIZED VIEW <name> AS <query>`.
@@ -1270,7 +1269,7 @@ impl UserDefinedLogicalNodeCore for AlterTableNode {
         vec![]
     }
     fn fmt_for_explain(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "AlterTable: name={}", self.spec.payload.name)
+        write!(f, "AlterTable: name={}", self.spec.payload.table)
     }
     fn with_exprs_and_inputs(&self, _exprs: Vec<Expr>, _inputs: Vec<LogicalPlan>) -> Result<Self> {
         Ok(Self {

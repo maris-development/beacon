@@ -23,7 +23,7 @@ CREATE [OR REPLACE] VIEW <view_name> AS
 
 ## `OR REPLACE`
 
-Define an existing view again. You do not drop it first:
+Define an existing view again. You do not drop it first. The statement does not replace a table:
 
 ```sql
 CREATE OR REPLACE VIEW north_atlantic AS

@@ -16,13 +16,11 @@ use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
 use datafusion::{
-    common::TableReference,
     catalog::{Session, TableProvider},
     datasource::{empty::EmptyTable, TableType},
     error::Result as DataFusionResult,
     logical_expr::Expr,
     physical_plan::ExecutionPlan,
-    prelude::SessionContext,
 };
 
 /// An empty, column-less table that holds the configured default-table name
@@ -65,31 +63,4 @@ impl TableProvider for DefaultTablePlaceholder {
     ) -> DataFusionResult<Arc<dyn ExecutionPlan>> {
         self.inner.scan(state, projection, filters, limit).await
     }
-}
-
-/// True when `name` holds nothing but the default-table stand-in.
-pub async fn holds_placeholder(session_ctx: &SessionContext, name: TableReference) -> bool {
-    match session_ctx.table_provider(name).await {
-        Ok(provider) => provider.is::<DefaultTablePlaceholder>(),
-        Err(_) => false,
-    }
-}
-
-/// The reason a `CREATE` statement refuses `name`.
-///
-/// A name the stand-in holds looks free to the user, because no one made that
-/// table. The message therefore names the stand-in and says how to free the name.
-pub async fn already_exists_error(
-    session_ctx: &SessionContext,
-    name: TableReference,
-    subject: &str,
-) -> anyhow::Error {
-    let table = name.table().to_string();
-    if holds_placeholder(session_ctx, name).await {
-        return anyhow::anyhow!(
-            "{subject} '{table}' already exists. Beacon creates it at startup as the default \
-             table. Run `DROP TABLE \"{table}\"` first to take the name."
-        );
-    }
-    anyhow::anyhow!("{subject} '{table}' already exists")
 }

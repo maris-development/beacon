@@ -33,7 +33,7 @@ async fn every_create_statement_refuses_an_unsafe_name() {
                 .to_string();
             // The materialized view name is plain text, so `x.a` reads as schema `x`.
             assert!(
-                message.contains("letters, digits") || message.contains("resolve schema: x"),
+                message.contains("letters, digits") || message.contains("the schema 'x'"),
                 "the error should say which characters are allowed: {statement}: {message}"
             );
         }

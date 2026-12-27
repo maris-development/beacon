@@ -5,7 +5,8 @@
 //! standard DDL/DML nodes for what DataFusion can represent, and
 //! [`LogicalPlan::Extension`] nodes (see `logical` / `physical`) for what it
 //! cannot (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
-//! `DELETE`/`UPDATE`) — then validated (`validate_query_plan`) and executed
+//! `DELETE`/`UPDATE`) — then validated (`validate_query_plan`). A statement that
+//! only changes a catalog calls it ([`run_catalog_statement`]). Each other plan runs
 //! through `create_physical_plan` -> `execute_stream` (the `run_plan` module of
 //! `beacon-core`), with the [`BeaconQueryPlanner`] turning beacon's nodes into
 //! execution plans.
@@ -13,13 +14,15 @@
 //! [`LogicalPlan::Extension`]: datafusion::logical_expr::LogicalPlan::Extension
 
 mod actions;
+mod alter_table;
+mod catalog_statement;
 pub mod comments;
 pub(crate) mod crawler;
 mod definition;
+mod explain;
 pub use beacon_sql_functions as functions;
 mod logical;
 mod lower;
-pub(crate) mod materialized_view;
 mod physical;
 mod plan_facts;
 mod query_planner;
@@ -47,6 +50,8 @@ use beacon_sql_parser::statement::{
 use crate::attach::AttachRequest;
 use crate::table_name::object_name_table_reference;
 
+pub use catalog_statement::{is_catalog_statement, run_catalog_statement};
+pub use explain::plan_writes;
 pub use lower::lower_df_statement;
 pub use plan_facts::{FileLocation, PlanFacts, PlanRead, TableFacts};
 pub use query_planner::BeaconQueryPlanner;

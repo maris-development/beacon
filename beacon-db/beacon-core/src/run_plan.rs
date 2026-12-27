@@ -1,5 +1,5 @@
 //! Runs a lowered plan: the single `create_physical_plan` -> `execute_stream`
-//! pipeline for everything beacon runs.
+//! pipeline for everything beacon runs, except the statements that only call a catalog.
 //!
 //! The planner makes the plan. This module puts the row limit and the CPU
 //! meter around the physical plan, gives each scan the cancel token of the
@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use datafusion::{
-    execution::SendableRecordBatchStream, logical_expr::LogicalPlan, prelude::SessionContext,
+    execution::SendableRecordBatchStream, logical_expr::LogicalPlan,
+    physical_plan::EmptyRecordBatchStream, prelude::SessionContext,
 };
 
 use crate::stream_coalescer::CoalesceSqlStream;
@@ -37,7 +38,7 @@ pub(crate) async fn execute_statement_plan(
 /// The plan is handed back so a caller can register it with a `MetricsTracker`:
 /// per-node metrics are populated as the returned stream drains, so the same
 /// `Arc` read after the stream ends carries the runtime metrics. `None` for
-/// `Statement` plans, which never get a physical plan.
+/// `Statement` plans and for the statements that call a catalog, which never get a physical plan.
 ///
 /// With a `cpu_meter`, every node of the physical plan counts its CPU time
 /// against that meter, and the returned plan is the metered one. With an
@@ -60,21 +61,15 @@ pub(crate) async fn execute_statement_plan_tracked(
     // `execute_logical_plan`. Route them there so the session config actually
     // changes, then drain the (empty) result.
     if matches!(plan, LogicalPlan::Statement(_)) {
-        let schema: arrow::datatypes::SchemaRef = Arc::new(arrow::datatypes::Schema::empty());
         session_ctx
             .execute_logical_plan(plan)
             .await?
             .collect()
             .await?;
-        return Ok((
-            Box::pin(
-                datafusion::physical_plan::stream::RecordBatchStreamAdapter::new(
-                    schema,
-                    futures::stream::empty(),
-                ),
-            ),
-            None,
-        ));
+        return Ok((empty_stream(), None));
+    }
+    if crate::statement_plan::run_catalog_statement(session_ctx, &plan).await? {
+        return Ok((empty_stream(), None));
     }
 
     // The state is a copy of the session state, so the token stays with this query.
@@ -130,6 +125,13 @@ pub(crate) async fn execute_statement_plan_tracked(
     } else {
         Ok((stream, Some(physical_plan)))
     }
+}
+
+/// The result of a statement that gives no rows.
+fn empty_stream() -> SendableRecordBatchStream {
+    Box::pin(EmptyRecordBatchStream::new(Arc::new(
+        arrow::datatypes::Schema::empty(),
+    )))
 }
 
 #[cfg(test)]

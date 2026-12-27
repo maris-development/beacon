@@ -1,125 +1,26 @@
-//! The side effects performed by beacon's DDL/DML execution-plan nodes.
+//! The side effects performed by beacon's DDL/DML execution-plan nodes. The
+//! statements that change one name of a catalog are in [`super::catalog_statement`].
 //!
 //! Each function holds the logic that used to live in the `DFStatementHandler`
 //! match arms; the exec nodes in [`super::physical`] recover the
 //! [`SessionContext`] from the planner's weak cell and call these.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_catalog::attached_catalogs::{beacon_catalog, lock_table_name};
-use beacon_catalog::name_lock::LockedName;
+use beacon_catalog::attached_catalogs::beacon_catalog;
+use beacon_catalog::operations::{CreateIndex, CreateTable};
 use beacon_local_catalog::local_catalog::lance_warehouse;
-use beacon_local_catalog::schema_persistence::is_unloaded_view;
-use beacon_catalog::operations::{CreateIndex, SchemaChange};
-use beacon_datafusion_ext::create_external::single_location;
-use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition, INTERNAL_TABLE_PREFIX};
-use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
-use beacon_object_store::{secrets::secret_store, EncryptedSecret};
-use beacon_sql_databases::{SqlDatabaseTableDefinition, SqlEngine};
+use beacon_object_store::secrets::secret_store;
 use datafusion::{
-    catalog::{TableProvider, TableProviderFactory},
     common::TableReference,
-    datasource::ViewTable,
     execution::{SendableRecordBatchStream, TaskContext},
-    logical_expr::{dml::InsertOp, CreateExternalTable, LogicalPlan},
+    logical_expr::dml::InsertOp,
     physical_plan::{execute_stream, ExecutionPlan},
     prelude::SessionContext,
-    sql::sqlparser::ast::{
-        AlterColumnOperation, AlterTableOperation, ColumnDef as SqlColumnDef, Ident as SqlIdent,
-    },
 };
-use tokio::sync::OwnedMutexGuard;
 
-use super::functions::AlterTypeContextProvider;
-use super::logical::{AlterTableSpec, Mutation};
-use super::materialized_view::delete_tables_prefix;
-use crate::run_to_end::run_to_end;
-
-/// The lock to hold while the comments of `table` change.
-///
-/// A comment change can create `__beacon_comments`, which locks that name. So a statement for an
-/// internal table frees its name first, or both can wait forever.
-fn lock_for_comments(table: &TableReference, lock: LockedName) -> Option<LockedName> {
-    (!table.table().starts_with(INTERNAL_TABLE_PREFIX)).then_some(lock)
-}
-
-/// Drop a managed table, reclaiming its backing storage. Materialized views
-/// persist Parquet under a data prefix; Iceberg tables own metadata+data in the
-/// warehouse.
-pub(crate) async fn drop_table(
-    session: &Arc<SessionContext>,
-    name: &TableReference,
-    if_exists: bool,
-) -> anyhow::Result<()> {
-    let lock = lock_table_name(session, name).await?;
-    if !if_exists && !session.table_exist(name.clone())? {
-        return Err(anyhow::anyhow!("Table '{}' does not exist", name));
-    }
-
-    // Inspect the provider before deregistering so we can reclaim its storage.
-    let provider = session.table_provider(name.clone()).await.ok();
-    run_to_end(drop_locked_table(
-        session.clone(),
-        lock,
-        name.clone(),
-        provider,
-    ))
-    .await
-}
-
-/// Removes the table, its data and its comments. `provider` is the table, when it loads.
-async fn drop_locked_table(
-    session: Arc<SessionContext>,
-    lock: LockedName,
-    name: TableReference,
-    provider: Option<Arc<dyn TableProvider>>,
-) -> anyhow::Result<()> {
-    let materialized_prefix = provider.as_ref().and_then(|provider| {
-        provider
-            .downcast_ref::<MaterializedView>()
-            .map(|mv| mv.base_storage_prefix())
-    });
-    let lance_location = provider.as_ref().and_then(|provider| {
-        provider
-            .downcast_ref::<beacon_lance::LanceTable>()
-            .map(|table| table.definition().location.clone())
-    });
-
-    session.deregister_table(name.clone())?;
-
-    // The file statistics of an external table go with it.
-    let external = provider
-        .as_ref()
-        .and_then(|provider| provider.downcast_ref::<beacon_external_table::ExternalTable>());
-    if let Some(external) = external {
-        if let Err(error) = external.drop_statistics().await {
-            tracing::warn!(
-                table = %name,
-                error = format!("{error:#}"),
-                "the table is dropped, but its file statistics stay"
-            );
-        }
-    }
-
-    if let Some(prefix) = materialized_prefix {
-        delete_tables_prefix(&session, &prefix).await;
-    }
-
-    let deleted = match lance_location {
-        Some(location) => {
-            let warehouse = lance_warehouse(&session)?;
-            beacon_lance::drop_lance_table(&warehouse, &location).await
-        }
-        None => Ok(()),
-    };
-
-    // The table is gone, so its comments go too when the delete of the data fails.
-    let _lock = lock_for_comments(&name, lock);
-    super::comments::remove_dropped(&session, &name).await;
-    deleted
-}
+use super::logical::Mutation;
 
 /// `CREATE [PERSISTENT] SECRET <name> (...)`: register object-store credentials.
 ///
@@ -220,520 +121,43 @@ pub(crate) async fn show_secrets(
     )?)
 }
 
-/// Register a `CREATE EXTERNAL TABLE` via the listing-table factory and persist
-/// it to the catalog.
+/// `CREATE TABLE AS SELECT`: creates a managed table with the columns of `child`, inserts the rows of
+/// `child`, and returns the stream of the row count.
 ///
-/// Errors if a table with `cmd.name` already exists. `IF NOT EXISTS` keeps the
-/// existing table instead, and `OR REPLACE` overwrites it. The guard covers every
-/// `STORED AS` variant below, so no variant replaces a table the user did not drop.
-///
-/// `OR REPLACE` deletes the file statistics of the old table when the new table
-/// keeps none. A new table with statistics takes over the rows of the old one.
-pub(crate) async fn create_external_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    let _lock = lock_table_name(session, &cmd.name).await?;
-    let replaced = if cmd.or_replace {
-        session.table_provider(cmd.name.clone()).await.ok()
-    } else {
-        None
-    };
-    register_external_table(session, cmd).await?;
-
-    let Some(old) = replaced
-        .as_ref()
-        .and_then(|provider| provider.downcast_ref::<beacon_external_table::ExternalTable>())
-    else {
-        return Ok(());
-    };
-    let new = session.table_provider(cmd.name.clone()).await?;
-    let keeps_statistics = new
-        .downcast_ref::<beacon_external_table::ExternalTable>()
-        .is_some_and(|table| table.definition().use_statistics_pruning);
-    if !keeps_statistics {
-        if let Err(error) = old.drop_statistics().await {
-            tracing::warn!(
-                table = %cmd.name,
-                error = format!("{error:#}"),
-                "the table is replaced, but the file statistics of the old table stay"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Builds the table of `cmd` for its `STORED AS` type and registers it.
-async fn register_external_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    if !cmd.or_replace && session.table_exist(cmd.name.clone())? {
-        if cmd.if_not_exists {
-            return Ok(());
-        }
-        return Err(crate::schema_persistence::default_table::already_exists_error(
-            session,
-            cmd.name.clone(),
-            "Table",
-        )
-        .await);
-    }
-    crate::name_rule::check_new_name("Table", cmd.name.table())?;
-
-    // `STORED AS REMOTE` registers a federated table pointing at another Beacon
-    // instance, rather than a listing table over the datasets store.
-    if cmd.file_type.eq_ignore_ascii_case("REMOTE") {
-        return create_remote_table(session, cmd).await;
-    }
-
-    // `STORED AS DELTA` registers a Delta Lake table. A Delta table is a
-    // directory with a `_delta_log` transaction log, not a file glob, so it
-    // bypasses the listing-table factory and uses its own provider.
-    if cmd.file_type.eq_ignore_ascii_case("DELTA") {
-        return create_delta_table(session, cmd).await;
-    }
-
-    // `STORED AS ICEBERG` registers an Apache Iceberg table. Like Delta it is a
-    // directory — a `metadata` directory plus data files — so it bypasses the
-    // listing-table factory and uses its own provider. Beacon reads it; Iceberg
-    // is not a managed-table engine here.
-    if cmd.file_type.eq_ignore_ascii_case("ICEBERG") {
-        return create_iceberg_table(session, cmd).await;
-    }
-
-    // `STORED AS ICECHUNK` registers an Icechunk repository read through the zarr
-    // reader. A repository keeps its metadata in snapshots rather than in listable
-    // `zarr.json` objects, so it bypasses the listing-table factory too.
-    if cmd.file_type.eq_ignore_ascii_case("ICECHUNK") {
-        return create_icechunk_table(session, cmd).await;
-    }
-
-    // `STORED AS ERDDAP` reads a remote ERDDAP dataset over HTTP; LOCATION is the dataset URL.
-    if cmd.file_type.eq_ignore_ascii_case("ERDDAP") {
-        return create_erddap_table(session, cmd).await;
-    }
-
-    // `STORED AS POSTGRES|MYSQL` registers an external database table backed by a
-    // federated connection to the source database, rather than a listing table.
-    if let Some(engine) = SqlEngine::from_stored_as(&cmd.file_type) {
-        return create_sql_db_table(session, cmd, engine).await;
-    }
-
-    let state = session.state();
-    // A `STORED AS` name of a plugin table type goes to the plugin factory.
-    if let Some(installed) = state
-        .config()
-        .get_extension::<beacon_plugin_tables::InstalledTableTypes>()
-    {
-        if let Some(table) =
-            beacon_plugin_tables::create_plugin_table(&state, &installed, cmd).await?
-        {
-            session.register_table(cmd.name.clone(), table)?;
-            return Ok(());
-        }
-    }
-    let factory = state
-        .config()
-        .get_extension::<beacon_external_table::ExternalTableFactory>()
-        .ok_or_else(|| anyhow::anyhow!("Listing-table factory is not registered on the session"))?;
-    let created = factory.create(&state, cmd).await?;
-    session.register_table(cmd.name.clone(), created)?;
-    Ok(())
-}
-
-/// Build and register a federated remote-Beacon table from
-/// `CREATE EXTERNAL TABLE … STORED AS REMOTE LOCATION 'beacon://host:port/table'
-/// OPTIONS ('username' '…', 'password' '…', 'tls' 'true')`.
-async fn create_remote_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    // DataFusion prefixes `OPTIONS` keys without a `.` with `format.`, so look up
-    // both the raw and prefixed forms.
-    let option = |key: &str| {
-        cmd.options
-            .get(key)
-            .or_else(|| cmd.options.get(&format!("format.{key}")))
-            .cloned()
-    };
-
-    let (url, remote_table) = parse_remote_location(single_location(cmd)?, option("tls"))?;
-
-    // Honor an explicit column list if given; otherwise fetch the schema from the
-    // remote when the provider is built.
-    let schema = if cmd.schema.fields().is_empty() {
-        unresolved_schema()
-    } else {
-        Arc::clone(cmd.schema.inner())
-    };
-
-    // No credentials: remote tables connect anonymously (the remote must allow
-    // anonymous Flight SQL access).
-    let definition = RemoteTableDefinition {
-        name: cmd.name.to_string(),
-        url,
-        remote_table,
-        schema,
-    };
-
-    // `build_provider` pins the resolved schema; registration persists table.json.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Parse `beacon://host:port/table` into the tonic endpoint URL and the remote
-/// table name. `OPTIONS ('tls' 'true')` selects `https` over the default `http`.
-fn parse_remote_location(
-    location: &str,
-    tls_option: Option<String>,
-) -> anyhow::Result<(String, String)> {
-    let rest = location
-        .strip_prefix("beacon://")
-        .or_else(|| location.strip_prefix("grpc://"))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "remote table LOCATION must be 'beacon://host:port/table', got '{location}'"
-            )
-        })?;
-
-    let (authority, table) = rest.split_once('/').ok_or_else(|| {
-        anyhow::anyhow!(
-            "remote table LOCATION must include a table name: 'beacon://host:port/table', got '{location}'"
-        )
-    })?;
-
-    anyhow::ensure!(
-        !authority.is_empty(),
-        "remote table LOCATION missing host:port"
-    );
-    anyhow::ensure!(
-        !table.is_empty(),
-        "remote table LOCATION missing table name"
-    );
-
-    let tls = tls_option
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    let scheme = if tls { "https" } else { "http" };
-
-    Ok((format!("{scheme}://{authority}"), table.to_string()))
-}
-
-/// Build and register a Delta Lake table from
-/// `CREATE EXTERNAL TABLE … STORED AS DELTA LOCATION 'datasets://path/to/table'
-/// OPTIONS ('version' '12')`. The Delta table must already exist at the location;
-/// its schema is read from the transaction log.
-async fn create_delta_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    let definition = beacon_delta::DeltaTableDefinition {
-        name: cmd.name.to_string(),
-        location: single_location(cmd)?.to_string(),
-        options: cmd.options.clone(),
-        definition: cmd.definition.clone(),
-    };
-
-    // `build_provider` resolves the schema from the Delta log; registration
-    // persists `table.json` via the TableManager.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Build and register an Apache Iceberg table from
-/// `CREATE EXTERNAL TABLE … STORED AS ICEBERG LOCATION 'datasets://path/to/table'
-/// OPTIONS ('snapshot_id' '3821550127947089060')`. The Iceberg table must already
-/// exist at the location; its schema is read from the table metadata.
-async fn create_iceberg_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    let definition = beacon_iceberg::IcebergTableDefinition {
-        name: cmd.name.to_string(),
-        location: single_location(cmd)?.to_string(),
-        options: cmd.options.clone(),
-        definition: cmd.definition.clone(),
-    };
-
-    // `build_provider` reads the schema from the table metadata; registration
-    // persists `table.json` via the TableManager.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Build and register an Icechunk table from
-/// `CREATE EXTERNAL TABLE … STORED AS ICECHUNK LOCATION 'argo/repo'
-/// OPTIONS ('branch' 'dev')`. The repository must already exist at the location;
-/// its schema is read from the selected version. Reads only.
-async fn create_icechunk_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    let definition = beacon_icechunk::IcechunkTableDefinition {
-        name: cmd.name.to_string(),
-        location: single_location(cmd)?.to_string(),
-        options: cmd.options.clone(),
-        definition: cmd.definition.clone(),
-    };
-
-    // `build_provider` reads the schema from the repository; registration
-    // persists `table.json` via the TableManager.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Build and register an ERDDAP table from
-/// `CREATE EXTERNAL TABLE … STORED AS ERDDAP LOCATION 'https://host/erddap/tabledap/<id>'
-/// OPTIONS ('request_timeout_secs' '600')`. The columns come from the dataset.
-async fn create_erddap_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        cmd.schema.fields().is_empty(),
-        "ERDDAP tables take their columns from the dataset; remove the column list"
-    );
-    let definition = beacon_erddap::ErddapTableDefinition {
-        name: cmd.name.to_string(),
-        location: single_location(cmd)?.to_string(),
-        options: cmd.options.clone(),
-        definition: cmd.definition.clone(),
-        resolved: None,
-    };
-    // `build_provider` reads the dataset info once; the table then persists it pinned.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Build and register an external PostgreSQL/MySQL table from
-/// `CREATE EXTERNAL TABLE … STORED AS POSTGRES LOCATION 'public.orders'
-/// OPTIONS ('host' '…', 'port' '5432', 'user' '…', 'password' '…',
-/// 'database' '…', 'sslmode' 'require')`.
-///
-/// `LOCATION` is the table name on the remote database. The password is
-/// encrypted at rest with the deployment master key (`BEACON_SECRETS_KEY`);
-/// creation fails closed if a password is supplied without a configured key.
-async fn create_sql_db_table(
-    session: &Arc<SessionContext>,
-    cmd: &CreateExternalTable,
-    engine: SqlEngine,
-) -> anyhow::Result<()> {
-    // DataFusion prefixes `OPTIONS` keys without a `.` with `format.`; strip it
-    // so users write plain option names. The password is pulled out separately
-    // so it is never persisted in the plaintext `options` map.
-    let mut options: BTreeMap<String, String> = BTreeMap::new();
-    let mut password: Option<String> = None;
-    for (key, value) in &cmd.options {
-        let key = key.strip_prefix("format.").unwrap_or(key);
-        match key {
-            "password" | "pass" => password = Some(value.clone()),
-            other => {
-                options.insert(other.to_string(), value.clone());
-            }
-        }
-    }
-
-    let remote_table = single_location(cmd)?.to_string();
-    anyhow::ensure!(
-        !remote_table.is_empty(),
-        "{} table LOCATION must be the remote table name, e.g. 'public.orders'",
-        engine.as_str()
-    );
-
-    // Encrypt the password eagerly so the persisted definition holds ciphertext.
-    let secret = match password {
-        Some(password) => {
-            let secrets = secret_store(session)?;
-            let key = secrets.master_key().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Cannot store credentials for '{}': no secrets encryption key is configured \
-                     (set BEACON_SECRETS_KEY to a base64 32-byte key) to enable encrypted \
-                     external-database credentials",
-                    cmd.name
-                )
-            })?;
-            Some(EncryptedSecret::encrypt(&password, key)?)
-        }
-        None => None,
-    };
-
-    // Honor an explicit column list if given; otherwise the schema is resolved
-    // from the database when the provider is built.
-    let schema = if cmd.schema.fields().is_empty() {
-        beacon_sql_databases::unresolved_schema()
-    } else {
-        Arc::clone(cmd.schema.inner())
-    };
-
-    let definition = SqlDatabaseTableDefinition {
-        name: cmd.name.to_string(),
-        engine,
-        remote_table,
-        schema,
-        options,
-        secret,
-    };
-
-    // `build_provider` resolves+pins the schema; registration persists table.json.
-    let provider = definition.build_provider(session.clone()).await?;
-    session.register_table(cmd.name.clone(), provider)?;
-    Ok(())
-}
-
-/// Register a `CREATE VIEW` as a `ViewTable` (re-plans its query on each scan).
-///
-/// Errors if a table or view with `name` already exists. `CREATE OR REPLACE VIEW`
-/// (`or_replace`) swaps it instead.
-pub(crate) async fn create_view(
-    session: &Arc<SessionContext>,
-    name: &TableReference,
-    input: &LogicalPlan,
-    definition: &Option<String>,
-    or_replace: bool,
-) -> anyhow::Result<()> {
-    crate::name_rule::check_new_name("View", name.table())?;
-    let _lock = lock_table_name(session, name).await?;
-    if !or_replace && session.table_exist(name.clone())? {
-        return Err(crate::schema_persistence::default_table::already_exists_error(
-            session,
-            name.clone(),
-            "View",
-        )
-        .await);
-    }
-
-    let table = ViewTable::new(input.clone(), definition.clone());
-    session.register_table(name.clone(), Arc::new(table))?;
-    Ok(())
-}
-
-/// `DROP VIEW [IF EXISTS] <name>`. Refuses a name that holds a table, so it cannot drop data.
-pub(crate) async fn drop_view(
-    session: &Arc<SessionContext>,
-    name: &TableReference,
-    if_exists: bool,
-) -> anyhow::Result<()> {
-    if let Some(catalog) = name.catalog() {
-        // A detached catalog has no view to drop.
-        if if_exists && session.catalog(catalog).is_none() {
-            return Ok(());
-        }
-    }
-    let lock = lock_table_name(session, name).await?;
-    // A view that does not load has no provider to check.
-    if !is_unloaded_view(session, name) {
-        let Ok(provider) = session.table_provider(name.clone()).await else {
-            if if_exists {
-                return Ok(());
-            }
-            anyhow::bail!("View '{name}' does not exist");
-        };
-        if !provider.is::<ViewTable>() {
-            anyhow::bail!("'{name}' is not a view; use DROP TABLE");
-        }
-    }
-    run_to_end(drop_locked_view(session.clone(), lock, name.clone())).await
-}
-
-/// Removes the view and its comments.
-async fn drop_locked_view(
-    session: Arc<SessionContext>,
-    lock: LockedName,
-    name: TableReference,
-) -> anyhow::Result<()> {
-    session.deregister_table(name.clone())?;
-    let _lock = lock_for_comments(&name, lock);
-    super::comments::remove_dropped(&session, &name).await;
-    Ok(())
-}
-
-/// Create a managed table from `child`'s output schema and register it, using
-/// the engine resolved from session/global config (Lance by default, or
-/// Iceberg). For `CREATE TABLE AS SELECT` (`is_ctas`), also populate it from
-/// `child` and return the inserted-row count stream; otherwise return `None`.
-/// `definition` is the statement text that is stored with the table.
-///
-/// The name is locked until the empty table is registered, not during the insert.
-pub(crate) async fn create_table(
+/// `definition` is the statement text that is stored with the table. The name is locked until the
+/// empty table is registered, not during the insert.
+pub(crate) async fn create_table_as(
     session: &Arc<SessionContext>,
     name: &TableReference,
     child: Arc<dyn ExecutionPlan>,
-    is_ctas: bool,
     if_not_exists: bool,
     definition: Option<String>,
 ) -> anyhow::Result<Option<SendableRecordBatchStream>> {
-    let arrow_schema = child.schema();
-    let lock = lock_table_name(session, name).await?;
-    let created = run_to_end(create_empty_table(
-        session.clone(),
-        lock,
-        name.clone(),
-        arrow_schema.clone(),
-        if_not_exists,
+    let schema = child.schema();
+    let request = CreateTable {
+        schema: schema.clone(),
         definition,
-    ))
-    .await?;
-
-    let Some(location) = created else {
+    };
+    let created = beacon_catalog(session, name)
+        .await?
+        .create_table(name, request, if_not_exists)
+        .await?;
+    let Some(table) = created else {
         return Ok(None);
     };
-    if !is_ctas {
-        return Ok(None);
-    }
-    let stream = insert_into(session, name, InsertOp::Append, child).await?;
+    let insert = table
+        .insert_into(&session.state(), child, InsertOp::Append)
+        .await?;
+    let stream = execute_stream(insert, session.task_ctx())?;
+    let Some(lance) = table.downcast_ref::<beacon_lance::LanceTable>() else {
+        return Ok(Some(stream));
+    };
     Ok(Some(build_default_indexes_after(
         stream,
         lance_warehouse(session)?,
-        location,
-        arrow_schema,
+        lance.definition().location.clone(),
+        schema,
     )))
-}
-
-/// Creates and registers an empty managed table, and returns its location.
-///
-/// Returns `None` when the name is in use and `if_not_exists` is set.
-async fn create_empty_table(
-    session: Arc<SessionContext>,
-    _lock: LockedName,
-    name: TableReference,
-    schema: datafusion::arrow::datatypes::SchemaRef,
-    if_not_exists: bool,
-    definition: Option<String>,
-) -> anyhow::Result<Option<String>> {
-    if session.table_exist(name.clone())? {
-        if if_not_exists {
-            return Ok(None);
-        }
-        return Err(crate::schema_persistence::default_table::already_exists_error(
-            &session,
-            name.clone(),
-            "Table",
-        )
-        .await);
-    }
-    crate::name_rule::check_new_name("Table", name.table())?;
-
-    // Beacon-managed tables are Lance. They live in the redb (`db://`) store
-    // alongside their `table.json`, so this works regardless of the datasets
-    // backend (S3 only ever applies to the datasets store).
-    let warehouse = lance_warehouse(&session)?;
-    let namespace = beacon_lance::beacon_namespace();
-    let table =
-        beacon_lance::create_lance_table(warehouse, &namespace, name.table(), &schema)
-            .await?
-            .with_sql_definition(definition);
-    let location = table.definition().location.clone();
-    let provider: Arc<dyn datafusion::catalog::TableProvider> = Arc::new(table);
-
-    // Registration persists the table's `table.json` pointer via the PersistentSchemaProvider.
-    session.register_table(name, provider)?;
-    Ok(Some(location))
 }
 
 /// Run `stream` to completion, then build the table's default indexes.
@@ -832,127 +256,6 @@ pub(crate) async fn replace_table_contents(
     ))
 }
 
-/// Apply `ALTER TABLE` operations to a managed (Lance) table, mapping each to a
-/// native Lance schema change (each its own atomic version), then rebuild the
-/// provider so its cached schema reflects the evolution.
-pub(crate) async fn alter_table(
-    session: &Arc<SessionContext>,
-    spec: &AlterTableSpec,
-) -> anyhow::Result<()> {
-    let table_ref = crate::table_name::object_name_table_reference(&spec.name);
-    let lock = lock_table_name(session, &table_ref).await?;
-
-    let provider = session.table_provider(table_ref.clone()).await?;
-    let definition = provider
-        .downcast_ref::<beacon_lance::LanceTable>()
-        .map(|table| table.definition().clone())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "ALTER TABLE is only supported on managed (Lance) tables, but '{}' is not one",
-                table_ref.table()
-            )
-        })?;
-
-    let mut changes = Vec::new();
-    for operation in &spec.operations {
-        match operation {
-            AlterTableOperation::AddColumn { column_def, .. } => {
-                changes.push(SchemaChange::AddColumn {
-                    name: column_def.name.value.clone(),
-                    data_type: sql_column_type_to_arrow(column_def)?,
-                });
-            }
-            AlterTableOperation::DropColumn { column_names, .. } => {
-                for column_name in column_names {
-                    changes.push(SchemaChange::DropColumn {
-                        name: column_name.value.clone(),
-                    });
-                }
-            }
-            AlterTableOperation::RenameColumn {
-                old_column_name,
-                new_column_name,
-            } => {
-                changes.push(SchemaChange::RenameColumn {
-                    from: old_column_name.value.clone(),
-                    to: new_column_name.value.clone(),
-                });
-            }
-            AlterTableOperation::AlterColumn { column_name, op } => match op {
-                AlterColumnOperation::SetDataType { data_type, .. } => {
-                    let column_def = SqlColumnDef {
-                        name: SqlIdent::new("c"),
-                        data_type: data_type.clone(),
-                        options: Vec::new(),
-                    };
-                    changes.push(SchemaChange::AlterColumnType {
-                        name: column_name.value.clone(),
-                        data_type: sql_column_type_to_arrow(&column_def)?,
-                    });
-                }
-                other => {
-                    return Err(anyhow::anyhow!(
-                        "Unsupported ALTER COLUMN operation: {other}"
-                    ));
-                }
-            },
-            other => {
-                return Err(anyhow::anyhow!(
-                    "Unsupported ALTER TABLE operation: {other}"
-                ));
-            }
-        }
-    }
-
-    // An `INSERT` can hold this lock for a long time, so a cancel stops the wait.
-    let warehouse = lance_warehouse(session)?;
-    let write_lock = warehouse.lock(&definition.location).lock_owned().await;
-    run_to_end(change_locked_table(
-        session.clone(),
-        lock,
-        write_lock,
-        table_ref,
-        definition,
-        changes,
-    ))
-    .await
-}
-
-/// Applies `changes` to the columns of a managed table and to their comments.
-async fn change_locked_table(
-    session: Arc<SessionContext>,
-    lock: LockedName,
-    write_lock: OwnedMutexGuard<()>,
-    table_ref: TableReference,
-    definition: beacon_lance::LanceTableDefinition,
-    changes: Vec<SchemaChange>,
-) -> anyhow::Result<()> {
-    let warehouse = lance_warehouse(&session)?;
-    beacon_lance::alter_table(&warehouse, &definition.location, &changes, write_lock).await?;
-
-    let fresh = definition.build_provider(session.clone()).await?;
-    session.register_table(table_ref.clone(), fresh)?;
-
-    let mut comment_changes = Vec::new();
-    for change in changes {
-        match change {
-            SchemaChange::RenameColumn { from, to } => {
-                comment_changes.push(super::comments::Change::Rename { from, to });
-            }
-            SchemaChange::DropColumn { name } => {
-                comment_changes.push(super::comments::Change::Set(Some(name), None));
-            }
-            _ => {}
-        }
-    }
-    let _lock = lock_for_comments(&table_ref, lock);
-    super::comments::change(&session, &table_ref, &comment_changes)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("the schema change is applied, but the comment update failed: {error}")
-        })
-}
-
 /// `CREATE INDEX [<name>] ON <table> (<column>) [USING <type>]`. `name` defaults to
 /// `<table>_<column>_idx`.
 pub(crate) async fn create_index(
@@ -973,7 +276,6 @@ pub(crate) async fn create_index(
     };
     beacon_catalog(session, table)
         .await?
-        .operations()
         .create_index(table, index)
         .await
 }
@@ -986,7 +288,6 @@ pub(crate) async fn drop_index(
 ) -> anyhow::Result<()> {
     beacon_catalog(session, table)
         .await?
-        .operations()
         .drop_index(table, name)
         .await
 }
@@ -998,7 +299,6 @@ pub(crate) async fn list_indexes(
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
     let indices = beacon_catalog(session, table)
         .await?
-        .operations()
         .list_indexes(table)
         .await?;
 
@@ -1124,7 +424,6 @@ pub(crate) async fn compact_table(
 
     let report = beacon_catalog(session, table)
         .await?
-        .operations()
         .compact_table(table, options)
         .await?;
 
@@ -1140,117 +439,4 @@ pub(crate) async fn compact_table(
         ],
     )?;
     Ok(batch)
-}
-
-/// Convert a SQL column definition's type to an Arrow type, reusing
-/// DataFusion's full type support (no catalog access is needed).
-fn sql_column_type_to_arrow(
-    column_def: &SqlColumnDef,
-) -> anyhow::Result<arrow::datatypes::DataType> {
-    let provider = AlterTypeContextProvider::default();
-    let planner = datafusion::sql::planner::SqlToRel::new(&provider);
-    let schema = planner
-        .build_schema(vec![column_def.clone()])
-        .map_err(|error| anyhow::anyhow!("Unsupported column type: {error}"))?;
-    Ok(schema.field(0).data_type().clone())
-}
-
-#[cfg(test)]
-mod remote_location_tests {
-    use super::parse_remote_location;
-
-    #[test]
-    fn parses_beacon_scheme_into_http_endpoint_and_table() {
-        let (url, table) = parse_remote_location("beacon://host:50051/obs", None).unwrap();
-        assert_eq!(url, "http://host:50051");
-        assert_eq!(table, "obs");
-    }
-
-    #[test]
-    fn tls_option_selects_https() {
-        let (url, _) =
-            parse_remote_location("beacon://host:50051/obs", Some("true".to_string())).unwrap();
-        assert_eq!(url, "https://host:50051");
-    }
-
-    #[test]
-    fn rejects_missing_scheme_or_table() {
-        assert!(parse_remote_location("host:50051/obs", None).is_err());
-        assert!(parse_remote_location("beacon://host:50051", None).is_err());
-    }
-}
-
-#[cfg(test)]
-mod column_type_tests {
-    use super::sql_column_type_to_arrow;
-
-    use arrow::datatypes::{DataType, TimeUnit};
-    use datafusion::sql::sqlparser::{
-        ast::ColumnDef, dialect::GenericDialect, parser::Parser as SqlParser,
-    };
-
-    /// Parse the type of `ALTER TABLE t ADD COLUMN <column_def>` and convert it,
-    /// so the tests go through the same AST the DDL path produces.
-    fn arrow_type(column_def: &str) -> anyhow::Result<DataType> {
-        let mut parser = SqlParser::new(&GenericDialect {})
-            .try_with_sql(column_def)
-            .unwrap();
-        let column_def: ColumnDef = parser.parse_column_def().unwrap();
-        sql_column_type_to_arrow(&column_def)
-    }
-
-    /// `ALTER TABLE ... ADD COLUMN` maps SQL types through DataFusion's full type
-    /// support. The mapping is what the managed table's new column is created
-    /// with, so a wrong type here silently produces an unwritable column.
-    #[test]
-    fn maps_common_sql_types_to_arrow() {
-        assert_eq!(arrow_type("c INT").unwrap(), DataType::Int32);
-        assert_eq!(arrow_type("c BIGINT").unwrap(), DataType::Int64);
-        assert_eq!(arrow_type("c DOUBLE").unwrap(), DataType::Float64);
-        assert_eq!(arrow_type("c REAL").unwrap(), DataType::Float32);
-        assert_eq!(arrow_type("c BOOLEAN").unwrap(), DataType::Boolean);
-        assert_eq!(
-            arrow_type("c TIMESTAMP").unwrap(),
-            DataType::Timestamp(TimeUnit::Nanosecond, None)
-        );
-    }
-
-    /// String columns are the ones an `ALTER TABLE ADD COLUMN` most often adds;
-    /// every SQL spelling must land on a string type (and the same one), so a
-    /// later `INSERT` of a string value is not rejected on a type mismatch.
-    #[test]
-    fn every_string_spelling_maps_to_the_same_string_type() {
-        let varchar = arrow_type("c VARCHAR").unwrap();
-        assert!(
-            matches!(varchar, DataType::Utf8 | DataType::Utf8View),
-            "VARCHAR mapped to {varchar:?}"
-        );
-        assert_eq!(arrow_type("c TEXT").unwrap(), varchar);
-        assert_eq!(arrow_type("c STRING").unwrap(), varchar);
-        assert_eq!(arrow_type("c VARCHAR(32)").unwrap(), varchar);
-    }
-
-    /// A type DataFusion cannot represent must be reported as an unsupported
-    /// column type, not silently mapped to a fallback that loses the user's intent.
-    #[test]
-    fn unsupported_types_are_rejected() {
-        let error = arrow_type("c GEOMETRY").expect_err("GEOMETRY has no Arrow mapping");
-        assert!(
-            error.to_string().contains("Unsupported column type"),
-            "unexpected error: {error}"
-        );
-    }
-
-    /// The conversion never resolves a table, so it must work with the minimal
-    /// context provider — a type conversion that reached for the catalog would
-    /// fail here rather than in production.
-    #[test]
-    fn conversion_does_not_touch_the_catalog() {
-        use datafusion::sql::planner::ContextProvider;
-        let provider = super::AlterTypeContextProvider::default();
-        assert!(provider
-            .get_table_source(datafusion::common::TableReference::bare("t"))
-            .is_err());
-        assert!(arrow_type("c INT").is_ok());
-    }
 }

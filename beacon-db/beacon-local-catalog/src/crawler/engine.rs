@@ -5,22 +5,22 @@
 //!   per-format classification,
 //! - [`ExternalTableDefinition::build_provider`] for schema inference + partition
 //!   validation (the same code path used when loading persisted tables),
-//! - `SessionContext::register_table` (backed by `PersistentSchemaProvider`) for
-//!   registration + `table.json` persistence.
+//! - `BeaconCatalog::register_crawled_table` for the owner check, the registration
+//!   and the `table.json` persistence.
 //!
-//! The only crawler-specific behaviour is grouping (`super::discovery`) and an
-//! ownership guard so a crawl never overwrites a hand-created table.
+//! The only crawler-specific behaviour is grouping (`super::discovery`).
 
 use std::{collections::HashMap, sync::Arc};
 
 use arrow::datatypes::Schema;
-use beacon_catalog::attached_catalogs::lock_table_name;
+use beacon_catalog::attached_catalogs::beacon_catalog;
+use beacon_catalog::operations::CrawledTable;
 use beacon_datafusion_ext::format_ext::FileFormatFactoryExt;
 use beacon_datafusion_ext::listing_factory::ListingFactory;
 use beacon_datafusion_ext::table_ext::TableDefinition;
 use beacon_external_table::definition::USE_STATISTICS_PRUNING_OPTION;
-use beacon_external_table::{bool_table_option, ExternalTable, ExternalTableDefinition};
-use datafusion::{catalog::TableProvider, prelude::SessionContext};
+use beacon_external_table::{bool_table_option, ExternalTableDefinition};
+use datafusion::{common::TableReference, prelude::SessionContext};
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
@@ -119,29 +119,8 @@ impl CrawlEngine {
 
         // 3. Build + register each candidate. Directory tables follow the file groups.
         for (index, name) in names.into_iter().enumerate() {
-            // The lock covers the check of the owner and the registration.
-            let _lock = lock_table_name(&session_ctx, &name.as_str().into()).await?;
-            // Ownership guard: only (re)write tables this crawler owns.
-            let is_update = session_ctx.table_exist(name.as_str())?;
-            if is_update {
-                let owned = match session_ctx.table_provider(name.as_str()).await {
-                    Ok(provider) => crawler_owner(provider.as_ref()).as_ref() == Some(&def.name),
-                    // A stored view that does not load gives an error.
-                    Err(_) => false,
-                };
-                if !owned {
-                    tracing::debug!(
-                        "crawler '{}' skipping '{}' (not crawler-owned)",
-                        def.name,
-                        name
-                    );
-                    report.skipped.push(name);
-                    continue;
-                }
-            }
-
             let owner = (CRAWLER_OWNER_OPTION.to_string(), def.name.clone());
-            let table_def: Box<dyn TableDefinition> = match candidates.get(index) {
+            let table_def: Arc<dyn TableDefinition> = match candidates.get(index) {
                 Some(cand) => {
                     let mut options = def.options.clone();
                     options.insert(owner.0, owner.1);
@@ -153,7 +132,7 @@ impl CrawlEngine {
                                 continue;
                             }
                         };
-                    Box::new(ExternalTableDefinition {
+                    Arc::new(ExternalTableDefinition {
                         name: name.clone(),
                         location: cand.location(),
                         extra_locations: Vec::new(),
@@ -180,20 +159,23 @@ impl CrawlEngine {
                 }
             };
 
-            // build_provider infers schema and validates partitions; failures are
-            // per-table and must not abort the whole crawl.
-            let provider = match table_def.build_provider(session_ctx.clone()).await {
-                Ok(provider) => provider,
-                Err(error) => {
-                    report.failed.push((name, error.to_string()));
-                    continue;
+            // A failure is for one table, and must not stop the whole crawl.
+            let table = TableReference::from(name.as_str());
+            let catalog = beacon_catalog(&session_ctx, &table).await?;
+            match catalog
+                .register_crawled_table(&table, &def.name, table_def)
+                .await
+            {
+                Ok(CrawledTable::Created) => report.created.push(name),
+                Ok(CrawledTable::Updated) => report.updated.push(name),
+                Ok(CrawledTable::NotOwned) => {
+                    tracing::debug!(
+                        "crawler '{}' skipping '{}' (not crawler-owned)",
+                        def.name,
+                        name
+                    );
+                    report.skipped.push(name);
                 }
-            };
-
-            // register_table (via PersistentSchemaProvider) persists table.json.
-            match session_ctx.register_table(name.as_str(), provider) {
-                Ok(_) if is_update => report.updated.push(name),
-                Ok(_) => report.created.push(name),
                 Err(error) => report.failed.push((name, error.to_string())),
             }
         }
@@ -229,35 +211,20 @@ async fn object_paths(session_ctx: &SessionContext, pattern: &str) -> anyhow::Re
         .collect())
 }
 
-/// The crawler that registered `provider`, when a crawler did.
-fn crawler_owner(provider: &dyn TableProvider) -> Option<String> {
-    if let Some(external) = provider.downcast_ref::<ExternalTable>() {
-        return external.definition().options.get(CRAWLER_OWNER_OPTION).cloned();
-    }
-    let options = if let Some(delta) = provider.downcast_ref::<beacon_delta::BeaconDeltaTable>() {
-        &delta.definition().options
-    } else if let Some(iceberg) = provider.downcast_ref::<beacon_iceberg::BeaconIcebergTable>() {
-        &iceberg.definition().options
-    } else {
-        return None;
-    };
-    options.get(CRAWLER_OWNER_OPTION).cloned()
-}
-
 /// The table definition of a Delta or Iceberg directory, registered as `name`.
 fn directory_table_definition(
     table: &DirectoryTable,
     name: &str,
     options: HashMap<String, String>,
-) -> Box<dyn TableDefinition> {
+) -> Arc<dyn TableDefinition> {
     match table.format {
-        DirectoryFormat::Delta => Box::new(beacon_delta::DeltaTableDefinition {
+        DirectoryFormat::Delta => Arc::new(beacon_delta::DeltaTableDefinition {
             name: name.to_string(),
             location: table.base.clone(),
             options,
             definition: None,
         }),
-        DirectoryFormat::Iceberg => Box::new(beacon_iceberg::IcebergTableDefinition {
+        DirectoryFormat::Iceberg => Arc::new(beacon_iceberg::IcebergTableDefinition {
             name: name.to_string(),
             location: table.base.clone(),
             options,

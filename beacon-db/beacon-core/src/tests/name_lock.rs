@@ -2,9 +2,8 @@
 
 use std::time::Duration;
 
-use beacon_catalog::attached_catalogs::lock_table_name;
 use beacon_local_catalog::local_catalog::lance_warehouse;
-use beacon_local_catalog::table_name::table_reference;
+use tokio::sync::OwnedMutexGuard;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -14,6 +13,9 @@ use crate::runtime::Runtime;
 
 /// A deadline that only a statement that waits forever reaches.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The time for a statement to reach its lock.
+const WAIT: Duration = Duration::from_millis(300);
 
 /// Runs all `statements` at the same time, and returns the number that succeeds.
 async fn successes(rt: &TestRt, statements: &[&'static str]) -> usize {
@@ -30,18 +32,43 @@ async fn successes(rt: &TestRt, statements: &[&'static str]) -> usize {
     count
 }
 
+/// Keeps the name `table` locked until the caller drops the result.
+///
+/// An `ALTER TABLE` has the name while it waits for the write lock, which an `INSERT` can hold.
+async fn hold_name(rt: &TestRt, table: &str) -> OwnedMutexGuard<()> {
+    let uri = format!("db:///lance/beacon/{table}.lance");
+    let write_lock = lance_warehouse(&rt.runtime.session_ctx).unwrap().lock(&uri);
+    let guard = write_lock.lock_owned().await;
+    let runtime = rt.runtime.clone();
+    let alter = format!("ALTER TABLE {table} ADD COLUMN held BIGINT");
+    tokio::spawn(async move { try_sql(&runtime, &alter).await });
+    tokio::time::sleep(WAIT).await;
+    guard
+}
+
+/// The running queries with the text `sql`.
+fn running(runtime: &Runtime, sql: &str) -> Vec<uuid::Uuid> {
+    let mut found = Vec::new();
+    for query in runtime.running_queries() {
+        if query.query.to_string().contains(sql) {
+            found.push(query.query_id);
+        }
+    }
+    found
+}
+
 /// Starts `sql`, and cancels it as an admin `delay` after it is in the query list.
 ///
 /// Returns whether the user gets "query cancelled".
 async fn cancel_after(runtime: &Runtime, sql: &'static str, delay: Duration) -> bool {
     let started = runtime.clone();
     let task = tokio::spawn(async move { try_sql(&started, sql).await });
-    while runtime.running_queries().is_empty() && !task.is_finished() {
+    while running(runtime, sql).is_empty() && !task.is_finished() {
         tokio::task::yield_now().await;
     }
     tokio::time::sleep(delay).await;
-    for query in runtime.running_queries() {
-        runtime.cancel_query(query.query_id);
+    for query in running(runtime, sql) {
+        runtime.cancel_query(query);
     }
     let result = timeout(DEADLINE, task).await.expect("the statement ends");
     match result.unwrap() {
@@ -59,22 +86,19 @@ async fn each_statement_waits_for_the_lock_of_its_name() {
     run_sql(&rt.runtime, "CREATE TABLE obs (id BIGINT)").await;
     run_sql(&rt.runtime, "CREATE CRAWLER c ON 'obs/'").await;
 
-    let _lock = lock_table_name(&rt.runtime.session_ctx, &table_reference("obs"))
-        .await
-        .unwrap();
+    let _held = hold_name(&rt, "obs").await;
     for sql in [
         "CREATE TABLE obs (id BIGINT)",
         "CREATE TABLE beacon.public.obs AS SELECT 1 AS id",
         "CREATE EXTERNAL TABLE obs STORED AS CSV LOCATION 'obs/'",
         "CREATE VIEW obs AS SELECT 1 AS id",
         "CREATE MATERIALIZED VIEW obs AS SELECT 1 AS id",
-        "ALTER TABLE obs ADD COLUMN depth DOUBLE",
         "REFRESH obs",
         "RUN CRAWLER c",
         "DROP VIEW obs",
         "DROP TABLE public.obs",
     ] {
-        let result = timeout(Duration::from_millis(300), try_sql(&rt.runtime, sql)).await;
+        let result = timeout(WAIT, try_sql(&rt.runtime, sql)).await;
         assert!(result.is_err(), "{sql} does not wait: {result:?}");
     }
     run_sql(&rt.runtime, "CREATE TABLE other (id BIGINT)").await;
@@ -142,26 +166,27 @@ async fn a_cancelled_drop_completes_or_does_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_statement_that_is_cancelled_during_its_wait_does_nothing() {
     let rt = test_runtime().await;
-    let session = &rt.runtime.session_ctx;
-    let wait = Duration::from_millis(300);
     run_sql(&rt.runtime, "CREATE TABLE a (id BIGINT)").await;
 
-    let lock = lock_table_name(session, &table_reference("a"))
-        .await
-        .unwrap();
-    assert!(cancel_after(&rt.runtime, "DROP TABLE a", wait).await);
-    drop(lock);
-
-    // An `INSERT` holds this lock.
-    let write_lock = lance_warehouse(session)
-        .unwrap()
-        .lock("db:///lance/beacon/a.lance");
-    let write_guard = write_lock.lock().await;
-    assert!(cancel_after(&rt.runtime, "ALTER TABLE a ADD COLUMN b BIGINT", wait).await);
-    drop(write_guard);
-    run_sql(&rt.runtime, "ALTER TABLE a ADD COLUMN b DOUBLE").await;
+    let held = hold_name(&rt, "a").await;
+    assert!(cancel_after(&rt.runtime, "DROP TABLE a", WAIT).await);
+    drop(held);
 
     // The lock is free, so a `DROP` that still waits runs before this one.
     let error = sql_error(&rt.runtime, "CREATE TABLE a (id BIGINT)").await;
     assert!(error.contains("already exists"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alter_that_is_cancelled_during_its_wait_does_nothing() {
+    let rt = test_runtime().await;
+    run_sql(&rt.runtime, "CREATE TABLE a (id BIGINT)").await;
+
+    let write_lock = lance_warehouse(&rt.runtime.session_ctx)
+        .unwrap()
+        .lock("db:///lance/beacon/a.lance");
+    let write_guard = write_lock.lock().await;
+    assert!(cancel_after(&rt.runtime, "ALTER TABLE a ADD COLUMN b BIGINT", WAIT).await);
+    drop(write_guard);
+    run_sql(&rt.runtime, "ALTER TABLE a ADD COLUMN b DOUBLE").await;
 }

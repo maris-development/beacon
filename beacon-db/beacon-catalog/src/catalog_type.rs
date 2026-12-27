@@ -14,7 +14,8 @@ use datafusion::catalog::CatalogProvider;
 use datafusion::prelude::SessionContext;
 use serde::{Deserialize, Serialize};
 
-use crate::operations::{BeaconCatalog, CatalogOperations};
+use crate::catalog::BeaconCatalog;
+use crate::operations::CatalogOperations;
 
 /// The secret values of a catalog by name, such as `token`. `Debug` shows only the names.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Hash, Serialize, Deserialize)]

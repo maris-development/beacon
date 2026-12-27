@@ -9,11 +9,8 @@ pub mod crawler_table;
 mod definition_table;
 mod internal_sql;
 pub mod migrations;
-mod run_to_end;
 pub mod statement_plan;
 
-use beacon_catalog::{attached_catalogs, name_rule};
-use beacon_local_catalog::{
-    crawler, metadata_names, schema_persistence, secret_persistence, table_name,
-};
+use beacon_catalog::attached_catalogs;
+use beacon_local_catalog::{crawler, metadata_names, secret_persistence, table_name};
 use beacon_plugin_loader::plugins;

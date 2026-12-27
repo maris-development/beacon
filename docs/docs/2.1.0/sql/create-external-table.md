@@ -138,7 +138,8 @@ LOCATION 'cruises/**/*.nc'
 
 ## `OR REPLACE`
 
-Beacon replaces the definition of the table that has this name:
+Beacon replaces the definition of the external table that has this name. The statement does not
+replace a view, a materialized view or a table that `CREATE TABLE` made:
 
 ```sql
 CREATE OR REPLACE EXTERNAL TABLE cruises

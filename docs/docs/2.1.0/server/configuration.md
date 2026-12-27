@@ -116,8 +116,8 @@ A `CREATE` on a name that a table holds fails, the stand-in included. This cover
 `CREATE MATERIALIZED VIEW`. The error names the stand-in and tells you to drop it.
 
 Three forms take a name that a table holds. `CREATE EXTERNAL TABLE IF NOT EXISTS`
-keeps the table and reports success. `CREATE OR REPLACE EXTERNAL TABLE` and
-`CREATE OR REPLACE VIEW` overwrite it.
+keeps the table and reports success. `CREATE OR REPLACE EXTERNAL TABLE` replaces the
+stand-in or an external table. `CREATE OR REPLACE VIEW` replaces the stand-in or a view.
 
 ### SQL result-stream coalescing
 

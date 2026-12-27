@@ -310,17 +310,17 @@ impl Runtime {
         validator
             .validate(&PlanFacts::new(&plan, &self.session_ctx))
             .await?;
-        // A read-only database refuses anything that would mutate it. `plan_produces_result_set`
+        // A read-only database refuses anything that would mutate it. `plan_writes`
         // is the read/write discriminator: reads (SELECT, VALUES, `SHOW …`) produce rows; every
         // write (DDL/DML/COPY/SET and beacon's side-effecting extension statements, e.g. `ATTACH`,
         // `CREATE SECRET`) reports an empty schema.
-        if self.read_only && !crate::statement_plan::plan_produces_result_set(&plan) {
+        if self.read_only && crate::statement_plan::plan_writes(&plan) {
             anyhow::bail!(
                 "this database was opened read-only; writes are not permitted on this connection"
             );
         }
 
-        if !crate::statement_plan::plan_produces_result_set(&plan) {
+        if crate::statement_plan::plan_writes(&plan) {
             // A lost connection must not leave a write half applied.
             live.set_outlives_caller();
         }
@@ -667,7 +667,8 @@ impl Runtime {
     ///
     /// Unlike `explain_query` this **executes** the plan to completion to
     /// populate the metrics, so `validator` decides as it does for `run_query`.
-    /// A permitted DDL or DML statement runs with its side effects. A read-only
+    /// A permitted `INSERT`, `UPDATE`, `DELETE` or `CREATE TABLE AS` runs with its side effects. A
+    /// statement that only calls a catalog, such as `DROP TABLE`, has no plan. A read-only
     /// runtime therefore refuses anything that does not produce a result set,
     /// exactly as `run_query` does.
     ///
@@ -724,12 +725,16 @@ impl Runtime {
         validator
             .validate(&PlanFacts::new(&plan, &self.session_ctx))
             .await?;
-        if self.read_only && !crate::statement_plan::plan_produces_result_set(&plan) {
+        if self.read_only && crate::statement_plan::plan_writes(&plan) {
             anyhow::bail!(
                 "this database was opened read-only; writes are not permitted on this connection"
             );
         }
-        if !crate::statement_plan::plan_produces_result_set(&plan) {
+        anyhow::ensure!(
+            !crate::statement_plan::is_catalog_statement(&plan),
+            "this statement has no plan to explain"
+        );
+        if crate::statement_plan::plan_writes(&plan) {
             // A lost connection must not leave a write half applied.
             live.set_outlives_caller();
         }

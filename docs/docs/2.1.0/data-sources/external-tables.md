@@ -237,7 +237,7 @@ NetCDF, HDF5, TIFF and Zarr tables do not support `PARTITIONED BY`. See
 
 ## Change or remove a table
 
-- `CREATE OR REPLACE EXTERNAL TABLE` replaces the definition of a table.
+- `CREATE OR REPLACE EXTERNAL TABLE` replaces the definition of an external table.
 - `REFRESH cruises` lists the files again and infers the schema again. See
   [`REFRESH`](/docs/2.1.0/sql/create-external-table#refresh).
 - `DROP TABLE cruises` removes the table from the catalog. Beacon does **not** delete the files. See

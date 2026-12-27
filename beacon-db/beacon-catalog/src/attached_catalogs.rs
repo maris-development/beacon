@@ -1,4 +1,4 @@
-//! The catalogs of the session: attach, detach, list, and find the operations of one.
+//! The catalogs of the session: attach, detach, list, and find one by its name.
 //!
 //! An attached catalog is each catalog of the session except the default one.
 
@@ -9,9 +9,8 @@ use datafusion::catalog::{CatalogProvider, CatalogProviderList, MemoryCatalogPro
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;
 
-use crate::name_lock::LockedName;
+use crate::catalog::BeaconCatalog;
 use crate::name_rule::check_new_name;
-use crate::operations::BeaconCatalog;
 use crate::stored_catalog::StoredCatalog;
 
 /// Runs each change of the attached catalogs and of their rows one by one.
@@ -164,18 +163,6 @@ pub async fn beacon_catalog(
         Some(catalog) => Ok(catalog.clone()),
         None => anyhow::bail!("the catalog '{name}' does not support this statement"),
     }
-}
-
-/// Waits until no other statement changes `table`, and locks its name in its catalog.
-///
-/// # Errors
-///
-/// Returns the errors of [`beacon_catalog`].
-pub async fn lock_table_name(
-    session: &SessionContext,
-    table: &TableReference,
-) -> anyhow::Result<LockedName> {
-    Ok(beacon_catalog(session, table).await?.lock(table).await)
 }
 
 /// The names of the attached catalogs, sorted.

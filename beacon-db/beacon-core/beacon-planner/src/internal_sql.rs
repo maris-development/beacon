@@ -9,7 +9,7 @@ use datafusion::prelude::SessionContext;
 use futures::future::BoxFuture;
 
 use crate::attached_catalogs::default_catalog;
-use crate::statement_plan::{plan_sql, PlanSqlOptions};
+use crate::statement_plan::{plan_sql, run_catalog_statement, PlanSqlOptions};
 
 /// Fixed, because `SET datafusion.catalog.default_schema` must not hide the tables.
 const INTERNAL_SCHEMA: &str = "public";
@@ -23,6 +23,9 @@ pub(crate) fn run(
 ) -> BoxFuture<'_, anyhow::Result<Vec<RecordBatch>>> {
     Box::pin(async move {
         let plan = plan_sql(session, &sql, &PlanSqlOptions::default()).await?;
+        if run_catalog_statement(session, &plan).await? {
+            return Ok(Vec::new());
+        }
         let plan = session.state().create_physical_plan(&plan).await?;
         Ok(collect(plan, session.task_ctx()).await?)
     })

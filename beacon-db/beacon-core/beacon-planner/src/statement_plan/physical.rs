@@ -14,7 +14,7 @@ use datafusion::{
     common::{tree_node::TreeNodeRecursion, TableReference},
     error::{DataFusionError, Result},
     execution::{SendableRecordBatchStream, TaskContext},
-    logical_expr::{dml::InsertOp, CreateExternalTable, LogicalPlan},
+    logical_expr::dml::InsertOp,
     physical_expr::EquivalenceProperties,
     physical_plan::{
         execution_plan::{Boundedness, EmissionType},
@@ -31,10 +31,10 @@ use super::{
         analyze_files_arrow_schema, compact_table_arrow_schema, count_arrow_schema,
         run_crawler_arrow_schema, show_crawlers_arrow_schema, show_create_function_arrow_schema,
         show_create_table_arrow_schema,
-        show_indexes_arrow_schema, show_secrets_arrow_schema, AlterTableSpec, CommentTarget,
+        show_indexes_arrow_schema, show_secrets_arrow_schema, CommentTarget,
         Mutation,
     },
-    materialized_view, SessionCell,
+    SessionCell,
 };
 use super::comments;
 use crate::attach::{self, AttachRequest};
@@ -120,151 +120,6 @@ where
     Box::pin(RecordBatchStreamAdapter::new(schema, stream))
 }
 
-/// Physical node for `CREATE MATERIALIZED VIEW`.
-#[derive(Debug)]
-pub(crate) struct CreateMaterializedViewExec {
-    view_name: String,
-    query_sql: String,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl CreateMaterializedViewExec {
-    pub(crate) fn new(view_name: String, query_sql: String, session: SessionCell) -> Self {
-        Self {
-            view_name,
-            query_sql,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-}
-
-impl DisplayAs for CreateMaterializedViewExec {
-    fn fmt_as(&self, t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match t {
-            DisplayFormatType::Default | DisplayFormatType::Verbose => {
-                write!(f, "CreateMaterializedViewExec: name={}", self.view_name)
-            }
-            DisplayFormatType::TreeRender => write!(f, "CreateMaterializedViewExec"),
-        }
-    }
-}
-
-impl ExecutionPlan for CreateMaterializedViewExec {
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
-    ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
-    }
-
-    fn name(&self) -> &str {
-        "CreateMaterializedViewExec"
-    }
-
-    fn properties(&self) -> &Arc<PlanProperties> {
-        &self.cache
-    }
-
-    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![]
-    }
-
-    fn with_new_children(
-        self: Arc<Self>,
-        _children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        Ok(self)
-    }
-
-    fn execute(
-        &self,
-        _partition: usize,
-        _context: Arc<TaskContext>,
-    ) -> Result<SendableRecordBatchStream> {
-        let session = upgrade_session(&self.session)?;
-        let view_name = self.view_name.clone();
-        let query_sql = self.query_sql.clone();
-        Ok(side_effect_stream(async move {
-            materialized_view::create_materialized_view(&session, &view_name, &query_sql)
-                .await
-                .map_err(|error| DataFusionError::External(error.into()))
-        }))
-    }
-}
-
-/// Physical node for `REFRESH [TABLE] <name>`.
-#[derive(Debug)]
-pub(crate) struct RefreshExec {
-    name: String,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl RefreshExec {
-    pub(crate) fn new(name: String, session: SessionCell) -> Self {
-        Self {
-            name,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-}
-
-impl DisplayAs for RefreshExec {
-    fn fmt_as(&self, t: DisplayFormatType, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match t {
-            DisplayFormatType::Default | DisplayFormatType::Verbose => {
-                write!(f, "RefreshExec: name={}", self.name)
-            }
-            DisplayFormatType::TreeRender => write!(f, "RefreshExec"),
-        }
-    }
-}
-
-impl ExecutionPlan for RefreshExec {
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
-    ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
-    }
-
-    fn name(&self) -> &str {
-        "RefreshExec"
-    }
-
-    fn properties(&self) -> &Arc<PlanProperties> {
-        &self.cache
-    }
-
-    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        vec![]
-    }
-
-    fn with_new_children(
-        self: Arc<Self>,
-        _children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        Ok(self)
-    }
-
-    fn execute(
-        &self,
-        _partition: usize,
-        _context: Arc<TaskContext>,
-    ) -> Result<SendableRecordBatchStream> {
-        let session = upgrade_session(&self.session)?;
-        let name = self.name.clone();
-        Ok(side_effect_stream(async move {
-            materialized_view::refresh_table(&session, &name)
-                .await
-                .map_err(|error| DataFusionError::External(error.into()))
-        }))
-    }
-}
-
 /// Macro for the boilerplate of a childless, empty-output side-effect exec.
 macro_rules! side_effect_exec {
     ($exec:ident, $display:literal, $body:expr) => {
@@ -315,75 +170,6 @@ macro_rules! side_effect_exec {
         }
     };
 }
-
-/// Physical node for `DROP TABLE`.
-#[derive(Debug)]
-pub(crate) struct DropTableExec {
-    name: TableReference,
-    if_exists: bool,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl DropTableExec {
-    pub(crate) fn new(name: TableReference, if_exists: bool, session: SessionCell) -> Self {
-        Self {
-            name,
-            if_exists,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-    fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "DropTableExec: name={}", self.name)
-    }
-}
-
-side_effect_exec!(DropTableExec, "DropTableExec", |exec: &DropTableExec| {
-    let session = upgrade_session(&exec.session)?;
-    let name = exec.name.clone();
-    let if_exists = exec.if_exists;
-    Ok(side_effect_stream(async move {
-        actions::drop_table(&session, &name, if_exists)
-            .await
-            .map_err(to_df_err)
-    }))
-});
-
-/// Physical node for `CREATE EXTERNAL TABLE`.
-#[derive(Debug)]
-pub(crate) struct CreateExternalTableExec {
-    cmd: CreateExternalTable,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl CreateExternalTableExec {
-    pub(crate) fn new(cmd: CreateExternalTable, session: SessionCell) -> Self {
-        Self {
-            cmd,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-    fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CreateExternalTableExec: name={}", self.cmd.name)
-    }
-}
-
-side_effect_exec!(
-    CreateExternalTableExec,
-    "CreateExternalTableExec",
-    |exec: &CreateExternalTableExec| {
-        let session = upgrade_session(&exec.session)?;
-        let cmd = exec.cmd.clone();
-        Ok(side_effect_stream(async move {
-            actions::create_external_table(&session, &cmd)
-                .await
-                .map_err(to_df_err)
-        }))
-    }
-);
 
 /// Physical node for `ATTACH '<url>' AS <name>`, which adds a catalog to the session.
 #[derive(Debug)]
@@ -719,86 +505,6 @@ impl ExecutionPlan for ShowSecretsExec {
     }
 }
 
-/// Physical node for `DROP VIEW`.
-#[derive(Debug)]
-pub(crate) struct DropViewExec {
-    name: TableReference,
-    if_exists: bool,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl DropViewExec {
-    pub(crate) fn new(name: TableReference, if_exists: bool, session: SessionCell) -> Self {
-        Self {
-            name,
-            if_exists,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-    fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "DropViewExec: name={}", self.name)
-    }
-}
-
-side_effect_exec!(DropViewExec, "DropViewExec", |exec: &DropViewExec| {
-    let session = upgrade_session(&exec.session)?;
-    let name = exec.name.clone();
-    let if_exists = exec.if_exists;
-    Ok(side_effect_stream(async move {
-        actions::drop_view(&session, &name, if_exists)
-            .await
-            .map_err(to_df_err)
-    }))
-});
-
-/// Physical node for `CREATE VIEW`.
-#[derive(Debug)]
-pub(crate) struct CreateViewExec {
-    name: TableReference,
-    input: LogicalPlan,
-    definition: Option<String>,
-    or_replace: bool,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl CreateViewExec {
-    pub(crate) fn new(
-        name: TableReference,
-        input: LogicalPlan,
-        definition: Option<String>,
-        or_replace: bool,
-        session: SessionCell,
-    ) -> Self {
-        Self {
-            name,
-            input,
-            definition,
-            or_replace,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-    fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CreateViewExec: name={}", self.name)
-    }
-}
-
-side_effect_exec!(CreateViewExec, "CreateViewExec", |exec: &CreateViewExec| {
-    let session = upgrade_session(&exec.session)?;
-    let name = exec.name.clone();
-    let input = exec.input.clone();
-    let definition = exec.definition.clone();
-    let or_replace = exec.or_replace;
-    Ok(side_effect_stream(async move {
-        actions::create_view(&session, &name, &input, &definition, or_replace)
-            .await
-            .map_err(to_df_err)
-    }))
-});
-
 /// Physical node for `CREATE [OR REPLACE] FUNCTION`.
 #[derive(Debug)]
 pub(crate) struct CreateFunctionExec {
@@ -859,37 +565,6 @@ side_effect_exec!(DropFunctionExec, "DropFunctionExec", |exec: &DropFunctionExec
     let if_exists = exec.if_exists;
     Ok(side_effect_stream(async move {
         functions::drop_function(&session, &name, if_exists)
-            .await
-            .map_err(to_df_err)
-    }))
-});
-
-/// Physical node for `ALTER TABLE`.
-#[derive(Debug)]
-pub(crate) struct AlterTableExec {
-    spec: AlterTableSpec,
-    session: SessionCell,
-    cache: Arc<PlanProperties>,
-}
-
-impl AlterTableExec {
-    pub(crate) fn new(spec: AlterTableSpec, session: SessionCell) -> Self {
-        Self {
-            spec,
-            session,
-            cache: Arc::new(side_effect_properties()),
-        }
-    }
-    fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AlterTableExec: name={}", self.spec.name)
-    }
-}
-
-side_effect_exec!(AlterTableExec, "AlterTableExec", |exec: &AlterTableExec| {
-    let session = upgrade_session(&exec.session)?;
-    let spec = exec.spec.clone();
-    Ok(side_effect_stream(async move {
-        actions::alter_table(&session, &spec)
             .await
             .map_err(to_df_err)
     }))
@@ -1065,11 +740,10 @@ impl ExecutionPlan for InsertExec {
     }
 }
 
-/// Physical node for `CREATE TABLE` / `CREATE TABLE AS SELECT`.
+/// Physical node for `CREATE TABLE AS SELECT`. Its row is the inserted-row count.
 #[derive(Debug)]
 pub(crate) struct CreateTableExec {
     name: TableReference,
-    is_ctas: bool,
     if_not_exists: bool,
     definition: Option<String>,
     child: Arc<dyn ExecutionPlan>,
@@ -1080,25 +754,18 @@ pub(crate) struct CreateTableExec {
 impl CreateTableExec {
     pub(crate) fn new(
         name: TableReference,
-        is_ctas: bool,
         if_not_exists: bool,
         definition: Option<String>,
         child: Arc<dyn ExecutionPlan>,
         session: SessionCell,
     ) -> Self {
-        let schema: SchemaRef = if is_ctas {
-            count_arrow_schema()
-        } else {
-            Arc::new(Schema::empty())
-        };
         Self {
             name,
-            is_ctas,
             if_not_exists,
             definition,
             child,
             session,
-            cache: Arc::new(plan_properties(schema)),
+            cache: Arc::new(plan_properties(count_arrow_schema())),
         }
     }
 }
@@ -1137,7 +804,6 @@ impl ExecutionPlan for CreateTableExec {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         Ok(Arc::new(Self {
             name: self.name.clone(),
-            is_ctas: self.is_ctas,
             if_not_exists: self.if_not_exists,
             definition: self.definition.clone(),
             child: children.swap_remove(0),
@@ -1153,12 +819,11 @@ impl ExecutionPlan for CreateTableExec {
         let session = upgrade_session(&self.session)?;
         let name = self.name.clone();
         let child = self.child.clone();
-        let is_ctas = self.is_ctas;
         let if_not_exists = self.if_not_exists;
         let definition = self.definition.clone();
         let schema = self.schema();
         Ok(optional_forward_stream(schema, async move {
-            actions::create_table(&session, &name, child, is_ctas, if_not_exists, definition)
+            actions::create_table_as(&session, &name, child, if_not_exists, definition)
                 .await
                 .map_err(to_df_err)
         }))

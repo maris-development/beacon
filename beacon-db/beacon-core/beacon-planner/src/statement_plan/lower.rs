@@ -10,6 +10,7 @@
 //!   This must happen *before* optimization: the surviving/updated rows are
 //!   derived from the predicate, which the optimizer may otherwise push into the
 //!   table scan, changing the plan's shape.
+//! - `EXPLAIN` of a statement that is not a query — Beacon plans the inner statement.
 //! - `COPY` — only its output path is rewritten into the datasets object store.
 //! - `CREATE TABLE` / `CREATE EXTERNAL TABLE` — the node gets the full statement
 //!   text, which Beacon stores with the table.
@@ -37,15 +38,17 @@ use datafusion::{
         parser::Statement as DFStatement,
         planner::{object_name_to_table_reference, IdentNormalizer},
         sqlparser::ast::{
-            AlterTableOperation, CommentObject, DescribeAlias, ObjectName, ShowCreateObject,
+            CommentObject, DescribeAlias, Ident, ObjectName, ShowCreateObject,
             Statement as SqlAstStatement,
         },
     },
 };
 
+use super::alter_table::alter_table_plan;
+use super::explain::{explain_plan, needs_beacon_plan};
 use super::logical::{
-    AlterTableNode, AlterTableSpec, CommentOnNode, CommentTarget, CreateFunctionNode,
-    CreateManagedTableNode, DescribeNode, Keyed, Mutation, ReplaceTableContentsNode,
+    CommentOnNode, CommentTarget, CreateFunctionNode,
+    CreateManagedTableNode, DescribeNode, Mutation, ReplaceTableContentsNode,
     ShowCreateFunctionNode, ShowCreateTableNode,
 };
 
@@ -106,14 +109,19 @@ pub async fn lower_df_statement(
     session_ctx: &Arc<SessionContext>,
     statement: datafusion::sql::parser::Statement,
 ) -> anyhow::Result<LogicalPlan> {
+    let mut statement = match statement {
+        DFStatement::Explain(explain) if needs_beacon_plan(&explain.statement) => {
+            // The box ends the recursion of the future type.
+            let inner = Box::pin(lower_df_statement(session_ctx, *explain.statement)).await?;
+            return explain_plan(session_ctx, explain.options, inner).await;
+        }
+        other => other,
+    };
     if let DFStatement::Statement(sql_stmt) = &statement {
         match sql_stmt.as_ref() {
             // DataFusion has no `ALTER TABLE` planning, so build the node from the AST.
             SqlAstStatement::AlterTable(alter) => {
-                return Ok(alter_table_plan(
-                    alter.name.clone(),
-                    alter.operations.clone(),
-                ));
+                return alter_table_plan(&alter.name, &alter.operations);
             }
             // DataFusion answers from `information_schema.views`, which opens every table.
             SqlAstStatement::ShowCreate {
@@ -214,7 +222,17 @@ pub async fn lower_df_statement(
     let definition = statement_definition(&statement);
     let state = session_ctx.state();
     let factory = state.config().get_extension::<ListingFactory>();
-    let plan = state.statement_to_plan(statement).await?;
+    let name = hide_new_table_name(&mut statement);
+    let mut plan = state.statement_to_plan(statement).await?;
+    if let Some(name) = name {
+        let normalize = state.config_options().sql_parser.enable_ident_normalization;
+        let name = object_name_to_table_reference(name, normalize)?;
+        match &mut plan {
+            LogicalPlan::Ddl(DdlStatement::CreateExternalTable(create)) => create.name = name,
+            LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(create)) => create.name = name,
+            other => anyhow::bail!("unexpected plan for a CREATE TABLE: {}", other.display()),
+        }
+    }
     refuse_nested_describe(&plan)?;
     refuse_default_catalog_change(&plan)?;
     rewrite_logical_plan(attach_definition(plan, definition), factory.as_deref())
@@ -277,6 +295,23 @@ fn function_name(session_ctx: &SessionContext, name: &ObjectName) -> anyhow::Res
         .sql_parser
         .enable_ident_normalization;
     Ok(IdentNormalizer::new(normalize).normalize(ident.clone()))
+}
+
+/// Takes the name out of a `CREATE TABLE` or `CREATE EXTERNAL TABLE`, and puts a placeholder there.
+///
+/// DataFusion loads each table that a statement names. The load of the table that has the name now
+/// can fail, but the catalog must decide what happens with it.
+fn hide_new_table_name(statement: &mut DFStatement) -> Option<ObjectName> {
+    let name = match statement {
+        DFStatement::CreateExternalTable(create) => &mut create.name,
+        DFStatement::Statement(statement) => match statement.as_mut() {
+            SqlAstStatement::CreateTable(create) => &mut create.name,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let placeholder = ObjectName::from(vec![Ident::new("__beacon_new_table")]);
+    Some(std::mem::replace(name, placeholder))
 }
 
 /// The statement text to store with a table that `statement` creates, or `None`.
@@ -369,13 +404,6 @@ fn comment_target(
             "COMMENT ON {other} is not supported; use COMMENT ON TABLE, COLUMN or FUNCTION"
         ),
     }
-}
-
-fn alter_table_plan(name: ObjectName, operations: Vec<AlterTableOperation>) -> LogicalPlan {
-    let key = name.to_string();
-    extension(Arc::new(AlterTableNode {
-        spec: Keyed::new(key, AlterTableSpec { name, operations }),
-    }))
 }
 
 /// `DELETE FROM t [WHERE p]`: the surviving rows are `NOT p` (or none when there

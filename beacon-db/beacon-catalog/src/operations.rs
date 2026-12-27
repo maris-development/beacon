@@ -1,95 +1,56 @@
 //! The interface that each Beacon catalog implements.
 //!
 //! [`CatalogOperations`] holds what a catalog can do with its tables and views, beside the reads of
-//! DataFusion's [`CatalogProvider`]. [`BeaconCatalog`] is the concrete type in the session, so a
-//! downcast finds the operations of a catalog by its name.
+//! DataFusion's [`CatalogProvider`]. A [`BeaconCatalog`](crate::catalog::BeaconCatalog) calls it.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use beacon_datafusion_ext::table_ext::TableDefinition;
 use datafusion::arrow::datatypes::{DataType, SchemaRef};
-use datafusion::catalog::{CatalogProvider, SchemaProvider, TableProvider};
+use datafusion::catalog::{CatalogProvider, TableProvider};
 use datafusion::common::TableReference;
-use datafusion::error::Result as DataFusionResult;
 use datafusion::logical_expr::{CreateExternalTable, CreateView};
 
-use crate::name_lock::{LockedName, NameLocks};
-
-/// A catalog in the session. It makes the operations reachable from the name of the catalog, and has
-/// one lock for each table name.
-#[derive(Debug, Clone)]
-pub struct BeaconCatalog {
-    operations: Arc<dyn CatalogOperations>,
-    names: NameLocks,
-}
-
-impl BeaconCatalog {
-    pub fn new(operations: Arc<dyn CatalogOperations>) -> Self {
-        Self {
-            operations,
-            names: NameLocks::default(),
-        }
-    }
-
-    /// Waits until no other statement changes `table`, and locks its name.
-    pub async fn lock(&self, table: &TableReference) -> LockedName {
-        self.names.lock(table).await
-    }
-
-    /// The catalog that does the work.
-    pub fn operations(&self) -> &Arc<dyn CatalogOperations> {
-        &self.operations
-    }
-}
-
-impl CatalogProvider for BeaconCatalog {
-    fn schema_names(&self) -> Vec<String> {
-        self.operations.schema_names()
-    }
-
-    fn schema(&self, name: &str) -> Option<Arc<dyn SchemaProvider>> {
-        self.operations.schema(name)
-    }
-
-    fn register_schema(
-        &self,
-        name: &str,
-        schema: Arc<dyn SchemaProvider>,
-    ) -> DataFusionResult<Option<Arc<dyn SchemaProvider>>> {
-        self.operations.register_schema(name, schema)
-    }
-
-    fn deregister_schema(
-        &self,
-        name: &str,
-        cascade: bool,
-    ) -> DataFusionResult<Option<Arc<dyn SchemaProvider>>> {
-        self.operations.deregister_schema(name, cascade)
-    }
-}
+/// The part of an operation that must run to its end, also when the statement is cancelled.
+pub type Change = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
 
 /// What a catalog can do with its tables and views.
 ///
-/// Each default gives the error of [`not_supported`], also for `IF EXISTS`. A read-only catalog
-/// needs only `impl CatalogOperations for X {}`.
+/// A [`BeaconCatalog`](crate::catalog::BeaconCatalog) calls each operation with a table name that is
+/// locked and checked with [`find`](Self::find). So an operation does not look for `IF EXISTS`.
+///
+/// Each default gives the error of [`not_supported`]. A read-only catalog needs only
+/// `impl CatalogOperations for X {}`.
 ///
 /// A table name is the name that the user writes. In a catalog beside the default one, it has the
 /// name of the attach as its catalog, and the catalog looks up only the schema and the table.
 #[async_trait]
 pub trait CatalogOperations: CatalogProvider {
-    /// `CREATE TABLE`: makes an empty table and returns it.
+    /// What has the name `table` now. It must not load the table.
     ///
-    /// Returns `None` when the table exists and the request has `if_not_exists`. For `AS SELECT`,
-    /// the caller inserts the rows into the returned table.
+    /// The default knows only tables. A catalog with views has its own version.
+    async fn find(&self, table: &TableReference) -> anyhow::Result<Option<ObjectKind>> {
+        let Some(schema) = table.schema().and_then(|name| self.schema(name)) else {
+            return Ok(None);
+        };
+        Ok(schema
+            .table_exist(table.table())
+            .then_some(ObjectKind::Table))
+    }
+
+    /// `CREATE TABLE`: makes an empty table and returns it.
     async fn create_table(
         &self,
         table: &TableReference,
         _request: CreateTable,
-    ) -> anyhow::Result<Option<Arc<dyn TableProvider>>> {
+    ) -> anyhow::Result<Arc<dyn TableProvider>> {
         Err(not_supported("CREATE TABLE", table.catalog()))
     }
 
-    /// `CREATE EXTERNAL TABLE`, with `IF NOT EXISTS` and `OR REPLACE` in the command.
+    /// `CREATE EXTERNAL TABLE`. The table replaces the one that has the name.
     async fn create_external_table(&self, command: &CreateExternalTable) -> anyhow::Result<()> {
         Err(not_supported(
             "CREATE EXTERNAL TABLE",
@@ -98,16 +59,17 @@ pub trait CatalogOperations: CatalogProvider {
     }
 
     /// `DROP TABLE`, with the data that the catalog owns.
-    async fn drop_table(&self, table: &TableReference, _if_exists: bool) -> anyhow::Result<()> {
+    async fn drop_table(&self, table: &TableReference) -> anyhow::Result<()> {
         Err(not_supported("DROP TABLE", table.catalog()))
     }
 
-    /// `ALTER TABLE`: applies the changes in order.
+    /// `ALTER TABLE`: waits until the table can change, and returns the work that applies the
+    /// changes in order.
     async fn alter_table(
         &self,
         table: &TableReference,
-        _changes: &[SchemaChange],
-    ) -> anyhow::Result<()> {
+        _changes: Vec<SchemaChange>,
+    ) -> anyhow::Result<Change> {
         Err(not_supported("ALTER TABLE", table.catalog()))
     }
 
@@ -116,13 +78,13 @@ pub trait CatalogOperations: CatalogProvider {
         Err(not_supported("REFRESH", table.catalog()))
     }
 
-    /// `CREATE VIEW`, with `OR REPLACE` in the command.
+    /// `CREATE VIEW`. The view replaces the one that has the name.
     async fn create_view(&self, command: &CreateView) -> anyhow::Result<()> {
         Err(not_supported("CREATE VIEW", command.name.catalog()))
     }
 
     /// `DROP VIEW`.
-    async fn drop_view(&self, table: &TableReference, _if_exists: bool) -> anyhow::Result<()> {
+    async fn drop_view(&self, table: &TableReference) -> anyhow::Result<()> {
         Err(not_supported("DROP VIEW", table.catalog()))
     }
 
@@ -133,6 +95,18 @@ pub trait CatalogOperations: CatalogProvider {
         _query: &str,
     ) -> anyhow::Result<()> {
         Err(not_supported("CREATE MATERIALIZED VIEW", table.catalog()))
+    }
+
+    /// Registers a table that `crawler` found, or updates it.
+    ///
+    /// The name can be in use. The catalog leaves a table that `crawler` does not own.
+    async fn register_crawled_table(
+        &self,
+        table: &TableReference,
+        _crawler: &str,
+        _definition: Arc<dyn TableDefinition>,
+    ) -> anyhow::Result<CrawledTable> {
+        Err(not_supported("RUN CRAWLER", table.catalog()))
     }
 
     /// `CREATE INDEX`.
@@ -179,11 +153,29 @@ pub fn not_supported(statement: &str, catalog: Option<&str>) -> anyhow::Error {
     }
 }
 
+/// What a name in a catalog refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    /// A table of any type, also a materialized view.
+    Table,
+    View,
+    /// The empty table that Beacon creates at the start. `OR REPLACE` can take its name.
+    DefaultTable,
+}
+
+/// What [`CatalogOperations::register_crawled_table`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrawledTable {
+    Created,
+    Updated,
+    /// The name belongs to a table that the crawler does not own.
+    NotOwned,
+}
+
 /// The table that [`CatalogOperations::create_table`] makes.
 #[derive(Debug, Clone)]
 pub struct CreateTable {
     pub schema: SchemaRef,
-    pub if_not_exists: bool,
     /// The statement text to store with the table.
     pub definition: Option<String>,
 }
@@ -238,14 +230,11 @@ pub struct CompactionReport {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
+    use beacon_datafusion_ext::table_ext::ViewTableDefinition;
     use datafusion::arrow::datatypes::Schema;
-    use datafusion::catalog::{
-        CatalogProvider, MemoryCatalogProvider, MemorySchemaProvider, SchemaProvider,
-    };
+    use datafusion::catalog::{CatalogProvider, MemoryCatalogProvider, SchemaProvider};
     use datafusion::common::{Constraints, DFSchema, TableReference};
-    use datafusion::datasource::empty::EmptyTable;
     use datafusion::logical_expr::{CreateExternalTable, CreateView, LogicalPlanBuilder};
 
     use super::*;
@@ -315,8 +304,8 @@ mod tests {
         }
     }
 
-    fn refusal<T: std::fmt::Debug>(result: anyhow::Result<T>) -> String {
-        result.expect_err("a refusal").to_string()
+    fn refusal<T>(result: anyhow::Result<T>) -> String {
+        result.err().expect("a refusal").to_string()
     }
 
     #[tokio::test]
@@ -325,7 +314,6 @@ mod tests {
         let table = obs();
         let request = CreateTable {
             schema: Arc::new(Schema::empty()),
-            if_not_exists: true,
             definition: None,
         };
         let index = CreateIndex {
@@ -334,15 +322,22 @@ mod tests {
             using: None,
         };
 
+        let crawled = Arc::new(ViewTableDefinition {
+            name: "obs".to_string(),
+            definition: "SELECT 1".to_string(),
+            dependencies: Vec::new(),
+        });
+
         let refusals = [
             refusal(catalog.create_table(&table, request).await),
             refusal(catalog.create_external_table(&external_table()).await),
-            refusal(catalog.drop_table(&table, false).await),
-            refusal(catalog.alter_table(&table, &[]).await),
+            refusal(catalog.drop_table(&table).await),
+            refusal(catalog.alter_table(&table, Vec::new()).await),
             refusal(catalog.refresh_table(&table).await),
             refusal(catalog.create_view(&view()).await),
-            refusal(catalog.drop_view(&table, false).await),
+            refusal(catalog.drop_view(&table).await),
             refusal(catalog.create_materialized_view(&table, "SELECT 1").await),
+            refusal(catalog.register_crawled_table(&table, "c", crawled).await),
             refusal(catalog.create_index(&table, index).await),
             refusal(catalog.drop_index(&table, "i").await),
             refusal(catalog.list_indexes(&table).await),
@@ -359,6 +354,7 @@ mod tests {
             "CREATE VIEW",
             "DROP VIEW",
             "CREATE MATERIALIZED VIEW",
+            "RUN CRAWLER",
             "CREATE INDEX",
             "DROP INDEX",
             "SHOW INDEXES",
@@ -372,67 +368,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn if_exists_does_not_hide_a_refusal() {
-        let catalog = Empty::default();
-        assert!(catalog.drop_table(&obs(), true).await.is_err());
-        assert!(catalog.drop_view(&obs(), true).await.is_err());
-    }
-
-    #[tokio::test]
     async fn a_name_without_a_catalog_has_a_text() {
         let view = TableReference::bare("v");
         assert_eq!(
-            refusal(Empty::default().drop_view(&view, false).await),
+            refusal(Empty::default().drop_view(&view).await),
             "DROP VIEW is not supported in this catalog"
         );
-    }
-
-    #[test]
-    fn the_struct_passes_the_schemas_on() {
-        let inner = Arc::new(Empty::default());
-        let catalog = BeaconCatalog::new(inner.clone());
-        let schema: Arc<dyn SchemaProvider> = Arc::new(MemorySchemaProvider::new());
-
-        catalog.register_schema("public", schema.clone()).unwrap();
-        assert_eq!(inner.schema_names(), ["public"]);
-        assert_eq!(catalog.schema_names(), ["public"]);
-        assert!(Arc::ptr_eq(&catalog.schema("public").unwrap(), &schema));
-
-        // A schema with a table goes only with `cascade`.
-        let table = Arc::new(EmptyTable::new(Arc::new(Schema::empty())));
-        let full: Arc<dyn SchemaProvider> = Arc::new(MemorySchemaProvider::new());
-        full.register_table("obs".to_string(), table).unwrap();
-        let replaced = catalog.register_schema("public", full.clone()).unwrap();
-        assert!(Arc::ptr_eq(&replaced.unwrap(), &schema));
-        assert!(catalog.deregister_schema("public", false).is_err());
-        let removed = catalog.deregister_schema("public", true).unwrap();
-        assert!(Arc::ptr_eq(&removed.unwrap(), &full));
-        assert!(inner.schema_names().is_empty());
-    }
-
-    #[test]
-    fn a_downcast_finds_the_operations() {
-        let operations: Arc<dyn CatalogOperations> = Arc::new(Empty::default());
-        let catalog: Arc<dyn CatalogProvider> = Arc::new(BeaconCatalog::new(operations.clone()));
-        let found = catalog.downcast_ref::<BeaconCatalog>().unwrap();
-        assert!(Arc::ptr_eq(found.operations(), &operations));
-    }
-
-    #[tokio::test]
-    async fn a_name_has_one_lock_in_a_catalog() {
-        let catalog = BeaconCatalog::new(Arc::new(Empty::default()));
-        let _lock = catalog.lock(&TableReference::bare("a")).await;
-        for (table, waits) in [
-            (TableReference::bare("a"), true),
-            (TableReference::partial("public", "a"), true),
-            (TableReference::full("lake", "public", "a"), true),
-            (TableReference::bare("b"), false),
-        ] {
-            let clone = catalog.clone();
-            let second = tokio::time::timeout(Duration::from_millis(50), clone.lock(&table)).await;
-            assert_eq!(second.is_err(), waits, "{table}");
-        }
-        let other = BeaconCatalog::new(Arc::new(Empty::default()));
-        let _free = other.lock(&TableReference::bare("a")).await;
     }
 }

@@ -10,7 +10,7 @@ use tracing::Instrument;
 /// # Errors
 ///
 /// Returns the error of `work`, or an error when it panics.
-pub(crate) async fn run_to_end<T: Send + 'static>(
+pub async fn run_to_end<T: Send + 'static>(
     work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
 ) -> anyhow::Result<T> {
     // The span keeps the query id in the log lines of the task.

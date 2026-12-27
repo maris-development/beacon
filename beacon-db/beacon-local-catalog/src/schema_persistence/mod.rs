@@ -13,8 +13,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use beacon_datafusion_ext::table_ext::TableDefinition;
 use datafusion::{
-    common::TableReference, datasource::TableType, execution::object_store::ObjectStoreUrl,
-    prelude::SessionContext,
+    datasource::TableType, execution::object_store::ObjectStoreUrl, prelude::SessionContext,
 };
 
 use beacon_catalog::attached_catalogs::default_catalog;
@@ -28,25 +27,6 @@ pub mod service;
 pub use default_table::DefaultTablePlaceholder;
 pub use provider::PersistentSchemaProvider;
 pub use service::{definition_from_provider, SchemaPersistenceService};
-
-/// Whether `table` is a stored view of the default catalog that did not load.
-pub fn is_unloaded_view(session: &SessionContext, table: &TableReference) -> bool {
-    let config = session.copied_config();
-    let options = &config.options().catalog;
-    let name = table
-        .clone()
-        .resolve(&options.default_catalog, &options.default_schema);
-    let Some(catalog) = session.catalog(&name.catalog) else {
-        return false;
-    };
-    let Some(schema) = catalog.schema(&name.schema) else {
-        return false;
-    };
-    match schema.downcast_ref::<PersistentSchemaProvider>() {
-        Some(schema) => schema.is_unloaded_view(&name.table),
-        None => false,
-    }
-}
 
 /// Try to load the stored views that did not load at the start.
 ///
@@ -106,18 +86,16 @@ pub async fn init_tables(
                 let _ = schema.insert_loaded(table_name.clone(), provider);
                 tracing::info!("Registered table '{}'", table_name);
             }
-            Err(error) if definition.table_type() == TableType::View => {
-                tracing::warn!(
-                    "The view '{table_name}' does not load now, and Beacon tries again later: {error:#}"
-                );
-                schema.keep_unloaded_view(table_name, definition);
-            }
             Err(error) => {
-                tracing::error!(
-                    "Failed to build provider for table '{}': {}. Skipping registration of this table.",
-                    table_name,
-                    error
-                );
+                let reason = format!("{error:#}");
+                if definition.table_type() == TableType::View {
+                    tracing::warn!(
+                        "The view '{table_name}' does not load now, and Beacon tries again later: {reason}"
+                    );
+                } else {
+                    tracing::error!("The table '{table_name}' does not load: {reason}");
+                }
+                schema.keep_unloaded(table_name, definition, reason);
             }
         }
     }

@@ -23,7 +23,7 @@ use datafusion::prelude::SessionContext;
 use futures::future::join_all;
 
 use crate::definition_table::DefinitionTable;
-use crate::run_to_end::run_to_end;
+use beacon_catalog::run_to_end::run_to_end;
 
 const CATALOGS: DefinitionTable = DefinitionTable("__beacon_catalogs");
 

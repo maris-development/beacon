@@ -214,6 +214,30 @@ over Flight SQL. See [Export query results](/docs/2.1.0/guides/export-results).
 A server-side query can spill to disk. The spill goes to the OS temp area. Put that on fast storage
 with free space. See [Performance Tuning](/docs/2.1.0/server/performance-tuning).
 
+### A table did not load at the start
+
+A database, a server or a file of the table was not available when Beacon started. The error gives the
+reason. Correct the cause. Then load the table:
+
+```sql
+REFRESH orders;
+```
+
+`DROP TABLE orders` removes the table.
+
+### A `CREATE`, `ALTER` or `DROP` waits a long time
+
+Only one statement at a time changes a table name. After one second of wait, Beacon writes this line
+to the log:
+
+```text
+the statement waits for another statement on the same table name
+```
+
+The usual cause is a `REFRESH`, a `CREATE MATERIALIZED VIEW` or a crawler that works on the same
+name. [Stop that query](/docs/2.1.0/api/querying/#see-and-stop-the-queries-that-run-now), or wait
+until it is done.
+
 ## Connecting
 
 ### The server starts and then exits immediately

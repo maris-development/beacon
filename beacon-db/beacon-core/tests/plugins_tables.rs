@@ -109,11 +109,13 @@ async fn an_uninstall_stops_the_table() {
     let error = sql_error(&rt, "SELECT * FROM t").await;
     assert!(error.contains("plugin 'example'"), "{error}");
 
-    // Without the plugin a restart skips the table, and keeps its definition.
+    // Without the plugin the table does not load, and keeps its definition.
     let rt = rt.restart().await;
     let error = sql_error(&rt, "SELECT * FROM t").await;
-    assert!(error.contains("not found"), "{error}");
+    assert!(error.contains("install the plugin"), "{error}");
     install(&rt).await;
+    rt.sql("REFRESH t").await;
+    assert_eq!(scalar_i64(&rt.sql("SELECT sum(a) FROM t").await), 7);
     let rt = rt.restart().await;
     assert_eq!(scalar_i64(&rt.sql("SELECT sum(a) FROM t").await), 7);
 }

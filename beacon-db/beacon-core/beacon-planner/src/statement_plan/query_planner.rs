@@ -18,6 +18,7 @@ use datafusion::{
 
 use super::{logical, physical, SessionCell};
 
+
 /// Beacon's [`QueryPlanner`].
 ///
 /// DataFusion's parser produces standard [`LogicalPlan::Ddl`]/[`LogicalPlan::Dml`]
@@ -26,8 +27,8 @@ use super::{logical, physical, SessionCell};
 /// This planner therefore intercepts those standard nodes and builds beacon's own
 /// execution plans (planning their inputs with the default planner), and wires in
 /// `BeaconExtensionPlanner` for the few operations DataFusion has no logical
-/// plan for (materialized views, `REFRESH`, `ALTER TABLE`, copy-on-write
-/// replacement). Everything else — `SELECT`, `COPY`, the planned inputs — is left
+/// plan for (crawlers, indexes, copy-on-write replacement). The statements that
+/// call a catalog do not get here, see [`super::catalog_statement`]. Everything else — `SELECT`, `COPY`, the planned inputs — is left
 /// to the default planner.
 pub struct BeaconQueryPlanner {
     session: SessionCell,
@@ -65,48 +66,9 @@ impl QueryPlanner for BeaconQueryPlanner {
         let session = self.session.clone();
 
         match logical_plan {
-            LogicalPlan::Ddl(DdlStatement::DropTable(drop)) => Ok(Arc::new(
-                physical::DropTableExec::new(drop.name.clone(), drop.if_exists, session),
-            )),
-
-            LogicalPlan::Ddl(DdlStatement::DropView(drop)) => Ok(Arc::new(
-                physical::DropViewExec::new(drop.name.clone(), drop.if_exists, session),
-            )),
-
-            LogicalPlan::Ddl(DdlStatement::CreateExternalTable(cmd)) => Ok(Arc::new(
-                physical::CreateExternalTableExec::new(cmd.as_ref().clone(), session),
-            )),
-
-            LogicalPlan::Ddl(DdlStatement::CreateView(view)) => {
-                Ok(Arc::new(physical::CreateViewExec::new(
-                    view.name.clone(),
-                    view.input.as_ref().clone(),
-                    view.definition.clone(),
-                    view.or_replace,
-                    session,
-                )))
-            }
-
             LogicalPlan::Ddl(DdlStatement::DropFunction(drop)) => Ok(Arc::new(
                 physical::DropFunctionExec::new(drop.name.clone(), drop.if_exists, session),
             )),
-
-            LogicalPlan::Ddl(DdlStatement::CreateMemoryTable(table)) => {
-                // The optimizer has already optimized the (CTAS) input; plan it as
-                // the child whose rows populate the table.
-                let child = default
-                    .create_physical_plan(table.input.as_ref(), session_state)
-                    .await?;
-                let is_ctas = !matches!(table.input.as_ref(), LogicalPlan::EmptyRelation(_));
-                Ok(Arc::new(physical::CreateTableExec::new(
-                    table.name.clone(),
-                    is_ctas,
-                    table.if_not_exists,
-                    None,
-                    child,
-                    session,
-                )))
-            }
 
             LogicalPlan::Dml(dml) if matches!(dml.op, WriteOp::Insert(_)) => {
                 let WriteOp::Insert(op) = &dml.op else {
@@ -136,7 +98,7 @@ impl QueryPlanner for BeaconQueryPlanner {
                 describe_exec(describe)
             }
 
-            // SELECT, COPY, beacon extension nodes (MV/REFRESH/ALTER/replace), and
+            // SELECT, COPY, beacon extension nodes, and
             // the planned inputs above are all handled by the default planner.
             other => default.create_physical_plan(other, session_state).await,
         }
@@ -190,28 +152,6 @@ impl ExtensionPlanner for BeaconExtensionPlanner {
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         let any = node.as_any();
         let session = self.session.clone();
-
-        if let Some(create) = any.downcast_ref::<logical::CreateMaterializedViewNode>() {
-            return Ok(Some(Arc::new(physical::CreateMaterializedViewExec::new(
-                create.view_name.clone(),
-                create.query_sql.clone(),
-                session,
-            ))));
-        }
-
-        if let Some(refresh) = any.downcast_ref::<logical::RefreshNode>() {
-            return Ok(Some(Arc::new(physical::RefreshExec::new(
-                refresh.name.clone(),
-                session,
-            ))));
-        }
-
-        if let Some(alter) = any.downcast_ref::<logical::AlterTableNode>() {
-            return Ok(Some(Arc::new(physical::AlterTableExec::new(
-                alter.spec.payload.clone(),
-                session,
-            ))));
-        }
 
         if let Some(replace) = any.downcast_ref::<logical::ReplaceTableContentsNode>() {
             return Ok(Some(Arc::new(physical::ReplaceTableContentsExec::new(
@@ -337,7 +277,6 @@ impl ExtensionPlanner for BeaconExtensionPlanner {
             })?;
             return Ok(Some(Arc::new(physical::CreateTableExec::new(
                 create.name.clone(),
-                create.is_ctas,
                 create.if_not_exists,
                 create.definition.clone(),
                 child,

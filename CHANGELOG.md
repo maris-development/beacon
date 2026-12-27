@@ -114,6 +114,19 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 - **A cancelled `DROP TABLE` completes.** A cancel could remove the table and keep its data. A later
   `CREATE TABLE` with that name then failed. `ALTER TABLE` and `DROP VIEW` complete too. A cancel
   before the statement has the lock of the name still stops it.
+- **A table that does not load keeps its name.** The start left the table out, so a query gave the
+  error "not found" and `DROP TABLE` failed. Now a query shows the reason. `REFRESH` loads the table
+  again, and `DROP TABLE` removes it. `CREATE EXTERNAL TABLE IF NOT EXISTS` keeps it.
+- **`OR REPLACE` replaces only the same type.** `CREATE OR REPLACE VIEW` refuses a table.
+  `CREATE OR REPLACE EXTERNAL TABLE` refuses a view, a materialized view and a table that
+  `CREATE TABLE` made, because their data stayed without a name. Run `DROP` first.
+- **A read-only database refuses `EXPLAIN ANALYZE` of a write.** `EXPLAIN ANALYZE INSERT` could
+  insert rows into a read-only database.
+- **`EXPLAIN` follows PostgreSQL.** `EXPLAIN` of `UPDATE`, `DELETE` and `CREATE TABLE AS` shows the
+  plan that runs, and `EXPLAIN ANALYZE` runs it. `DROP`, `ALTER`, `CREATE VIEW` and a plain
+  `CREATE TABLE` have no plan, so `EXPLAIN` gives an error. The route for the plan with metrics
+  refuses them too, and does not run them. Beacon writes a line to the log when such a statement
+  waits for more than one second for the name of a table.
 - **A view that does not load at the start is not lost.** A view over an attached table, over
   `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
   restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
