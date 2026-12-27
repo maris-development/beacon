@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use beacon_catalog::crawler::CrawlerDefinition;
+use beacon_local_catalog::crawler::CrawlerDefinition;
 use beacon_datafusion_ext::consts::DEFAULT_DB_STORE_URL_OBJECT_URL;
 use datafusion::prelude::SessionContext;
 use futures::TryStreamExt;

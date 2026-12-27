@@ -29,6 +29,7 @@ object_store_014 = { package = "object_store", version = "0.14.2", default-featu
 bytes = { workspace = true }
 url = {workspace = true}
 
+beacon-catalog = { path = "../../beacon-catalog" }
 beacon-datafusion-ext = { path = "../../beacon-datafusion-ext" }
 
 [dev-dependencies]

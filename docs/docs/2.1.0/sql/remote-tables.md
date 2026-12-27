@@ -77,15 +77,18 @@ DETACH lake;
 ```
 
 - **URL**: `beacon://host:port`, `grpc://…`, `http(s)://…` or a bare `host:port`. Beacon uses TLS
-  with `'tls' 'true'` or with an `https://` URL.
-- **Credentials**: give exactly one of three options. Use `'username'` and `'password'` for HTTP
+  with `'tls' 'true'` or with an `https://` URL. The URL can also have a
+  [username, a password and a path](/docs/2.1.0/data-sources/attach#attach-a-catalog).
+- **Credentials**: give them in the URL, or in exactly one of three options. Use `'username'` and `'password'` for HTTP
   Basic. Use `'token'` for a bearer token. Use `'secret'` with the name of a
-  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all three for anonymous access.
+  [`TYPE BEACON` secret](/docs/2.1.0/sql/secrets). Omit all of them for anonymous access.
   The remote applies its own [RBAC](/docs/2.1.0/security/access-control) to your identity.
 - Beacon contacts the remote at `ATTACH` time. It lists the schemas and tables as a snapshot. It
   resolves the schema of each table at the first use.
-- **Name**: use letters, digits, `_` and `-`. The name cannot be `beacon` or a name in use.
-- To see new remote tables, run `DETACH` and then `ATTACH`. After a restart, run `ATTACH` again.
+- **Name**: use letters, digits, `_` and `-`. The name cannot be `beacon` or the name of another remote.
+- To see new remote tables, run the same `ATTACH` again.
+- Beacon attaches the catalog again
+  [after a restart](/docs/2.1.0/data-sources/attach#after-a-restart).
 - `SHOW CATALOGS` lists `beacon` and the attached catalogs. `SHOW TABLES FROM lake` lists the tables of
   one catalog, and `SHOW TABLES FROM lake.public` lists the tables of one schema.
 

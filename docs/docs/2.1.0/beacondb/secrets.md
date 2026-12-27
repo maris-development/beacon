@@ -43,7 +43,7 @@ con.execute("CREATE PERSISTENT SECRET my_s3 (TYPE S3, KEY_ID '…', SECRET '…'
 ```
 
 A persistent secret needs a **master key**. Set it with `secrets_key=` or with the
-`BEACON_SECRETS_KEY` environment variable. BeaconDB **never writes a plaintext credential to disk**.
+`BEACON_SECRETS_KEY` environment variable. BeaconDB **never writes a persistent secret as plaintext**.
 A persistent secret also needs a file-backed database, not `:memory:`.
 
 ## Secrets for a remote Beacon server
@@ -55,3 +55,7 @@ A `TYPE BEACON` secret holds the credentials for
 con.execute("CREATE SECRET lake (TYPE BEACON, USERNAME 'analyst', PASSWORD '…')")  # or TOKEN '…'
 con.attach("lake", "beacon://datalake:32011", secret="lake")
 ```
+
+BeaconDB stores the credentials of a session secret with the attached catalog. Without a master key,
+they are clear text. See
+[In the next session](/docs/2.1.0/beacondb/remote-catalogs#in-the-next-session).

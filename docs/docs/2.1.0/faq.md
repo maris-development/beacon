@@ -159,7 +159,7 @@ the error message for the file that fails. See [NetCDF](/docs/2.1.0/formats/netc
 ### `CREATE PERSISTENT SECRET` fails
 
 A persistent secret needs a master key. Set the key with `BEACON_SECRETS_KEY`. Beacon never writes
-a plaintext credential to disk. A plain `CREATE SECRET` needs no key. That secret lives only until
+a persistent secret as plaintext. A plain `CREATE SECRET` needs no key. That secret lives only until
 the server stops.
 
 ### I rotated `BEACON_SECRETS_KEY` and my SQL database tables stopped working

@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 use arrow::array::AsArray;
 
-use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption};
+use beacon_core::embedded::{Database, DbPath, OpenOptions, PluginsOption, RemoteCredential};
 use beacon_core::query::{InnerQuery, Query};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -364,25 +364,33 @@ impl Connection {
             ));
         }
         let database = self.database()?.clone();
-        let credential = match &secret {
-            Some(secret_name) => database
-                .secret_credential(secret_name)
-                .map_err(map_engine_error)?,
-            None => beacon_core::embedded::RemoteCredential::from_parts(token, username, password)
-                .map_err(|e| programming_error(e.to_string()))?,
-        };
+        RemoteCredential::from_parts(token.clone(), username.clone(), password.clone())
+            .map_err(|e| programming_error(e.to_string()))?;
+        let mut options = HashMap::from([("tls".to_string(), tls.to_string())]);
+        for (option, value) in [
+            ("token", token),
+            ("username", username),
+            ("password", password),
+            ("secret", secret),
+        ] {
+            if let Some(value) = value {
+                options.insert(option.to_string(), value);
+            }
+        }
         let name = name.to_string();
         let url = url.to_string();
         block_on(py, async move {
-            database.attach_remote(&name, &url, credential, tls).await
+            database.attach_remote(&name, &url, options).await
         })?
         .map_err(map_engine_error)
     }
 
     /// Detaches a catalog attached with [`Self::attach`]. Returns `True` if it was attached.
-    fn detach(&self, name: &str) -> PyResult<bool> {
+    fn detach(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
         self.require_writer()?;
-        self.database()?.detach(name).map_err(map_engine_error)
+        let database = self.database()?.clone();
+        let name = name.to_string();
+        block_on(py, async move { database.detach(&name).await })?.map_err(map_engine_error)
     }
 
     /// The names of the remote Beacon instances currently attached as catalogs.

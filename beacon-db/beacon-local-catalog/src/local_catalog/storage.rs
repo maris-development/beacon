@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use beacon_datafusion_ext::catalog::{CompactionReport, CreateIndex, IndexInfo};
+use beacon_catalog::operations::{CompactionReport, CreateIndex, IndexInfo};
 use beacon_lance::{CompactOptions, LanceTable, LanceWarehouse, ScalarIndexKind};
 use datafusion::common::TableReference;
 use datafusion::prelude::SessionContext;

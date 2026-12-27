@@ -44,6 +44,7 @@ use beacon_sql_parser::statement::{
     ShowIndexesStatement, SummarizeStatement, UninstallStatement,
 };
 
+use crate::attach::AttachRequest;
 use crate::table_name::object_name_table_reference;
 
 pub use lower::lower_df_statement;
@@ -78,7 +79,7 @@ pub async fn plan_sql(
         BeaconStatement::DropIndex(statement) => Ok(drop_index_plan(statement)),
         BeaconStatement::ShowIndexes(statement) => Ok(show_indexes_plan(statement)),
         BeaconStatement::CompactTable(statement) => Ok(compact_table_plan(statement)),
-        BeaconStatement::Attach(statement) => attach_plan(statement),
+        BeaconStatement::Attach(statement) => attach_plan(session, statement),
         BeaconStatement::Detach(statement) => Ok(detach_plan(statement)),
         BeaconStatement::Install(statement) => {
             Ok(install_plan(statement, options.plugins_dir.clone()))
@@ -255,33 +256,15 @@ pub(crate) fn drop_crawler_plan(statement: DropCrawlerStatement) -> LogicalPlan 
 
 /// Build the logical plan for `ATTACH '<url>' AS <name> [WITH (...)]`.
 ///
-/// Recognized options: `token` (bearer), `username`+`password` (Basic), and `tls`. Fallible
-/// because the credential combination is validated here (e.g. a token *and* a password is refused).
-pub(crate) fn attach_plan(statement: AttachStatement) -> anyhow::Result<LogicalPlan> {
-    let secret = statement.options.get("secret").cloned();
-    let token = statement.options.get("token").cloned();
-    let username = statement.options.get("username").cloned();
-    let password = statement.options.get("password").cloned();
-    anyhow::ensure!(
-        !(secret.is_some() && (token.is_some() || username.is_some() || password.is_some())),
-        "ATTACH takes either a `secret` or inline credentials, not both"
-    );
-    // Inline credential (used when no `secret` is named); a named secret is resolved at execution.
-    let credential =
-        beacon_remote::RemoteCredential::from_parts(token, username, password)?;
-    let tls = statement
-        .options
-        .get("tls")
-        .map(|value| value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+/// The plan shows its URL, so the catalog type moves the credential out of the URL here.
+pub(crate) fn attach_plan(
+    session: &SessionContext,
+    statement: AttachStatement,
+) -> anyhow::Result<LogicalPlan> {
+    let AttachStatement { name, url, options } = statement;
+    let request = AttachRequest::new(session, &name, &url, options)?;
     Ok(LogicalPlan::Extension(Extension {
-        node: Arc::new(logical::AttachNode::new(
-            statement.name,
-            statement.url,
-            credential,
-            secret,
-            tls,
-        )),
+        node: Arc::new(logical::AttachNode { request }),
     }))
 }
 
@@ -580,6 +563,7 @@ pub(crate) fn compact_table_plan(statement: CompactTableStatement) -> LogicalPla
 mod tests {
     use super::*;
 
+    use beacon_catalog::catalog_type::CatalogTypes;
     use beacon_sql_parser::beacon_parser::BeaconParser;
     use beacon_sql_parser::statement::BeaconStatement;
 
@@ -723,5 +707,47 @@ mod tests {
     #[tokio::test]
     async fn plain_queries_are_allowed_without_super_user() {
         assert!(validate_query_plan(&df_plan("SELECT 1").await, false).is_ok());
+    }
+
+    fn attach_request(url: &str, options: &[(&str, &str)]) -> anyhow::Result<AttachRequest> {
+        let types = CatalogTypes::new(Arc::new(beacon_remote_catalog::RemoteCatalogType));
+        let config = datafusion::prelude::SessionConfig::new().with_extension(Arc::new(types));
+        let mut map = HashMap::new();
+        for (name, value) in options {
+            map.insert(name.to_string(), value.to_string());
+        }
+        AttachRequest::new(&SessionContext::new_with_config(config), "lake", url, map)
+    }
+
+    #[test]
+    fn a_plan_does_not_show_the_credential() {
+        let request = attach_request("beacon://user:hidden@h:1", &[]).unwrap();
+        let exec = physical::AttachExec::new(request.clone(), Arc::new(std::sync::OnceLock::new()));
+        let node = Arc::new(logical::AttachNode { request });
+        let plan = LogicalPlan::Extension(Extension { node });
+        for shown in [
+            format!("{} {plan:?}", plan.display_indent()),
+            format!("{} {exec:?}", datafusion::physical_plan::displayable(&exec).indent(true)),
+        ] {
+            assert!(shown.contains("beacon://h:1"), "{shown}");
+            assert!(!shown.contains("hidden"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_attach_with_two_values_for_one_thing_is_an_error() {
+        for (options, expected) in [
+            (
+                [("tls", "true"), ("TLS", "false")],
+                "the option 'tls' two times",
+            ),
+            (
+                [("secret", "wod"), ("token", "hidden")],
+                "not both",
+            ),
+        ] {
+            let error = attach_request("beacon://h:1", &options).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 }

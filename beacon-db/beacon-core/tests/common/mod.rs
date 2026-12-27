@@ -17,6 +17,8 @@
 pub mod iceberg_fixture;
 /// Builds plugin archives for the plugin tests.
 pub mod plugins;
+/// A catalog type without a remote.
+pub mod shelf;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,6 +142,21 @@ impl TestRuntime {
     /// Runs a statement with full access, surfacing errors to the caller.
     pub async fn try_sql(&self, sql: &str) -> anyhow::Result<Vec<RecordBatch>> {
         self.try_sql_as(sql, allow_all()).await
+    }
+
+    /// The strings in the first column of the result.
+    pub async fn strings(&self, sql: &str) -> Vec<String> {
+        column_strings(&self.sql(sql).await, 0)
+    }
+
+    /// Checks that a statement fails with `expected` in its error, and returns the full error text.
+    pub async fn assert_error(&self, sql: &str, expected: &str) -> String {
+        let Err(error) = self.try_sql(sql).await else {
+            panic!("`{sql}` should fail");
+        };
+        let error = format!("{error:#}");
+        assert!(error.contains(expected), "`{sql}`: {error}");
+        error
     }
 
     /// Runs a statement with `validator`, surfacing errors to the caller.

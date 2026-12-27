@@ -11,6 +11,7 @@
 //! statement runs with [`AllowAll`](crate::plan_validator::AllowAll). Users, roles and grants
 //! belong to the Beacon server, which gives the engine a validator for each request.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,11 +21,11 @@ use beacon_type_widening::{ArrowTypeWideningStrategy, TypeConflict};
 use datafusion::scalar::ScalarValue;
 use tokio::runtime::Handle;
 
+use crate::attach::{self, AttachRequest};
 use crate::attached_catalogs;
 use crate::crawler::CrawlerConfig;
 use crate::query::Query;
 use crate::query_result::QueryResult;
-use crate::remote_catalog::attach_remote_catalog;
 use crate::runtime::Runtime;
 use crate::runtime_builder::RuntimeBuilder;
 use crate::schema_persistence::PersistentSchemaProvider;
@@ -44,9 +45,8 @@ pub const DATASETS_STORE_URL: &str = "datasets://";
 // Re-exported so an embedder configures the datasets store through this module alone, rather
 // than depending on beacon-datafusion-ext and datafusion directly.
 pub use beacon_datafusion_ext::listing_factory::RootStore;
-// The credential for [`Database::attach_remote`], re-exported so an embedder names it through this
-// module rather than depending on beacon-datafusion-ext directly.
-pub use beacon_remote::RemoteCredential;
+// Checks the credential of a remote, re-exported for a host that wants its own type of error.
+pub use beacon_remote_catalog::RemoteCredential;
 pub use datafusion::execution::object_store::ObjectStoreUrl;
 
 /// Where a database's container lives: one file, or nothing at all.
@@ -381,51 +381,51 @@ impl Database {
     /// `name.<schema>.<table>` and joins/filters/aggregates push down to it over Flight SQL.
     ///
     /// `url` is the remote's Flight SQL endpoint — `beacon://host:port`, `grpc://…`, `http://…`,
-    /// `https://…`, or a bare `host:port`. `tls` (or an explicit `https://`) selects TLS. `token`,
-    /// if given, is the remote's bearer credential; without one the remote must permit anonymous
-    /// access. The remote's schemas and tables are enumerated once here, so an unreachable or
-    /// unauthorized endpoint fails now rather than on first query.
+    /// `https://…`, or a bare `host:port`.
+    /// `options` has the options of the SQL `ATTACH`: `token`, `username`, `password`, `tls`, or
+    /// `secret` with the name of a `TYPE BEACON` secret. The remote's schemas and tables are enumerated once here, so an
+    /// unreachable or unauthorized endpoint fails now rather than on first query.
+    ///
+    /// The database stores the attach, and the next open attaches the catalog again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a read-only database, and for each failure of the SQL `ATTACH`.
     pub async fn attach_remote(
         &self,
         name: &str,
         url: &str,
-        credential: beacon_remote::RemoteCredential,
-        tls: bool,
+        options: HashMap<String, String>,
     ) -> anyhow::Result<()> {
-        attach_remote_catalog(&self.runtime.session_ctx, name, url, credential, tls).await
+        self.check_writer()?;
+        let session = &self.runtime.session_ctx;
+        let request = AttachRequest::new(session, name, url, options)?;
+        attach::attach(session, request).await
     }
 
-    /// Detach an attached catalog. Returns whether one was attached under that name.
+    /// Detach an attached catalog and delete its stored definition. Returns whether one was
+    /// attached under that name.
     ///
     /// # Errors
     ///
-    /// Returns an error for the default catalog.
-    pub fn detach(&self, name: &str) -> anyhow::Result<bool> {
-        attached_catalogs::detach_catalog(&self.runtime.session_ctx, name)
+    /// Returns an error for a read-only database, and for the default catalog.
+    pub async fn detach(&self, name: &str) -> anyhow::Result<bool> {
+        self.check_writer()?;
+        attach::detach(&self.runtime.session_ctx, name).await
+    }
+
+    /// Refuses a change that does not run as a statement.
+    fn check_writer(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.runtime.read_only,
+            "this database was opened read-only; writes are not permitted on this connection"
+        );
+        Ok(())
     }
 
     /// The names of the attached catalogs, sorted.
     pub fn attached_catalogs(&self) -> Vec<String> {
         attached_catalogs::attached_catalogs(&self.runtime.session_ctx)
-    }
-
-    /// Resolve a stored `TYPE BEACON` secret into a remote credential, for
-    /// [`attach_remote`](Self::attach_remote)ing with `secret=…`.
-    pub fn secret_credential(
-        &self,
-        name: &str,
-    ) -> anyhow::Result<beacon_remote::RemoteCredential> {
-        let store = self
-            .runtime
-            .session_ctx
-            .state()
-            .config()
-            .get_extension::<beacon_datafusion_ext::secrets::SecretStore>()
-            .ok_or_else(|| anyhow::anyhow!("secret store is unavailable"))?;
-        let secret = store
-            .get(name)
-            .ok_or_else(|| anyhow::anyhow!("no secret named '{name}'"))?;
-        beacon_remote::RemoteCredential::from_secret(&secret)
     }
 
     /// Whether this database was opened read-only (all writes refused).

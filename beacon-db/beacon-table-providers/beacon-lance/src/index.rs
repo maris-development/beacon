@@ -14,7 +14,7 @@
 //! finds anything in pre-2.1 files. A zone map is the explicit equivalent, and
 //! without one a selective filter over a Lance table decodes every row.
 
-use beacon_datafusion_ext::catalog::IndexInfo;
+use beacon_catalog::operations::IndexInfo;
 use lance::dataset::builder::DatasetBuilder;
 use lance::index::DatasetIndexExt;
 use lance_index::scalar::inverted::InvertedIndexParams;

@@ -37,6 +37,7 @@ use super::{
     materialized_view, SessionCell,
 };
 use super::comments;
+use crate::attach::{self, AttachRequest};
 
 /// `PlanProperties` for a single-partition node producing `schema`.
 fn plan_properties(schema: SchemaRef) -> PlanProperties {
@@ -384,54 +385,37 @@ side_effect_exec!(
     }
 );
 
-/// Physical node for `ATTACH '<url>' AS <name>` — mounts a remote Beacon as a catalog.
+/// Physical node for `ATTACH '<url>' AS <name>`, which adds a catalog to the session.
 #[derive(Debug)]
 pub(crate) struct AttachExec {
-    name: String,
-    url: String,
-    credential: beacon_remote::RemoteCredential,
-    secret: Option<String>,
-    tls: bool,
+    request: AttachRequest,
     session: SessionCell,
     cache: Arc<PlanProperties>,
 }
 
 impl AttachExec {
-    pub(crate) fn new(
-        name: String,
-        url: String,
-        credential: beacon_remote::RemoteCredential,
-        secret: Option<String>,
-        tls: bool,
-        session: SessionCell,
-    ) -> Self {
+    pub(crate) fn new(request: AttachRequest, session: SessionCell) -> Self {
         Self {
-            name,
-            url,
-            credential,
-            secret,
-            tls,
+            request,
             session,
             cache: Arc::new(side_effect_properties()),
         }
     }
     fn fmt_label(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Credentials are never printed.
-        write!(f, "AttachExec: name={} url={}", self.name, self.url)
+        // The source has a credential, so only its URL is here.
+        write!(
+            f,
+            "AttachExec: name={} type={} url={}",
+            self.request.name, self.request.catalog_type, self.request.source.url
+        )
     }
 }
 
 side_effect_exec!(AttachExec, "AttachExec", |exec: &AttachExec| {
     let session = upgrade_session(&exec.session)?;
-    let name = exec.name.clone();
-    let url = exec.url.clone();
-    let credential = exec.credential.clone();
-    let secret = exec.secret.clone();
-    let tls = exec.tls;
+    let request = exec.request.clone();
     Ok(side_effect_stream(async move {
-        actions::attach_remote(&session, &name, &url, credential, secret, tls)
-            .await
-            .map_err(to_df_err)
+        attach::attach(&session, request).await.map_err(to_df_err)
     }))
 });
 
@@ -460,9 +444,13 @@ side_effect_exec!(DetachExec, "DetachExec", |exec: &DetachExec| {
     let session = upgrade_session(&exec.session)?;
     let name = exec.name.clone();
     Ok(side_effect_stream(async move {
-        actions::detach(&session, &name)
-            .await
-            .map_err(to_df_err)
+        // A wrong name is an error, so a typo is visible.
+        if attach::detach(&session, &name).await.map_err(to_df_err)? {
+            return Ok(());
+        }
+        Err(to_df_err(anyhow::anyhow!(
+            "no catalog named '{name}' is attached"
+        )))
     }))
 });
 

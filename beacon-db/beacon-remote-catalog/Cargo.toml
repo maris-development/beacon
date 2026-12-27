@@ -1,5 +1,5 @@
 [package]
-name = "beacon-remote"
+name = "beacon-remote-catalog"
 version.workspace = true
 edition = "2024"
 rust-version.workspace = true
@@ -23,10 +23,14 @@ futures = { workspace = true }
 geoarrow-array = { workspace = true }
 geoarrow-schema = { workspace = true }
 parking_lot = { workspace = true }
+# Reads the username and the password in the URL of an `ATTACH`.
+percent-encoding = "2"
 serde = { workspace = true }
 tonic = { workspace = true }
+tracing = { workspace = true }
 typetag = { workspace = true }
 
+beacon-catalog = { path = "../beacon-catalog" }
 beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
 beacon-object-store = { path = "../beacon-object-store" }
 

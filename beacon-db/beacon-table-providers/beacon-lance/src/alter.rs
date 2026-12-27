@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{Field, Schema as ArrowSchema};
-use beacon_datafusion_ext::catalog::SchemaChange;
+use beacon_catalog::operations::SchemaChange;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::{ColumnAlteration, NewColumnTransform};
 

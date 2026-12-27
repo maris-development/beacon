@@ -7,6 +7,7 @@
 //! registered or deregistered — so that the catalog survives restarts (it is
 //! rebuilt at startup by [`super::init_tables`]).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use datafusion::{
@@ -16,10 +17,16 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-use beacon_datafusion_ext::table_ext::INTERNAL_TABLE_PREFIX;
+use beacon_datafusion_ext::table_ext::{TableDefinition, INTERNAL_TABLE_PREFIX};
+use parking_lot::Mutex;
 
 use super::default_table::DefaultTablePlaceholder;
 use super::service::SchemaPersistenceService;
+
+tokio::task_local! {
+    /// The views that this task loads now, so a view that reads itself does not load forever.
+    static LOADING: Vec<String>;
+}
 
 /// Schema provider for `beacon.public` that persists table definitions on
 /// registration and removes them on deregistration.
@@ -33,6 +40,10 @@ pub struct PersistentSchemaProvider {
     /// context always outlives this provider.
     session_context: Weak<SessionContext>,
     db_store_url: ObjectStoreUrl,
+    /// The stored views that did not load at the start. The first query of one loads it.
+    ///
+    /// The listings leave them out, because one table that fails makes a whole listing fail.
+    unloaded_views: Mutex<HashMap<String, Arc<dyn TableDefinition>>>,
 }
 
 impl std::fmt::Debug for PersistentSchemaProvider {
@@ -55,6 +66,7 @@ impl PersistentSchemaProvider {
             runtime_handle,
             session_context: Arc::downgrade(&session_context),
             db_store_url,
+            unloaded_views: Mutex::new(HashMap::new()),
         }
     }
 
@@ -123,6 +135,79 @@ impl PersistentSchemaProvider {
         self.inner.register_table(name, table)
     }
 
+    /// Keep the stored view `name`, which did not load, for a later query.
+    pub fn keep_unloaded_view(&self, name: String, definition: Arc<dyn TableDefinition>) {
+        self.unloaded_views.lock().insert(name, definition);
+    }
+
+    /// Whether `name` is a stored view that did not load.
+    pub fn is_unloaded_view(&self, name: &str) -> bool {
+        !self.inner.table_exist(name) && self.unloaded_views.lock().contains_key(name)
+    }
+
+    /// Try to load each view that did not load before. A failure stays in the log.
+    pub async fn load_unloaded_views(&self) {
+        let mut names = Vec::new();
+        for name in self.unloaded_views.lock().keys() {
+            names.push(name.clone());
+        }
+        names.sort();
+        for name in names {
+            if let Err(error) = self.table(&name).await {
+                tracing::error!("{error}");
+            }
+        }
+    }
+
+    /// Build the view `name` from its definition, and register it.
+    async fn load_view(
+        &self,
+        name: &str,
+        definition: Arc<dyn TableDefinition>,
+    ) -> datafusion::error::Result<Option<Arc<dyn TableProvider>>> {
+        let mut loading = LOADING.try_with(Vec::clone).unwrap_or_default();
+        if loading.contains(&name.to_string()) {
+            return Err(DataFusionError::Plan(format!(
+                "the view '{name}' reads itself"
+            )));
+        }
+        loading.push(name.to_string());
+        let Some(session) = self.session_context.upgrade() else {
+            return Ok(None);
+        };
+        let built = LOADING
+            .scope(loading, definition.build_provider(session))
+            .await;
+        match built {
+            Ok(provider) => self.insert_view(name, &definition, provider)?,
+            Err(error) => {
+                let error = error.context(format!("the view '{name}' does not load"));
+                return Err(DataFusionError::External(format!("{error:#}").into()));
+            }
+        }
+        // Another statement can replace or drop the view during the load, so this reads it again.
+        self.inner.table(name).await
+    }
+
+    /// Register the view `name` if `definition` is still the one to load.
+    fn insert_view(
+        &self,
+        name: &str,
+        definition: &Arc<dyn TableDefinition>,
+        provider: Arc<dyn TableProvider>,
+    ) -> datafusion::error::Result<()> {
+        let mut unloaded = self.unloaded_views.lock();
+        let Some(present) = unloaded.get(name) else {
+            return Ok(());
+        };
+        if Arc::ptr_eq(present, definition) && !self.inner.table_exist(name) {
+            self.inner.register_table(name.to_string(), provider)?;
+            unloaded.remove(name);
+            tracing::info!("Registered view '{name}'");
+        }
+        Ok(())
+    }
+
     /// The names of all tables, also the internal `__beacon_*` tables that
     /// [`SchemaProvider::table_names`] hides.
     pub fn all_table_names(&self) -> Vec<String> {
@@ -136,7 +221,7 @@ impl PersistentSchemaProvider {
     /// is recreated on every startup, so a query against the default table
     /// always plans.
     pub fn ensure_default_table(&self, name: &str) {
-        if self.inner.table_exist(name) {
+        if self.table_exist(name) {
             return;
         }
         let provider: Arc<dyn TableProvider> = Arc::new(DefaultTablePlaceholder::new());
@@ -159,11 +244,19 @@ impl SchemaProvider for PersistentSchemaProvider {
     }
 
     fn table_exist(&self, name: &str) -> bool {
-        self.inner.table_exist(name)
+        self.inner.table_exist(name) || self.unloaded_views.lock().contains_key(name)
     }
 
     async fn table(&self, name: &str) -> Result<Option<Arc<dyn TableProvider>>, DataFusionError> {
-        self.inner.table(name).await
+        if let Some(table) = self.inner.table(name).await? {
+            return Ok(Some(table));
+        }
+        let definition = self.unloaded_views.lock().get(name).cloned();
+        match definition {
+            Some(definition) => self.load_view(name, definition).await,
+            // Another query can load the view between the two checks.
+            None => self.inner.table(name).await,
+        }
     }
 
     fn register_table(
@@ -185,6 +278,8 @@ impl SchemaProvider for PersistentSchemaProvider {
         // entry, but beacon registers a fresh provider over an existing name to
         // swap it (materialized-view refresh, Iceberg replace/alter). Drop any
         // prior entry first so registration overwrites, returning the old one.
+        let mut unloaded = self.unloaded_views.lock();
+        unloaded.remove(&name);
         let previous = self.inner.deregister_table(&name)?;
         self.inner.register_table(name, table)?;
         Ok(previous)
@@ -199,6 +294,8 @@ impl SchemaProvider for PersistentSchemaProvider {
             async move { persistence.remove_persisted_table(&remove_name).await }
         })?;
 
+        let mut unloaded = self.unloaded_views.lock();
+        unloaded.remove(name);
         self.inner.deregister_table(name)
     }
 }

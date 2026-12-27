@@ -23,5 +23,6 @@ mod read_scheme_gate_http;
 mod role_cpu_limit;
 mod role_row_limit;
 mod role_settings;
+mod stored_catalogs;
 mod validation_paths;
 mod web_ui_http;

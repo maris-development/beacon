@@ -12,6 +12,12 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Attached catalogs stay after a restart.** Beacon stores each `ATTACH` in the internal table
+  `__beacon_catalogs`, and the next start attaches the catalog again. `DETACH` deletes the row. The
+  row also holds the password or the token. With `BEACON_SECRETS_KEY` it is encrypted. Without the
+  key it is clear text, and the log has a warning. A remote that is down does not stop the start, and
+  a later query connects it. See
+  [After a restart](docs/docs/2.1.0/data-sources/attach.md#after-a-restart).
 - **Plugins in BeaconDB.** The `beacondb` package runs `INSTALL` and `UNINSTALL`. It keeps the
   plugins in `<home>/.beacondb/plugins/v<version>/<os>-<arch>`, and each `connect()` loads them.
   `connect()` has the new options `plugins_dir` and `plugins`. `BEACONDB_PLUGINS_DIR` replaces the
@@ -83,8 +89,16 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   code that builds a `ScanRequest` or a `WriteRequest` must set the new field.
   ([#710](https://github.com/maris-development/beacon/issues/710))
 - **`ATTACH` never replaces a catalog.** `ATTACH` with a name in use fails, and `ATTACH ... AS beacon`
-  fails too. Before, both replaced the catalog. To see new remote tables, run `DETACH` and then
-  `ATTACH`. A name holds only letters, digits, `_` and `-`. See
+  fails too. Before, both replaced the catalog. The same `ATTACH` again, with an equal name, URL and
+  `'tls'`, connects again and reads the new list of tables. A name holds only letters, digits, `_` and `-`. See
+  [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
+- **`ATTACH` refuses an option that it does not know.** Before, Beacon ignored such an option.
+  `'tls'` takes only `'true'` or `'false'`. The new option `'type'` names the type of the catalog. The
+  only type is `beacon`, and it is the default. See
+  [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
+- **An `ATTACH` URL can hold a username, a password and a path.** Beacon connects with the username
+  and the password of `beacon://analyst:…@host:port`, and stores them as it stores the options. The
+  path is for a remote behind a reverse proxy. See
   [ATTACH](docs/docs/2.1.0/data-sources/attach.md).
 - **The default catalog is fixed.** `SET` and `RESET` of `datafusion.catalog.default_catalog` fail.
   `DETACH beacon` stays an error. In Python, `detach("beacon")` raises instead of `False`.
@@ -93,6 +107,11 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **A view that does not load at the start is not lost.** A view over an attached table, over
+  `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
+  restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
+  such a view now fails, so use `CREATE OR REPLACE VIEW`. A crawler skips the name too. See
+  [CREATE VIEW](docs/docs/2.1.0/sql/create-view.md).
 - **Index statements and `COMPACT TABLE` accept each table name.** `CREATE INDEX`, `DROP INDEX`,
   `SHOW INDEXES` and `COMPACT TABLE` did not find a table such as `public."my-table"`, with a schema
   and a dash in its name.

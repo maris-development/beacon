@@ -8,7 +8,11 @@ use datafusion::physical_plan::collect;
 use datafusion::prelude::SessionContext;
 use futures::future::BoxFuture;
 
+use crate::attached_catalogs::default_catalog;
 use crate::statement_plan::{plan_sql, PlanSqlOptions};
+
+/// Fixed, because `SET datafusion.catalog.default_schema` must not hide the tables.
+const INTERNAL_SCHEMA: &str = "public";
 
 /// Run one internal statement. It is not a user query, so it has no metrics and no access check.
 ///
@@ -38,11 +42,8 @@ pub(crate) fn full_name(
 
 /// The full SQL name of the internal table `name`.
 pub(crate) fn internal_table(session: &SessionContext, name: &str) -> String {
-    let name = full_name(session, &TableReference::bare(name));
-    format!(
-        "\"{}\".\"{}\".\"{}\"",
-        name.catalog, name.schema, name.table
-    )
+    let catalog = default_catalog(session);
+    format!("\"{catalog}\".\"{INTERNAL_SCHEMA}\".\"{name}\"")
 }
 
 /// `text` as a SQL string literal.

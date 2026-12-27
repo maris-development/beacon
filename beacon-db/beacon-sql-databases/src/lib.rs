@@ -8,7 +8,7 @@
 //! `datafusion-federation`.
 //!
 //! The shape mirrors the federated remote-Beacon table
-//! (`beacon_remote`): a serializable [`SqlEngine`]-tagged
+//! (`beacon_remote_catalog`): a serializable [`SqlEngine`]-tagged
 //! definition builds a bare `FederatedTableProviderAdaptor` over the concrete
 //! `SQLTableSource` (so the federation optimizer still pushes work down and
 //! rewrites the remote table name), whose inner `SQLTable` is wrapped
@@ -22,7 +22,6 @@
 mod definition;
 mod executor;
 mod options;
-mod secret;
 mod select_list;
 mod source;
 
@@ -37,7 +36,6 @@ use datafusion_federation::FederatedTableProviderAdaptor;
 use secrecy::SecretString;
 
 pub use definition::{unresolved_schema, SqlDatabaseTableDefinition};
-pub use secret::EncryptedSecret;
 pub use source::BeaconSqlTable;
 
 /// Recover a [`SqlDatabaseTableDefinition`] from a registered provider, if it is
@@ -111,7 +109,7 @@ impl SqlEngine {
     /// call would name a function neither one has, so they keep the plain unparse error rather
     /// than a wrong function name.
     ///
-    /// See [`beacon_remote::geometry_literals_to_calls`].
+    /// See [`beacon_remote_catalog::geometry_literals_to_calls`].
     pub fn rebuilds_geometry_constants(self) -> bool {
         match self {
             #[cfg(feature = "postgres")]

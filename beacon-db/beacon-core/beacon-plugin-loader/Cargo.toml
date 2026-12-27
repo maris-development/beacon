@@ -21,7 +21,7 @@ beacon-plugin-formats = { path = "../../beacon-plugin/beacon-plugin-formats" }
 beacon-plugin-registry = { path = "../../beacon-plugin/beacon-plugin-registry" }
 beacon-plugin-sdk = { path = "../../beacon-plugin/beacon-plugin-sdk" }
 beacon-plugin-tables = { path = "../../beacon-plugin/beacon-plugin-tables" }
-beacon-remote = { path = "../../beacon-remote" }
+beacon-remote-catalog = { path = "../../beacon-remote-catalog" }
 beacon-sql-functions = { path = "../beacon-sql-functions" }
 
 [dev-dependencies]

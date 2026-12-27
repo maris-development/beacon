@@ -58,6 +58,8 @@ mod schema_functions;
 mod spatial_join;
 mod sql_functions;
 mod storage_configurability;
+mod stored_catalogs;
+mod view_restart;
 mod system_schema;
 mod table_arrow_schema;
 mod table_comments;

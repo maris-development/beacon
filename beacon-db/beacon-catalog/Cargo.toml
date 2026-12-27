@@ -1,0 +1,22 @@
+[package]
+name = "beacon-catalog"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+# The interface of a catalog, and the catalogs that a session attaches.
+# No specific catalog is here, so a catalog crate or a plugin needs only this crate.
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+datafusion = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+beacon-datafusion-ext = { path = "../beacon-datafusion-ext" }
+beacon-object-store = { path = "../beacon-object-store" }

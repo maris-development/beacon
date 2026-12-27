@@ -247,6 +247,14 @@ A plain `CREATE SECRET` needs no key. That secret lives for the session only. Se
 Beacon decrypts a persistent secret with the same key only. Drop each persistent secret and create
 it again under the new key.
 
+With a key, Beacon also encrypts the password or the token of an `ATTACH`. Run the same `ATTACH`
+again under the new key.
+
+### An attached catalog is not available
+
+The error `the catalog 'lake' is not available` gives a short reason. See
+[A remote that does not answer](/docs/2.1.0/data-sources/attach#a-remote-that-does-not-answer).
+
 ### A remote table fails to authenticate
 
 A remote table connects **anonymously** and stores no credentials. The remote server must allow

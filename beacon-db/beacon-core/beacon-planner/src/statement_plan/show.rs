@@ -25,7 +25,7 @@ use datafusion::{
     },
 };
 
-use crate::attached_catalogs::{attached_catalogs, default_catalog};
+use crate::attached_catalogs::{attached_catalogs, connected_catalog, default_catalog};
 
 const WRONG_NAME: &str = "SHOW TABLES FROM takes a catalog, or a catalog and a schema";
 
@@ -54,13 +54,10 @@ pub(super) async fn show_tables(
         Some(show_in) => catalog_and_schema(session, show_in)?,
         None => (default.clone(), None),
     };
-    let Some(mut provider) = session.catalog(&catalog) else {
-        anyhow::bail!("no catalog named '{catalog}'; SHOW CATALOGS lists the names");
-    };
+    let mut provider = connected_catalog(session, &catalog).await?;
     if let Some(schema) = &schema {
         provider = only_schema(provider, &catalog, schema)?;
     }
-
     let list = MemoryCatalogProviderList::new();
     list.register_catalog(catalog.clone(), provider);
     let tables = InformationSchemaProvider::new(Arc::new(list))

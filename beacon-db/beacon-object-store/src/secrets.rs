@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use anyhow::Context as _;
+use datafusion::prelude::SessionContext;
 use object_store::ObjectStore;
 use parking_lot::RwLock;
 use url::Url;
@@ -229,6 +231,19 @@ fn scope_matches(scope: &str, url: &str) -> bool {
         return false;
     };
     rest.is_empty() || scope.ends_with('/') || rest.starts_with('/')
+}
+
+/// The secrets of `session`.
+///
+/// # Errors
+///
+/// Returns an error when the session has no [`SecretStore`] extension.
+pub fn secret_store(session: &SessionContext) -> anyhow::Result<Arc<SecretStore>> {
+    session
+        .state()
+        .config()
+        .get_extension::<SecretStore>()
+        .context("secret store is not registered on the session")
 }
 
 #[cfg(test)]

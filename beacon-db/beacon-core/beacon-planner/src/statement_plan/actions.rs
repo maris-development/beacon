@@ -8,13 +8,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_catalog::attached_catalogs::catalog_operations;
-use beacon_catalog::local_catalog::lance_warehouse;
-use beacon_datafusion_ext::catalog::{CreateIndex, SchemaChange};
+use beacon_catalog::attached_catalogs::{catalog_operations, connect_catalog_of};
+use beacon_local_catalog::local_catalog::lance_warehouse;
+use beacon_local_catalog::schema_persistence::is_unloaded_view;
+use beacon_catalog::operations::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
 use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
-use beacon_remote::{unresolved_schema, RemoteTableDefinition};
-use beacon_sql_databases::{EncryptedSecret, SqlDatabaseTableDefinition, SqlEngine};
+use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
+use beacon_object_store::{secrets::secret_store, EncryptedSecret};
+use beacon_sql_databases::{SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
     catalog::TableProviderFactory,
     common::TableReference,
@@ -40,6 +42,7 @@ pub(crate) async fn drop_table(
     name: &TableReference,
     if_exists: bool,
 ) -> anyhow::Result<()> {
+    connect_catalog_of(session, name).await?;
     if !if_exists && !session.table_exist(name.clone())? {
         return Err(anyhow::anyhow!("Table '{}' does not exist", name));
     }
@@ -84,52 +87,6 @@ pub(crate) async fn drop_table(
     }
 
     Ok(())
-}
-
-/// `ATTACH '<url>' AS <name> [WITH (...)]`: mount a remote Beacon as a catalog on the session, so
-/// its tables are queryable as `name.<schema>.<table>` with Flight SQL pushdown. Shares its
-/// implementation with the embedded `Database::attach_remote`.
-pub(crate) async fn attach_remote(
-    session: &Arc<SessionContext>,
-    name: &str,
-    url: &str,
-    credential: beacon_remote::RemoteCredential,
-    secret: Option<String>,
-    tls: bool,
-) -> anyhow::Result<()> {
-    // A named `TYPE BEACON` secret is resolved now, from the session's secret store; otherwise the
-    // inline credential (if any) is used.
-    let credential = match secret {
-        Some(secret_name) => {
-            let stored = secret_store(session)?.get(&secret_name).ok_or_else(|| {
-                anyhow::anyhow!("ATTACH references secret '{secret_name}', which does not exist")
-            })?;
-            beacon_remote::RemoteCredential::from_secret(&stored)?
-        }
-        None => credential,
-    };
-    crate::remote_catalog::attach_remote_catalog(session, name, url, credential, tls).await
-}
-
-/// `DETACH <name>`: unmount an attached catalog. Errors if no catalog is attached under `name`,
-/// so a typo is a clear failure rather than a silent no-op.
-pub(crate) async fn detach(session: &Arc<SessionContext>, name: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        crate::attached_catalogs::detach_catalog(session, name)?,
-        "no catalog named '{name}' is attached"
-    );
-    Ok(())
-}
-
-/// Recover the session's [`SecretStore`](beacon_datafusion_ext::secrets::SecretStore) extension.
-fn secret_store(
-    session: &SessionContext,
-) -> anyhow::Result<Arc<beacon_datafusion_ext::secrets::SecretStore>> {
-    session
-        .state()
-        .config()
-        .get_extension::<beacon_datafusion_ext::secrets::SecretStore>()
-        .ok_or_else(|| anyhow::anyhow!("secret store is not registered on the session"))
 }
 
 /// `CREATE [PERSISTENT] SECRET <name> (...)`: register object-store credentials.
@@ -559,12 +516,8 @@ async fn create_sql_db_table(
     // Encrypt the password eagerly so the persisted definition holds ciphertext.
     let secret = match password {
         Some(password) => {
-            let secret_store = session
-                .state()
-                .config()
-                .get_extension::<beacon_datafusion_ext::secrets::SecretStore>()
-                .ok_or_else(|| anyhow::anyhow!("secret store is unavailable"))?;
-            let key = secret_store.master_key().ok_or_else(|| {
+            let secrets = secret_store(session)?;
+            let key = secrets.master_key().ok_or_else(|| {
                 anyhow::anyhow!(
                     "Cannot store credentials for '{}': no secrets encryption key is configured \
                      (set BEACON_SECRETS_KEY to a base64 32-byte key) to enable encrypted \
@@ -632,14 +585,18 @@ pub(crate) async fn drop_view(
     name: &TableReference,
     if_exists: bool,
 ) -> anyhow::Result<()> {
-    let Ok(provider) = session.table_provider(name.clone()).await else {
-        if if_exists {
-            return Ok(());
+    connect_catalog_of(session, name).await?;
+    // A view that does not load has no provider to check.
+    if !is_unloaded_view(session, name) {
+        let Ok(provider) = session.table_provider(name.clone()).await else {
+            if if_exists {
+                return Ok(());
+            }
+            anyhow::bail!("View '{name}' does not exist");
+        };
+        if !provider.is::<ViewTable>() {
+            anyhow::bail!("'{name}' is not a view; use DROP TABLE");
         }
-        anyhow::bail!("View '{name}' does not exist");
-    };
-    if !provider.is::<ViewTable>() {
-        anyhow::bail!("'{name}' is not a view; use DROP TABLE");
     }
     session.deregister_table(name.clone())?;
     super::comments::remove_dropped(session, name).await;
@@ -914,7 +871,8 @@ pub(crate) async fn create_index(
         name,
         using,
     };
-    catalog_operations(session, table)?
+    catalog_operations(session, table)
+        .await?
         .create_index(table, index)
         .await
 }
@@ -925,7 +883,8 @@ pub(crate) async fn drop_index(
     table: &TableReference,
     name: &str,
 ) -> anyhow::Result<()> {
-    catalog_operations(session, table)?
+    catalog_operations(session, table)
+        .await?
         .drop_index(table, name)
         .await
 }
@@ -935,7 +894,8 @@ pub(crate) async fn list_indexes(
     session: &Arc<SessionContext>,
     table: &TableReference,
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
-    let indices = catalog_operations(session, table)?
+    let indices = catalog_operations(session, table)
+        .await?
         .list_indexes(table)
         .await?;
 
@@ -1059,7 +1019,8 @@ pub(crate) async fn compact_table(
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
     use arrow::array::{ArrayRef, UInt64Array};
 
-    let report = catalog_operations(session, table)?
+    let report = catalog_operations(session, table)
+        .await?
         .compact_table(table, options)
         .await?;
 

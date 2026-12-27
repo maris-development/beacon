@@ -14,7 +14,8 @@ use anyhow::Context;
 use arrow::array::{Array, AsArray, StringArray};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
-use beacon_catalog::comments::{ensure_column, TableComments};
+use beacon_catalog::attached_catalogs::connect_catalog_of;
+use beacon_local_catalog::comments::{ensure_column, TableComments};
 use datafusion::common::{ResolvedTableReference, TableReference};
 use datafusion::prelude::SessionContext;
 
@@ -211,6 +212,7 @@ async fn can_comment(
             "table '{table}' is in a metadata schema, so it cannot have comments"
         );
     }
+    let connected = connect_catalog_of(session, table).await;
     // The check fails for a catalog that is not attached.
     if session.table_exist(table.clone()).unwrap_or(false) {
         return Ok(true);
@@ -218,6 +220,7 @@ async fn can_comment(
     if removes && !load_comments(session, table).await?.is_empty() {
         return Ok(true);
     }
+    connected?;
     anyhow::ensure!(if_exists, "table '{table}' not found");
     Ok(false)
 }
@@ -264,7 +267,7 @@ pub(crate) async fn change(
     // The first change of a process also compacts, so many short runs do not pile up versions.
     if *count % COMPACT_INTERVAL == 0 {
         // A read that runs now can use an old version for some time.
-        let sql = format!("COMPACT TABLE {COMMENTS_TABLE} WITH ('cleanup_older_than' '1h')");
+        let sql = format!("COMPACT TABLE {store} WITH ('cleanup_older_than' '1h')");
         if let Err(error) = run(session, sql).await {
             tracing::warn!("Failed to compact {COMMENTS_TABLE}: {error:#}");
         }
@@ -375,10 +378,11 @@ fn store_name(session: &SessionContext) -> String {
 
 /// The SQL name of the comments table, or `None` after the super-user drops it.
 fn comments_table(session: &SessionContext) -> Option<String> {
-    session
-        .table_exist(COMMENTS_TABLE)
-        .unwrap_or(false)
-        .then(|| store_name(session))
+    let store = store_name(session);
+    match session.table_exist(store.as_str()) {
+        Ok(true) => Some(store),
+        _ => None,
+    }
 }
 
 fn table_filter(table: &ResolvedTableReference) -> String {

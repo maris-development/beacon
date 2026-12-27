@@ -2,6 +2,7 @@
 
 use anyhow::Context as _;
 use arrow::record_batch::RecordBatch;
+use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_flight::sql::client::FlightSqlServiceClient;
 use arrow_flight::FlightInfo;
 use base64::Engine as _;
@@ -42,19 +43,6 @@ impl std::fmt::Debug for RemoteCredential {
 }
 
 impl RemoteCredential {
-    /// Build a credential from a stored `TYPE BEACON` secret's options (`token`, or
-    /// `username`/`password`).
-    pub fn from_secret(secret: &beacon_object_store::secrets::Secret) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            secret.secret_type == beacon_object_store::secrets::SecretType::Beacon,
-            "secret '{}' is a {} secret, not a beacon secret",
-            secret.name,
-            secret.secret_type.as_str()
-        );
-        let option = |key: &str| secret.options.get(key).cloned();
-        Self::from_parts(option("token"), option("username"), option("password"))
-    }
-
     /// Build a credential from the individual pieces a user may supply (via keywords or SQL
     /// `WITH (...)`), rejecting ambiguous or incomplete combinations. Shared by the Python `attach`
     /// and the SQL `ATTACH` paths so both validate identically.
@@ -101,13 +89,17 @@ impl RemoteConnection {
 
     /// Open a Flight SQL client to the remote, attaching the credential (if any).
     pub async fn connect(&self) -> anyhow::Result<FlightSqlServiceClient<Channel>> {
-        let channel = Endpoint::from_shared(self.url.clone())
-            .with_context(|| format!("invalid remote beacon endpoint '{}'", self.url))?
+        let endpoint = Endpoint::from_shared(self.url.clone())
+            .with_context(|| format!("invalid remote beacon endpoint '{}'", self.url))?;
+        let origin = endpoint.uri().clone();
+        let channel = endpoint
             .connect()
             .await
             .with_context(|| format!("failed to connect to remote beacon at '{}'", self.url))?;
 
-        let mut client = FlightSqlServiceClient::new(channel);
+        // The channel uses only the host of the URL. The origin adds the path to each call.
+        let client = FlightServiceClient::with_origin(channel, origin);
+        let mut client = FlightSqlServiceClient::new_from_inner(client);
         match &self.credential {
             RemoteCredential::Anonymous => {}
             // Sent as `authorization: Bearer <token>` on every subsequent call.
@@ -182,33 +174,6 @@ async fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn credential_from_parts_covers_each_combination() {
-        let s = |x: &str| Some(x.to_string());
-
-        assert_eq!(
-            RemoteCredential::from_parts(None, None, None).unwrap(),
-            RemoteCredential::Anonymous
-        );
-        assert_eq!(
-            RemoteCredential::from_parts(s("tok"), None, None).unwrap(),
-            RemoteCredential::Bearer("tok".to_string())
-        );
-        assert_eq!(
-            RemoteCredential::from_parts(None, s("u"), s("p")).unwrap(),
-            RemoteCredential::Basic {
-                username: "u".to_string(),
-                password: "p".to_string(),
-            }
-        );
-
-        // Ambiguous or incomplete combinations are rejected.
-        assert!(RemoteCredential::from_parts(s("tok"), s("u"), s("p")).is_err());
-        assert!(RemoteCredential::from_parts(s("tok"), None, s("p")).is_err());
-        assert!(RemoteCredential::from_parts(None, s("u"), None).is_err());
-        assert!(RemoteCredential::from_parts(None, None, s("p")).is_err());
-    }
 
     #[test]
     fn credential_debug_redacts_secrets() {

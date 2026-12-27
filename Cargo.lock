@@ -1426,32 +1426,15 @@ name = "beacon-catalog"
 version = "2.1.0"
 dependencies = [
  "anyhow",
- "arrow 59.3.3",
  "async-trait",
- "beacon-common",
  "beacon-datafusion-ext",
- "beacon-delta",
- "beacon-erddap",
- "beacon-external-table",
- "beacon-functions",
- "beacon-iceberg",
- "beacon-icechunk",
- "beacon-lance",
- "beacon-plugin-tables",
- "beacon-remote",
- "beacon-sql-databases",
+ "beacon-object-store",
  "datafusion",
- "futures",
- "object_store 0.13.2",
  "parking_lot",
- "secrecy",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
- "typetag",
- "url",
- "utoipa",
 ]
 
 [[package]]
@@ -1502,6 +1485,7 @@ dependencies = [
  "beacon-icechunk",
  "beacon-json-query",
  "beacon-lance",
+ "beacon-local-catalog",
  "beacon-nd-execution",
  "beacon-nd-scan",
  "beacon-planner",
@@ -1509,7 +1493,7 @@ dependencies = [
  "beacon-plugin-loader",
  "beacon-plugin-tables",
  "beacon-redb-store",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-type-widening",
  "bytes",
  "chrono",
@@ -1929,6 +1913,7 @@ dependencies = [
  "anyhow",
  "arrow 59.3.3",
  "async-trait",
+ "beacon-catalog",
  "beacon-datafusion-ext",
  "bytes",
  "chrono",
@@ -1949,6 +1934,40 @@ dependencies = [
  "tracing",
  "typetag",
  "url",
+]
+
+[[package]]
+name = "beacon-local-catalog"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "arrow 59.3.3",
+ "async-trait",
+ "beacon-catalog",
+ "beacon-common",
+ "beacon-datafusion-ext",
+ "beacon-delta",
+ "beacon-erddap",
+ "beacon-external-table",
+ "beacon-functions",
+ "beacon-iceberg",
+ "beacon-icechunk",
+ "beacon-lance",
+ "beacon-object-store",
+ "beacon-plugin-tables",
+ "beacon-remote-catalog",
+ "beacon-sql-databases",
+ "datafusion",
+ "futures",
+ "object_store 0.13.2",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "typetag",
+ "url",
+ "utoipa",
 ]
 
 [[package]]
@@ -2076,15 +2095,20 @@ dependencies = [
 name = "beacon-object-store"
 version = "2.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
+ "chacha20poly1305",
  "chrono",
  "datafusion",
  "futures",
  "moka",
  "object_store 0.13.2",
  "parking_lot",
+ "secrecy",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -2108,9 +2132,11 @@ dependencies = [
  "beacon-iceberg",
  "beacon-icechunk",
  "beacon-lance",
+ "beacon-local-catalog",
+ "beacon-object-store",
  "beacon-plugin-loader",
  "beacon-plugin-tables",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-sql-databases",
  "beacon-sql-functions",
  "beacon-sql-parser",
@@ -2157,7 +2183,7 @@ dependencies = [
  "beacon-plugin-registry",
  "beacon-plugin-sdk",
  "beacon-plugin-tables",
- "beacon-remote",
+ "beacon-remote-catalog",
  "beacon-sql-functions",
  "bytes",
  "chrono",
@@ -2252,7 +2278,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "beacon-remote"
+name = "beacon-remote-catalog"
 version = "2.1.0"
 dependencies = [
  "anyhow",
@@ -2260,6 +2286,7 @@ dependencies = [
  "arrow-flight",
  "async-trait",
  "base64 0.22.1",
+ "beacon-catalog",
  "beacon-datafusion-ext",
  "beacon-object-store",
  "datafusion",
@@ -2269,10 +2296,12 @@ dependencies = [
  "geoarrow-array",
  "geoarrow-schema",
  "parking_lot",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tokio",
  "tonic",
+ "tracing",
  "typetag",
 ]
 
@@ -2354,10 +2383,9 @@ dependencies = [
  "anyhow",
  "arrow 59.3.3",
  "async-trait",
- "base64 0.22.1",
  "beacon-datafusion-ext",
- "beacon-remote",
- "chacha20poly1305",
+ "beacon-object-store",
+ "beacon-remote-catalog",
  "datafusion",
  "datafusion-federation",
  "datafusion-table-providers",

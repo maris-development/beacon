@@ -1,4 +1,6 @@
-//! Federated remote-Beacon tables.
+//! The catalog type `beacon`: another Beacon as a catalog, and its federated tables.
+//!
+//! [`RemoteCatalogType`] opens a [`RemoteCatalogProvider`] for each `ATTACH` of a remote Beacon.
 //!
 //! A `RemoteTableDefinition` points at a table on another Beacon instance and is
 //! served through `datafusion-federation`: the federation optimizer pushes the
@@ -6,6 +8,7 @@
 //! to the remote over Arrow Flight SQL via [`BeaconFlightSqlExecutor`].
 
 mod catalog;
+mod catalog_type;
 mod connection;
 mod definition;
 mod executor;
@@ -14,6 +17,7 @@ mod geometry_sql;
 mod subquery_alias_sql;
 
 pub use catalog::RemoteCatalogProvider;
+pub use catalog_type::RemoteCatalogType;
 pub use connection::{RemoteConnection, RemoteCredential};
 pub use definition::{BeaconRemoteSqlTable, RemoteTableDefinition, unresolved_schema};
 pub use executor::{BeaconFlightSqlExecutor, apply_pushed_filters};

@@ -16,9 +16,10 @@ use beacon_arrow_parquet::datafusion::ParquetFormatFactory;
 use beacon_arrow_tiff::datafusion::TiffFormatFactory;
 use beacon_arrow_zarr::datafusion::ZarrFormatFactory;
 use beacon_arrow_zarr::ZarrConfig;
-use beacon_catalog::local_catalog::LocalCatalog;
+use beacon_catalog::catalog_type::{CatalogType, CatalogTypes};
+use beacon_catalog::operations::BeaconCatalog;
+use beacon_catalog::stored_catalog::ConnectLimits;
 use beacon_datafusion_ext::{
-    catalog::BeaconCatalog,
     consts::{DEFAULT_DB_STORE_URL_OBJECT_URL, TMP_STORE_URL_OBJECT_URL},
     format_ext::{new_file_format_registry_handle, FileFormatFactoryExt, FileFormatRegistry},
     listing_factory::{DefaultStore, ListingFactory, RootStore},
@@ -26,6 +27,7 @@ use beacon_datafusion_ext::{
     secrets::SecretStore,
     session_cell::{new_session_cell, SessionCell},
 };
+use beacon_local_catalog::local_catalog::LocalCatalog;
 use beacon_type_widening::{
     ArrowTypeWidening, ArrowTypeWideningStrategy, DefaultArrowTypeWidening, TypeConflict,
 };
@@ -114,6 +116,10 @@ pub struct RuntimeBuilder {
     pub read_only: bool,
 
     pub type_widening: Option<Arc<dyn ArrowTypeWideningStrategy>>,
+
+    connect_limits: ConnectLimits,
+
+    catalog_types: Vec<Arc<dyn CatalogType>>,
 }
 
 impl RuntimeBuilder {
@@ -262,6 +268,19 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Adds a type of catalog that `ATTACH` can open, beside a remote Beacon.
+    pub fn with_catalog_type(mut self, catalog_type: Arc<dyn CatalogType>) -> Self {
+        self.catalog_types.push(catalog_type);
+        self
+    }
+
+    /// Set the time limits for the connection of the stored catalogs. Only the tests need this.
+    #[doc(hidden)]
+    pub fn with_connect_limits(mut self, limits: ConnectLimits) -> Self {
+        self.connect_limits = limits;
+        self
+    }
+
     /// Set the rule for every schema merge in this runtime.
     ///
     /// Each format merges the files behind one URL. `FastObjectTable` merges the
@@ -384,10 +403,11 @@ impl RuntimeBuilder {
         ));
         query_metrics.ensure_table().await?;
 
-        // The comments and crawlers tables always exist. `read_only` refuses only the statements of a caller,
+        // The comments, crawlers and catalogs tables always exist. `read_only` refuses only the statements of a caller,
         // so a read-only database gets the tables too.
         crate::statement_plan::comments::ensure_comments_table(&session_ctx).await?;
         beacon_planner::crawler_table::ensure_crawlers_table(&session_ctx).await?;
+        beacon_planner::attach::ensure_catalogs_table(&session_ctx).await?;
 
         // The migrations need the loaded tables and the internal tables above. No user query runs
         // yet, and the crawlers load later.
@@ -406,6 +426,16 @@ impl RuntimeBuilder {
             plugins.clone(),
             queries.clone(),
         )?;
+
+        // This also loads views, which can read `beacon.system`. The crawlers can start queries, so they
+        // come last.
+        beacon_planner::attach::attach_stored_catalogs(
+            &session_ctx,
+            &session_cell,
+            &runtime_handle,
+            self.connect_limits,
+        )
+        .await;
 
         init_crawler_manager(&self, &session_ctx, session_cell.clone(), file_formats).await?;
 
@@ -791,7 +821,7 @@ fn build_session_state(
     session_config: SessionConfig,
     runtime_env: Arc<RuntimeEnv>,
     session_cell: SessionCell,
-    plugin_functions: Arc<dyn beacon_remote::LocalFunctions>,
+    plugin_functions: Arc<dyn beacon_remote_catalog::LocalFunctions>,
 ) -> anyhow::Result<datafusion::execution::context::SessionState> {
     // Narrow every scan to the columns the query reads before any other rule.
     // CSE copies every input column into an intermediate projection, one linear
@@ -803,7 +833,7 @@ fn build_session_state(
     // at remote tables get pushed down. The matching `FederatedPlanner` lives in
     // `BeaconQueryPlanner`'s extension planners. Native plugin calls stay local.
     optimizer_rules
-        .extend(beacon_remote::federation_optimizer_rules_with(plugin_functions));
+        .extend(beacon_remote_catalog::federation_optimizer_rules_with(plugin_functions));
 
     let mut state_builder = SessionStateBuilder::new()
         .with_config(session_config)
@@ -861,6 +891,10 @@ fn build_session_config(
     session_cell: SessionCell,
     runtime_handle: &Handle,
 ) -> anyhow::Result<SessionConfig> {
+    let mut catalog_types = CatalogTypes::new(Arc::new(beacon_remote_catalog::RemoteCatalogType));
+    for catalog_type in &builder.catalog_types {
+        catalog_types.add(catalog_type.clone())?;
+    }
     // The managed tables and the statistics tables share one warehouse.
     let warehouse = Arc::new(beacon_lance::LanceWarehouse::new(db_store));
     // Plan-time code reaches these settings through the SessionConfig extensions,
@@ -885,6 +919,10 @@ fn build_session_config(
         .with_extension(Arc::new(
             crate::statement_plan::comments::CommentWriter::default(),
         ))
+        // Runs the changes of the attached catalogs one by one.
+        .with_extension(Arc::new(crate::attached_catalogs::AttachLock::default()))
+        // The types that `ATTACH` can open.
+        .with_extension(Arc::new(catalog_types))
         // The decoded GeoParquet footers of this runtime, kept apart from other runtimes.
         .with_extension(Arc::new(GeoParquetFileCache::new()))
         // The rule for every schema merge in this process. Each format merges
