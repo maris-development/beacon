@@ -18,7 +18,6 @@ use datafusion::{
 
 use super::{logical, physical, SessionCell};
 
-
 /// Beacon's [`QueryPlanner`].
 ///
 /// DataFusion's parser produces standard [`LogicalPlan::Ddl`]/[`LogicalPlan::Dml`]

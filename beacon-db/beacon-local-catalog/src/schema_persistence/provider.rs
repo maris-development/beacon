@@ -309,9 +309,7 @@ impl SchemaProvider for PersistentSchemaProvider {
         }
         let unloaded = self.unloaded.lock().get(name).cloned();
         match unloaded {
-            Some(unloaded) if unloaded.is_view() => {
-                self.load_view(name, unloaded.definition).await
-            }
+            Some(unloaded) if unloaded.is_view() => self.load_view(name, unloaded.definition).await,
             // No load here: each view on the table would wait for the source again.
             Some(unloaded) => Err(DataFusionError::Plan(format!(
                 "the table '{name}' did not load at the start. Run REFRESH to load it again, or \

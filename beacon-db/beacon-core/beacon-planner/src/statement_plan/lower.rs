@@ -47,9 +47,8 @@ use datafusion::{
 use super::alter_table::alter_table_plan;
 use super::explain::{explain_plan, needs_beacon_plan};
 use super::logical::{
-    CommentOnNode, CommentTarget, CreateFunctionNode,
-    CreateManagedTableNode, DescribeNode, Mutation, ReplaceTableContentsNode,
-    ShowCreateFunctionNode, ShowCreateTableNode,
+    CommentOnNode, CommentTarget, CreateFunctionNode, CreateManagedTableNode, DescribeNode,
+    Mutation, ReplaceTableContentsNode, ShowCreateFunctionNode, ShowCreateTableNode,
 };
 
 /// Render a DataFusion `Expr` back to a SQL string (best-effort). Used to derive
