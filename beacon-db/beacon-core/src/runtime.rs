@@ -278,6 +278,37 @@ impl Runtime {
         result
     }
 
+    /// The schema of the rows that `query` gives, when `validator` permits the query. It does not run
+    /// the query.
+    ///
+    /// The schema is empty for a statement without rows, such as `UPDATE` or `CREATE TABLE`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the validator refuses the query or when it does not plan.
+    pub async fn result_schema(
+        &self,
+        query: crate::query::Query,
+        validator: Arc<dyn PlanValidator>,
+    ) -> anyhow::Result<arrow::datatypes::SchemaRef> {
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let meter =
+            QueryCpuMeter::with_cancellation(validator.limits().cpu_budget, cancellation.clone());
+        let runtime = self.clone();
+        let planned = async move {
+            let plan = runtime
+                .lower_query(query.inner, validator.allows_url_schemes())
+                .await?;
+            validator
+                .validate(&PlanFacts::new(&plan, &runtime.session_ctx))
+                .await?;
+            crate::run_plan::result_schema(&runtime.session_ctx, &plan).await
+        };
+        self.executor
+            .run_until_cancelled(meter.meter_future(planned), cancellation)
+            .await
+    }
+
     /// [`Self::run_query`], on the query executor.
     async fn run_query_on_executor(
         &self,

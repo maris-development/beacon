@@ -24,6 +24,7 @@ pub mod sys;
 use std::sync::Arc;
 
 use anyhow::Context;
+use arrow::datatypes::{Schema, SchemaRef};
 use beacon_auth::{AuthContext, AuthIdentity, Credential};
 use beacon_core::plan_validator::PlanValidator;
 use beacon_core::query::{InnerQuery, Query};
@@ -151,6 +152,28 @@ impl Server {
         }
         self.runtime
             .run_query(query, self.validator(identity))
+            .await
+    }
+
+    /// The schema of the rows that `query` gives for `identity`. It does not run the query.
+    ///
+    /// The schema is empty for a statement without rows, such as `UPDATE` or `CREATE USER`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the caller cannot run the query or when it does not plan.
+    pub async fn result_schema(
+        &self,
+        query: Query,
+        identity: AuthIdentity,
+    ) -> anyhow::Result<SchemaRef> {
+        if let InnerQuery::Sql(sql) = &query.inner {
+            if crate::auth::AuthStatement::parse(sql)?.is_some() {
+                return Ok(Arc::new(Schema::empty()));
+            }
+        }
+        self.runtime
+            .result_schema(query, self.validator(identity))
             .await
     }
 

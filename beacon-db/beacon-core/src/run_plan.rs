@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use arrow::datatypes::SchemaRef;
 use datafusion::{
     execution::SendableRecordBatchStream, logical_expr::LogicalPlan,
     physical_plan::EmptyRecordBatchStream, prelude::SessionContext,
@@ -125,6 +126,21 @@ pub(crate) async fn execute_statement_plan_tracked(
     } else {
         Ok((stream, Some(physical_plan)))
     }
+}
+
+/// The schema of the rows that `plan` gives. It does not run the plan.
+///
+/// The physical plan gives the schema, so it is equal to the schema of the result stream.
+pub(crate) async fn result_schema(
+    session_ctx: &SessionContext,
+    plan: &LogicalPlan,
+) -> anyhow::Result<SchemaRef> {
+    let has_no_rows = matches!(plan, LogicalPlan::Statement(_) | LogicalPlan::Ddl(_));
+    if has_no_rows || crate::statement_plan::is_catalog_statement(plan) {
+        return Ok(Arc::new(arrow::datatypes::Schema::empty()));
+    }
+    let physical_plan = session_ctx.state().create_physical_plan(plan).await?;
+    Ok(physical_plan.schema())
 }
 
 /// The result of a statement that gives no rows.

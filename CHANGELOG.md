@@ -122,6 +122,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `CREATE TABLE` made, because their data stayed without a name. Run `DROP` first.
 - **A read-only database refuses `EXPLAIN ANALYZE` of a write.** `EXPLAIN ANALYZE INSERT` could
   insert rows into a read-only database.
+- **A write through Flight SQL runs once.** The step that prepares a statement also ran it, so an
+  `INSERT` or `UPDATE` could change the data twice. It now only makes the plan.
 - **`EXPLAIN` follows PostgreSQL.** `EXPLAIN` of `UPDATE`, `DELETE` and `CREATE TABLE AS` shows the
   plan that runs, and `EXPLAIN ANALYZE` runs it. `DROP`, `ALTER`, `CREATE VIEW` and a plain
   `CREATE TABLE` have no plan, so `EXPLAIN` gives an error. The route for the plan with metrics
