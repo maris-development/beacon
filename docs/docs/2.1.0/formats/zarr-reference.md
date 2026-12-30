@@ -52,7 +52,7 @@ match your predicates. Spatial and time range queries are therefore fast, also o
 multi-dimensional store.
 
 - Beacon supports Zarr v3 stores. The `zarr.json` entry file marks such a store. Beacon does not find v2 stores, which use `.zarray`, `.zgroup` and `.zattrs` files.
-- Beacon decompresses a compressed chunk automatically. It supports zstd, gzip, blosc and more.
+- Beacon decompresses a compressed chunk automatically. It supports zstd, gzip, zlib, blosc and more.
 - One external table can hold several Zarr stores. Use a glob pattern such as `sst/*/zarr.json`.
 - Beacon fully supports S3 and other object stores.
 - `COUNT(*)` and a row limit (`LIMIT`) also reach the scan.
