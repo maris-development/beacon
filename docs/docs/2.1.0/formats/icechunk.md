@@ -53,6 +53,7 @@ Set an option in `CREATE EXTERNAL TABLE ... OPTIONS (...)`. Set only one of `bra
 | `snapshot` | A snapshot id | None | Read this snapshot. The snapshot does not move. |
 | `read_dimensions` | Dimension names, with commas | The grid of the repository | Read only the arrays on these dimensions. |
 | `skip_unbroadcastable` | `true`, `false` | `false` | Skip a group that does not fit `read_dimensions`. |
+| `virtual_chunk_containers` | URL prefixes with commas between them | None | Read the virtual chunks below these prefixes. |
 
 The [table keys](/docs/2.1.0/formats/#table-keys) do not apply to an Icechunk table.
 
@@ -63,4 +64,4 @@ The [Icechunk reference](/docs/2.1.0/formats/icechunk-reference) gives the detai
 - [Predicate pushdown](/docs/2.1.0/formats/icechunk-reference#predicate-pushdown)
 - [Storage](/docs/2.1.0/formats/icechunk-reference#storage) and credentials
 - [Virtual chunk references](/docs/2.1.0/formats/icechunk-reference#virtual-chunk-references),
-  which Beacon does not read
+  which a table reads with the option `virtual_chunk_containers`

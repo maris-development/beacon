@@ -12,6 +12,11 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Added
 
+- **Virtual chunks in Icechunk tables.** `CREATE EXTERNAL TABLE ... STORED AS ICECHUNK` takes the
+  option `virtual_chunk_containers`, a list of URL prefixes. The table then reads the chunks that a
+  VirtualiZarr repository references in netCDF4 or HDF5 files below these prefixes. Beacon reads them
+  through its own object stores, so storage secrets apply. Icechunk is now version 2.6.0. See
+  [Virtual chunk references](docs/docs/2.1.0/formats/icechunk-reference.md#virtual-chunk-references).
 - **Attached catalogs stay after a restart.** Beacon stores each `ATTACH` in the internal table
   `__beacon_catalogs`, and the next start attaches the catalog again. `DETACH` deletes the row. The
   row also holds the password or the token. With `BEACON_SECRETS_KEY` it is encrypted. Without the

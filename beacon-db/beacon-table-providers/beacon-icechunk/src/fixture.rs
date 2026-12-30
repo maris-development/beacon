@@ -5,7 +5,6 @@
 //! same repositories the crate's own tests use, so the fixture lives here
 //! rather than being duplicated per test binary.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +13,8 @@ use zarrs::array::{ArrayBuilder, data_type};
 use zarrs::group::GroupBuilder;
 use zarrs_icechunk::AsyncIcechunkStore;
 use zarrs_icechunk::icechunk::format::manifest::{VirtualChunkLocation, VirtualChunkRef};
-use zarrs_icechunk::icechunk::{Repository, Store, storage};
+use zarrs_icechunk::icechunk::virtual_chunks::VirtualChunkContainer;
+use zarrs_icechunk::icechunk::{Repository, RepositoryConfig, Store, storage};
 
 /// The two versions [`write_gridded_repository`] commits.
 pub struct FixtureSnapshots {
@@ -54,7 +54,8 @@ pub async fn write_gridded_repository(path: &Path) -> anyhow::Result<FixtureSnap
     let storage = storage::new_local_filesystem_storage(path)
         .await
         .context("failed to open local Icechunk storage")?;
-    let repository = Repository::create(None, storage, HashMap::new(), None, true)
+    let repository = Repository::create(storage)
+        .execute()
         .await
         .context("failed to create the Icechunk repository")?;
 
@@ -70,7 +71,8 @@ pub async fn append_commit(path: &Path, sst_value: f64) -> anyhow::Result<String
     let storage = storage::new_local_filesystem_storage(path)
         .await
         .context("failed to open local Icechunk storage")?;
-    let repository = Repository::open(None, storage, HashMap::new())
+    let repository = Repository::open(storage)
+        .execute()
         .await
         .context("failed to open the Icechunk repository")?;
     write_commit(&repository, sst_value, "rewrite sst again").await
@@ -176,23 +178,53 @@ async fn write_commit(
 /// The reference is written without container validation, so the repository can
 /// name a file that no configured container covers — the shape a VirtualiZarr
 /// conversion produces. Reading it back requires an authorized virtual chunk
-/// container, which Beacon never supplies.
+/// container, which only the option `virtual_chunk_containers` supplies.
 pub async fn write_virtual_chunk_repository(
     path: &Path,
     referenced_file: &Path,
 ) -> anyhow::Result<()> {
-    // The referenced file holds the raw little-endian bytes of one chunk.
-    let values: Vec<f64> = (0..LONS).map(|i| i as f64).collect();
-    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    std::fs::write(referenced_file, &bytes)
+    std::fs::write(referenced_file, virtual_chunk_bytes())
         .with_context(|| format!("failed to write {}", referenced_file.display()))?;
+    let location = VirtualChunkLocation::from_url(
+        url::Url::from_file_path(referenced_file)
+            .map_err(|()| anyhow::anyhow!("referenced file must be an absolute path"))?
+            .as_str(),
+    )?;
+    write_virtual_reference(path, location, vec![]).await
+}
+
+/// The raw little-endian bytes of the chunk that a virtual reference names: the
+/// numbers from 0 to `LONS`.
+pub fn virtual_chunk_bytes() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in 0..LONS {
+        bytes.extend_from_slice(&(value as f64).to_le_bytes());
+    }
+    bytes
+}
+
+/// Write a repository with the containers `containers`, whose only chunk is a
+/// virtual reference to [`virtual_chunk_bytes`] at `location`.
+pub async fn write_virtual_reference(
+    path: &Path,
+    location: VirtualChunkLocation,
+    containers: Vec<VirtualChunkContainer>,
+) -> anyhow::Result<()> {
+    let mut config = RepositoryConfig::default();
+    for container in containers {
+        config
+            .set_virtual_chunk_container(container)
+            .map_err(anyhow::Error::msg)?;
+    }
 
     std::fs::create_dir_all(path)
         .with_context(|| format!("failed to create {}", path.display()))?;
     let storage = storage::new_local_filesystem_storage(path)
         .await
         .context("failed to open local Icechunk storage")?;
-    let repository = Repository::create(None, storage, HashMap::new(), None, true)
+    let repository = Repository::create(storage)
+        .config(config)
+        .execute()
         .await
         .context("failed to create the Icechunk repository")?;
 
@@ -214,11 +246,6 @@ pub async fn write_virtual_chunk_repository(
         .build(store.clone(), "/values")?;
     array.async_store_metadata().await?;
 
-    let location = VirtualChunkLocation::from_url(
-        url::Url::from_file_path(referenced_file)
-            .map_err(|()| anyhow::anyhow!("referenced file must be an absolute path"))?
-            .as_str(),
-    )?;
     Store::from_session(store.session())
         .await
         .set_virtual_ref(
@@ -226,7 +253,7 @@ pub async fn write_virtual_chunk_repository(
             VirtualChunkRef {
                 location,
                 offset: 0,
-                length: bytes.len() as u64,
+                length: virtual_chunk_bytes().len() as u64,
                 checksum: None,
             },
             false,

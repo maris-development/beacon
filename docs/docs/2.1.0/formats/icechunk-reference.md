@@ -86,6 +86,7 @@ two. Beacon reads the tip of `main` if you set none.
 | `snapshot` | Snapshot id | None | Read this snapshot. The snapshot does not move. |
 | `read_dimensions` | List of dimension names | The default grid of the repository | The dimensions the table reads. Beacon returns an array only if the list holds every dimension of that array. |
 | `skip_unbroadcastable` | Boolean | `false` | Skip a group that does not fit `read_dimensions`. Beacon writes a warning and reads the next group. Without it the query fails. |
+| `virtual_chunk_containers` | List of URL prefixes | None | The places that virtual chunks can come from. See [Virtual chunk references](#virtual-chunk-references). |
 
 ```sql
 CREATE EXTERNAL TABLE sst_v1
@@ -155,16 +156,39 @@ A `location` without a scheme resolves against the datasets directory:
 A repository can reference a chunk inside a netCDF file or inside an HDF5 file. That file stays
 outside the repository. VirtualiZarr makes this type of reference.
 
-**Beacon does not read a virtual chunk reference.** A query that touches one fails. The error names
-the container.
+By default, Beacon does not read a virtual chunk reference. A query that touches one fails. The error
+names the container. This read is not a read of the repository. It uses the credentials of a
+different object store.
 
-This read is not a read of the repository. It needs the credentials of the object store of the
-referenced file. That object store is a different object store. The user holds no permission for
-it. A chunk inside the repository reads the same way as any other Zarr chunk.
+A super-user permits the containers when they create the table. Give the URL prefixes in
+`virtual_chunk_containers`, with commas between them:
+
+```sql
+CREATE EXTERNAL TABLE sst
+STORED AS ICECHUNK
+LOCATION 'sst/repo'
+OPTIONS ('virtual_chunk_containers' 's3://noaa-data/sst/, https://data.example.org/nc/');
+```
+
+Each caller with the grant on the table then reads the virtual chunks below these prefixes.
+
+| Prefix | Object store |
+| --- | --- |
+| `s3://`, `gs://`, `az://` | The bucket, with its [storage secret](/docs/2.1.0/sql/secrets#storage-secrets) or the credentials in the environment |
+| `https://` | The host, without credentials |
+| `file://` | The local datasets directory only |
+
+- Beacon does not use the endpoint or the credentials that the repository gives for a container.
+- A `file://` prefix is an absolute path in the datasets directory. The files must have the same path
+  as when you made the repository.
+- A prefix cannot contain a space, an escape such as `%20`, or a `..` segment. Use a shorter prefix.
+- The table keeps its object stores. After you change a secret, create the table again or restart
+  Beacon.
+- `read_icechunk` does not read virtual chunks. Use a table.
 
 ## Limits
 
 - Beacon reads a repository. Beacon does not write a repository.
-- Beacon does not read a virtual chunk reference.
+- Beacon reads a virtual chunk reference only in a table with `virtual_chunk_containers`.
 - Beacon does not find a repository automatically. Give a `location` to a function or to a table.
 - A new array from a later commit needs a new table.

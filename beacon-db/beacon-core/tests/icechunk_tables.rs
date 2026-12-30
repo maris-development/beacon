@@ -178,6 +178,38 @@ async fn an_external_table_survives_a_restart() {
     );
 }
 
+/// The option `virtual_chunk_containers` reads a referenced file in the datasets
+/// directory, also after a restart. Without the option the query fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_reads_the_permitted_virtual_chunks() {
+    let rt: TestRuntime = common::restartable_runtime("icechunk-virtual", |b| b).await;
+    let files = rt.datasets_dir().canonicalize().unwrap().join("nc");
+    std::fs::create_dir_all(&files).unwrap();
+    fixture::write_virtual_chunk_repository(
+        &rt.datasets_dir().join("virtual_repo"),
+        &files.join("a.bin"),
+    )
+    .await
+    .unwrap();
+    let prefix = url::Url::from_directory_path(&files).unwrap();
+
+    rt.sql("CREATE EXTERNAL TABLE closed STORED AS ICECHUNK LOCATION 'virtual_repo'")
+        .await;
+    assert!(rt.try_sql("SELECT max(\"values\") FROM closed").await.is_err());
+
+    rt.sql(&format!(
+        "CREATE EXTERNAL TABLE permitted STORED AS ICECHUNK LOCATION 'virtual_repo' \
+         OPTIONS ('virtual_chunk_containers' '{prefix}')"
+    ))
+    .await;
+    let expected = (fixture::LONS - 1) as f64;
+    let sql = "SELECT max(\"values\") FROM permitted";
+    assert_eq!(scalar_f64(&rt.sql(sql).await), expected);
+
+    let rt = rt.restart().await;
+    assert_eq!(scalar_f64(&rt.sql(sql).await), expected);
+}
+
 /// A plain Zarr store still reads through `read_zarr` — Icechunk support does
 /// not change how a listed store is discovered.
 #[tokio::test(flavor = "multi_thread")]
