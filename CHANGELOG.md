@@ -107,6 +107,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **Zarr and Icechunk arrays with the `numcodecs.zlib` codec read.** A group with such an array failed
+  with `codec numcodecs.zlib is not supported`. VirtualiZarr writes this codec for the compressed
+  chunks of a netCDF4 or HDF5 file.
 - **A view that does not load at the start is not lost.** A view over an attached table, over
   `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
   restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
