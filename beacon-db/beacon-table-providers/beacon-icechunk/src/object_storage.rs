@@ -215,9 +215,112 @@ impl Storage for ReadOnlyObjectStorage {
 
 #[cfg(test)]
 mod tests {
+    use icechunk_storage::{Settings, UNATTRIBUTED_LABELS};
     use object_store::memory::InMemory;
 
     use super::*;
+
+    /// A storage below `nc` with the one object `a.nc`, and its metadata.
+    async fn storage_with_object() -> (ReadOnlyObjectStorage, ObjectMeta) {
+        let store = InMemory::new();
+        let path = Path::from("nc/a.nc");
+        store.put(&path, "0123456789".into()).await.unwrap();
+        let meta = store.head(&path).await.unwrap();
+        let storage = ReadOnlyObjectStorage::new(Arc::new(store), Path::from("nc"));
+        (storage, meta)
+    }
+
+    #[tokio::test]
+    async fn a_read_gives_the_range_and_the_version() {
+        let (storage, meta) = storage_with_object().await;
+        let settings = Settings::default();
+        let ctx = StorageContext::without_node(&settings, &UNATTRIBUTED_LABELS);
+
+        for (range, expected) in [(Some(2..5), "234"), (None, "0123456789")] {
+            let (stream, version) = storage
+                .get_object_range(&ctx, "a.nc", range.as_ref())
+                .await
+                .unwrap();
+            let parts: Vec<Bytes> = stream.try_collect().await.unwrap();
+            assert_eq!(parts.concat(), expected.as_bytes());
+            assert!(version.etag().is_some());
+            assert_eq!(version.etag(), meta.e_tag.as_ref());
+        }
+        let modified = storage.get_object_last_modified(&ctx, "a.nc").await;
+        assert_eq!(modified.unwrap(), meta.last_modified);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_its_cause() {
+        let (storage, _) = storage_with_object().await;
+        let settings = Settings::default();
+        let ctx = StorageContext::without_node(&settings, &UNATTRIBUTED_LABELS);
+
+        let Err(absent) = storage.get_object_range(&ctx, "b.nc", None).await else {
+            panic!("an absent object must not read");
+        };
+        assert!(matches!(absent.kind(), StorageErrorKind::ObjectNotFound));
+        let absent = storage.get_object_last_modified(&ctx, "b.nc").await;
+        assert!(matches!(
+            absent.unwrap_err().kind(),
+            StorageErrorKind::ObjectNotFound
+        ));
+
+        let past_the_end = storage.get_object_range(&ctx, "a.nc", Some(&(20..30)));
+        let Err(error) = past_the_end.await else {
+            panic!("a range past the end must not read");
+        };
+        assert!(matches!(error.kind(), StorageErrorKind::ObjectStore(_)));
+        assert!(
+            storage
+                .get_object_last_modified(&ctx, "../x")
+                .await
+                .is_err()
+        );
+    }
+
+    /// Asserts that `result` is the refusal of an operation that is not a read.
+    fn assert_refused<T>(operation: &str, result: StorageResult<T>) {
+        let Err(error) = result else {
+            panic!("{operation} must fail");
+        };
+        assert!(
+            error.to_string().contains("reads virtual chunks only"),
+            "{operation}: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_operation_that_is_not_a_read_fails() {
+        let (storage, meta) = storage_with_object().await;
+        let settings = Settings::default();
+        let ctx = StorageContext::without_node(&settings, &UNATTRIBUTED_LABELS);
+        let version = version_info(&meta);
+
+        assert!(!storage.can_write().await.unwrap());
+        let put = storage.put_object(&ctx, "a.nc", Bytes::new(), None, vec![], None);
+        assert_refused("put", put.await);
+        let copy = storage.copy_object(&ctx, "a.nc", "b.nc", None, &version);
+        assert_refused("copy", copy.await);
+        assert_refused("list", storage.list_objects(&ctx, "").await);
+        let delete = storage.delete_batch(&ctx, "", vec![("a.nc".to_string(), 10)]);
+        assert_refused("delete", delete.await);
+        let conditional = storage.get_object_conditional(&ctx, "a.nc", Some(&version));
+        assert_refused("conditional read", conditional.await);
+
+        let after = storage.store.head(&meta.location).await.unwrap();
+        assert_eq!(after, meta);
+    }
+
+    #[test]
+    fn a_storage_has_a_text_but_no_serialized_form() {
+        let storage = ReadOnlyObjectStorage::new(Arc::new(InMemory::new()), Path::from("nc"));
+        assert!(storage.to_string().contains("nc"));
+        assert!(format!("{storage:?}").contains("nc"));
+        assert_eq!(storage.storage_info().backend_type, "Beacon object store");
+        assert!(serde_json::to_string(&storage).is_err());
+        assert!(serde_json::from_str::<ReadOnlyObjectStorage>("{}").is_err());
+    }
 
     #[test]
     fn a_path_stays_below_the_prefix() {

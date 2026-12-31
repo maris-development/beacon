@@ -18,8 +18,10 @@ use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use tempfile::TempDir;
 use zarrs_icechunk::icechunk::ObjectStoreConfig;
-use zarrs_icechunk::icechunk::format::manifest::VirtualChunkLocation;
-use zarrs_icechunk::icechunk::storage::S3Options;
+use zarrs_icechunk::icechunk::format::manifest::{
+    Checksum, SecondsSinceEpoch, VirtualChunkLocation,
+};
+use zarrs_icechunk::icechunk::storage::{ETag, S3Options};
 use zarrs_icechunk::icechunk::virtual_chunks::VirtualChunkContainer;
 
 /// A session wired the way beacon-core wires one for local paths: a dynamic
@@ -418,7 +420,7 @@ fn expected_sum() -> f64 {
 async fn a_permitted_virtual_chunk_reads_through_the_registered_store() {
     let dir = TempDir::new().unwrap();
     let reference = VirtualChunkLocation::from_url("s3://nc-files/sst/a.nc").unwrap();
-    fixture::write_virtual_reference(dir.path(), reference, vec![])
+    fixture::write_virtual_reference(dir.path(), reference, None, vec![])
         .await
         .unwrap();
     let ctx = session_with_bucket().await;
@@ -452,12 +454,50 @@ async fn the_endpoint_of_the_repository_is_not_used() {
             "s3://nc-files/sst/".to_string(),
             hostile.clone(),
         );
-        fixture::write_virtual_reference(dir.path(), reference, vec![container.unwrap()])
+        fixture::write_virtual_reference(dir.path(), reference, None, vec![container.unwrap()])
             .await
             .unwrap();
 
         let sum = virtual_sum(&ctx, dir.path(), "s3://nc-files/").await.unwrap();
         assert_eq!(sum, expected_sum());
+    }
+}
+
+/// A reference can carry the ETag or the time of its file. A file that changed
+/// after that fails the query instead of giving wrong values.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_file_fails_the_checksum() {
+    let ctx = session_with_bucket().await;
+    let bucket = ctx
+        .runtime_env()
+        .object_store_registry
+        .get_store(&url::Url::parse("s3://nc-files").unwrap())
+        .unwrap();
+    let meta = bucket.head(&ObjectPath::from("sst/a.nc")).await.unwrap();
+    let etag = meta.e_tag.unwrap();
+    let after_write = meta.last_modified.timestamp() as u32 + 1;
+
+    let checksums = [
+        (Checksum::ETag(ETag(etag.clone())), true),
+        (Checksum::ETag(ETag(format!("{etag}-old"))), false),
+        (Checksum::LastModified(SecondsSinceEpoch(after_write)), true),
+        (Checksum::LastModified(SecondsSinceEpoch(1)), false),
+    ];
+    for (checksum, reads) in checksums {
+        let dir = TempDir::new().unwrap();
+        let name = format!("{checksum:?}");
+        let reference = VirtualChunkLocation::from_url("s3://nc-files/sst/a.nc").unwrap();
+        fixture::write_virtual_reference(dir.path(), reference, Some(checksum), vec![])
+            .await
+            .unwrap();
+
+        let sum = virtual_sum(&ctx, dir.path(), "s3://nc-files/").await;
+        if reads {
+            assert_eq!(sum.unwrap(), expected_sum(), "{name}");
+        } else {
+            let error = format!("{:#}", sum.unwrap_err());
+            assert!(error.contains("has changed"), "{name}: {error}");
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use anyhow::Context;
 use zarrs::array::{ArrayBuilder, data_type};
 use zarrs::group::GroupBuilder;
 use zarrs_icechunk::AsyncIcechunkStore;
-use zarrs_icechunk::icechunk::format::manifest::{VirtualChunkLocation, VirtualChunkRef};
+use zarrs_icechunk::icechunk::format::manifest::{Checksum, VirtualChunkLocation, VirtualChunkRef};
 use zarrs_icechunk::icechunk::virtual_chunks::VirtualChunkContainer;
 use zarrs_icechunk::icechunk::{Repository, RepositoryConfig, Store, storage};
 
@@ -190,7 +190,7 @@ pub async fn write_virtual_chunk_repository(
             .map_err(|()| anyhow::anyhow!("referenced file must be an absolute path"))?
             .as_str(),
     )?;
-    write_virtual_reference(path, location, vec![]).await
+    write_virtual_reference(path, location, None, vec![]).await
 }
 
 /// The raw little-endian bytes of the chunk that a virtual reference names: the
@@ -204,10 +204,12 @@ pub fn virtual_chunk_bytes() -> Vec<u8> {
 }
 
 /// Write a repository with the containers `containers`, whose only chunk is a
-/// virtual reference to [`virtual_chunk_bytes`] at `location`.
+/// virtual reference to [`virtual_chunk_bytes`] at `location`. `checksum` names
+/// the version of the referenced file.
 pub async fn write_virtual_reference(
     path: &Path,
     location: VirtualChunkLocation,
+    checksum: Option<Checksum>,
     containers: Vec<VirtualChunkContainer>,
 ) -> anyhow::Result<()> {
     let mut config = RepositoryConfig::default();
@@ -254,7 +256,7 @@ pub async fn write_virtual_reference(
                 location,
                 offset: 0,
                 length: virtual_chunk_bytes().len() as u64,
-                checksum: None,
+                checksum,
             },
             false,
         )
