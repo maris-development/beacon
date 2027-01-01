@@ -1,7 +1,7 @@
 name: Publish beacondb
 
 # This workflow builds the `beacondb` wheels and publishes them to PyPI. A wheel holds the whole
-# engine. It links OpenSSL and PROJ statically, so a machine needs no library.
+# engine. It links OpenSSL statically, so a machine needs no library.
 # The release tag `v*` starts the workflow. The tag `v2.0.0-rc.1` publishes as 2.0.0rc1.
 
 on:
@@ -140,13 +140,14 @@ jobs:
           # The version is exact. The two compression flags below are recent. maturin rejects an
           # unknown flag only after a compile of 30 to 100 minutes.
           maturin-version: v1.14.1
-          # The wheel is abi3, so one build covers CPython 3.10 and later. The two features put
-          # OpenSSL and PROJ inside the wheel. `vendored-openssl` acts on Linux alone.
+          # The wheel is abi3, so one build covers CPython 3.10 and later. `vendored-openssl` puts
+          # OpenSSL inside the wheel, and acts on Linux alone.
           # `release-wheel` is `release`, plus strip, thin LTO and one codegen unit.
+          # `--no-default-features` keeps PROJ out, so the wheel stays below the PyPI limit (#706).
           args: >-
             --profile release-wheel --out dist
             --manifest-path beacon-db/beacon-db-py/Cargo.toml
-            --features vendored-openssl,spatial-proj-bundled
+            --no-default-features --features vendored-openssl
             --compression-method deflated --compression-level 9
           manylinux: ${{ matrix.platform.manylinux }}
           # The container installs what the static build needs. Lance needs protoc and the
@@ -195,6 +196,15 @@ jobs:
             # The `vendored-openssl` feature compiles OpenSSL, so this step installs no
             # openssl-devel. The Configure script of OpenSSL needs IPC::Cmd from the list above.
             perl -MIPC::Cmd -e 'print "perl IPC::Cmd ok\n"'
+
+      # Zopfli writes deflate that is about 3 % smaller than level 9, which PyPI accepts.
+      - name: Recompress wheel with Zopfli
+        shell: bash
+        run: |
+          # The manylinux container writes `dist` as root.
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo chown -R "$(id -u):$(id -g)" dist; fi
+          python3 -m pip install --quiet zopfli==0.4.3
+          python3 scripts/recompress-wheel.py dist/*.whl
 
       - name: Check metadata
         shell: bash

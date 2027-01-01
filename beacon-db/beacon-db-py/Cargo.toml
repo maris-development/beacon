@@ -27,9 +27,10 @@ vendored-openssl = ["dep:openssl"]
 # `--no-default-features` drops the function. The other 122 spatial functions need no library.
 default = ["spatial-proj"]
 spatial-proj = ["beacon-core/spatial-proj"]
-# The same function, but `proj-sys` always compiles PROJ from source. The wheels need this,
-# because a wheel cannot link the PROJ of the build machine. A static PROJ also holds its CRS
-# database, `proj.db`, in the library. The module needs no `PROJ_DATA`.
+# The same function, but `proj-sys` always compiles PROJ from source. A portable wheel with
+# `ST_Transform` needs this, because a wheel cannot link the PROJ of the build machine. A static
+# PROJ also holds its CRS database, `proj.db`, in the library. The module needs no `PROJ_DATA`.
+# The published wheels build with `--no-default-features` and hold no PROJ.
 spatial-proj-bundled = [
     "spatial-proj",
     "beacon-core/spatial-proj-bundled",
