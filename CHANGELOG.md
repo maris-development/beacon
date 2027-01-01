@@ -130,6 +130,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   Beacon now show the type `BASE TABLE`.
 - **Flight SQL `GetTables` loads the table schemas only when the client asks for them.** `ATTACH`
   uses this command. A remote server with this version no longer loads each table for an `ATTACH`.
+- **A write through Flight SQL runs once.** The step that prepares a statement also ran it, so an
+  `INSERT` or `UPDATE` could change the data twice. It now only makes the plan.
 - **`/api/tables-with-schema` returns the table metadata.** Each entry has the new field
   `metadata` with the schema metadata of the table, for example the table comment. The endpoint
   returned only the columns, so the table comment showed only in `/api/table-schema`.

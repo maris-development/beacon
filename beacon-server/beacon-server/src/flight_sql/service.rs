@@ -18,7 +18,7 @@ use crate::flight_sql::{
     },
 };
 use anyhow::Context;
-use arrow::datatypes::Schema;
+use arrow::datatypes::{Schema, SchemaRef};
 use arrow_flight::sql::{
     server::{FlightSqlService, PeekableFlightDataStream},
     ActionClosePreparedStatementRequest, ActionCreatePreparedStatementRequest,
@@ -36,6 +36,9 @@ use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use tonic::{metadata::MetadataValue, transport::Server, Request, Response, Status, Streaming};
 use tracing::info;
+
+/// The stored text of a statement that `get_flight_info` ran. Its ticket gives an empty result.
+const ALREADY_RUN: &str = "";
 
 /// Flight SQL service backed by the shared Beacon runtime.
 #[derive(Clone)]
@@ -87,17 +90,14 @@ impl BeaconFlightSqlService {
         auth: AuthContext,
         descriptor: FlightDescriptor,
     ) -> Result<FlightInfo, Status> {
-        let stream = self
-            .runtime
-            .run_query(
-                beacon_core::query::Query::sql(sql.clone()),
-                auth.identity.clone(),
-            )
-            .await
-            .map_err(|error| self.internal_status(error))?
-            .into_record_stream()
-            .map_err(|error| self.internal_status(error))?;
-        let schema = stream.schema();
+        let schema = self.result_schema(&sql, &auth).await?;
+        // A statement without rows runs here, because a client can ignore its ticket.
+        let sql = if schema.fields().is_empty() {
+            let _ = self.execute_sql_as_flight_stream(sql, auth).await?;
+            ALREADY_RUN.to_string()
+        } else {
+            sql
+        };
         // Statement tickets are one-shot: the SQL is stored once and consumed by `do_get_statement`.
         let handle = self.statements.insert(sql).await;
         let ticket = TicketStatementQuery {
@@ -117,18 +117,18 @@ impl BeaconFlightSqlService {
         let sql = self
             .get_prepared_statement(&query.prepared_statement_handle)
             .await?;
-        let stream = self
-            .runtime
-            .run_query(
-                beacon_core::query::Query::sql(sql),
-                auth.identity.clone(),
-            )
-            .await
-            .map_err(|error| self.internal_status(error))?
-            .into_record_stream()
-            .map_err(|error| self.internal_status(error))?;
+        let schema = self.result_schema(&sql, &auth).await?;
 
-        build_flight_info(stream.schema().as_ref(), &descriptor, &query.as_any())
+        build_flight_info(schema.as_ref(), &descriptor, &query.as_any())
+    }
+
+    /// The schema of the rows that `sql` gives. It does not run the statement.
+    async fn result_schema(&self, sql: &str, auth: &AuthContext) -> Result<SchemaRef, Status> {
+        let query = beacon_core::query::Query::sql(sql.to_string());
+        self.runtime
+            .result_schema(query, auth.identity.clone())
+            .await
+            .map_err(|error| self.internal_status(error))
     }
 
     /// Executes SQL and converts the resulting Arrow stream into Flight data frames.
@@ -313,8 +313,7 @@ impl FlightSqlService for BeaconFlightSqlService {
     ) -> Result<Response<<Self::FlightService as FlightService>::DoGetStream>, Status> {
         let auth = self.authenticator.authorize_request(&request).await?;
         let sql = self.statements.take(&ticket.statement_handle).await?;
-        // `get_flight_info` applied a user statement. A second run fails or repeats the change.
-        let stream = if is_user_statement(&sql) {
+        let stream = if sql == ALREADY_RUN {
             let empty = beacon_core::query_result::QueryResult::empty()
                 .into_record_stream()
                 .map_err(|error| self.internal_status(error))?;
@@ -447,23 +446,12 @@ impl FlightSqlService for BeaconFlightSqlService {
         let auth = self.authenticator.authorize_request(&request).await?;
         let empty_schema = encode_schema(&Schema::empty())?;
 
-        // DDL statements have no result schema and must not be executed here — executing to
-        // infer the schema would cause a double-execution when do_put_prepared_statement_update
-        // runs the statement for real (e.g. CREATE EXTERNAL TABLE would be created twice).
-        let dataset_schema = if is_ddl(&query.query) || is_user_statement(&query.query) {
+        // A DDL statement has no rows, and it can name a table that does not exist yet.
+        let dataset_schema = if is_ddl(&query.query) {
             empty_schema.clone()
         } else {
-            let stream = self
-                .runtime
-            .run_query(
-                beacon_core::query::Query::sql(query.query.clone()),
-                auth.identity.clone(),
-            )
-            .await
-            .map_err(|error| self.internal_status(error))?
-            .into_record_stream()
-            .map_err(|error| self.internal_status(error))?;
-            encode_schema(stream.schema().as_ref())?
+            let schema = self.result_schema(&query.query, &auth).await?;
+            encode_schema(schema.as_ref())?
         };
 
         let prepared_statement_handle = self.prepared_statements.insert(query.query).await;
@@ -493,13 +481,6 @@ fn is_ddl(sql: &str) -> bool {
         || upper.starts_with("DROP ")
         || upper.starts_with("ALTER ")
         || upper.starts_with("TRUNCATE ")
-}
-
-/// Whether `sql` is a statement that manages users or roles, such as `GRANT`.
-///
-/// The parser of the server decides, so a keyword in a string or a comment does not count.
-fn is_user_statement(sql: &str) -> bool {
-    matches!(crate::auth::AuthStatement::parse(sql), Ok(Some(_)))
 }
 
 /// Builds the Flight SQL tonic service for embedding in a caller-managed server

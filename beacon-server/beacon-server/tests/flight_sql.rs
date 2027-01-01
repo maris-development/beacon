@@ -75,6 +75,15 @@ pub(crate) async fn run_sql_rows(
         .expect("stream should drain")
 }
 
+/// The BIGINT that `sql` gives.
+async fn read_number(runtime: &beacon_server::Server, sql: &str) -> i64 {
+    let rows = run_sql_rows(runtime, sql).await;
+    rows[0]
+        .column(0)
+        .as_primitive::<arrow::datatypes::Int64Type>()
+        .value(0)
+}
+
 async fn client(addr: SocketAddr) -> FlightSqlServiceClient<Channel> {
     let channel = Endpoint::new(format!("http://{addr}"))
         .unwrap()
@@ -1176,6 +1185,35 @@ async fn get_tables_metadata_includes_a_created_table() {
     server.handle.abort();
 }
 
+/// The prepare step does not run a write, and a ticket does not run it a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_runs_once() {
+    let server = spawn_server(false).await;
+    let runtime = &server.harness.server;
+    run_sql_rows(runtime, "CREATE TABLE once AS SELECT 0 AS a").await;
+    let mut admin = client(server.addr).await;
+    admin
+        .handshake(common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await
+        .unwrap();
+    let update = "UPDATE once SET a = a + 1".to_string();
+
+    let mut prepared = admin.prepare(update.clone(), None).await.unwrap();
+    prepared.execute_update().await.unwrap();
+    assert_eq!(read_number(runtime, "SELECT a FROM once").await, 1);
+
+    for info in [
+        prepared.execute().await.unwrap(),
+        admin.execute(update, None).await.unwrap(),
+    ] {
+        let ticket = info.endpoint[0].ticket.clone().unwrap();
+        let rows = admin.do_get(ticket).await.unwrap();
+        rows.try_collect::<Vec<_>>().await.unwrap();
+    }
+    assert_eq!(read_number(runtime, "SELECT a FROM once").await, 3);
+    server.handle.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_update_inserts_rows() {
     let server = spawn_server(false).await;
@@ -1202,13 +1240,7 @@ async fn prepared_update_inserts_rows() {
     prepared.close().await.unwrap();
 
     // The rows really landed.
-    let rows = run_sql_rows(runtime, &format!("SELECT count(*) FROM {table}")).await;
-    let count = rows[0]
-        .column(0)
-        .as_any()
-        .downcast_ref::<arrow::array::Int64Array>()
-        .expect("count is Int64")
-        .value(0);
+    let count = read_number(runtime, &format!("SELECT count(*) FROM {table}")).await;
     assert_eq!(count, 2, "the prepared INSERT should have added two rows");
 
     run_sql_rows(runtime, &format!("DROP TABLE {table}")).await;
