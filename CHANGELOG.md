@@ -111,6 +111,9 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `DROP TABLE __materialized__` deleted the data of all materialized views. A `DROP` that cannot delete
   the definition of the table now fails, and the table stays. Before, Beacon only logged this, and the
   table came back after a restart.
+- **Zarr and Icechunk arrays with the `numcodecs.zlib` codec read.** A group with such an array failed
+  with `codec numcodecs.zlib is not supported`. VirtualiZarr writes this codec for the compressed
+  chunks of a netCDF4 or HDF5 file.
 - **A view that does not load at the start is not lost.** A view over an attached table, over
   `beacon.system`, over a table that is gone, or over a view with a later name was absent after a
   restart. The view now keeps its name and loads at a later query. A query gives the reason until then. `CREATE VIEW` with the name of
@@ -131,6 +134,8 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   Beacon now show the type `BASE TABLE`.
 - **Flight SQL `GetTables` loads the table schemas only when the client asks for them.** `ATTACH`
   uses this command. A remote server with this version no longer loads each table for an `ATTACH`.
+- **A write through Flight SQL runs once.** The step that prepares a statement also ran it, so an
+  `INSERT` or `UPDATE` could change the data twice. It now only makes the plan.
 - **`/api/tables-with-schema` returns the table metadata.** Each entry has the new field
   `metadata` with the schema metadata of the table, for example the table comment. The endpoint
   returned only the columns, so the table comment showed only in `/api/table-schema`.
