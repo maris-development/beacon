@@ -107,6 +107,10 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 
 ### Fixed
 
+- **`DROP` deletes only its own table.** `DROP TABLE lance` deleted the data of all managed tables, and
+  `DROP TABLE __materialized__` deleted the data of all materialized views. A `DROP` that cannot delete
+  the definition of the table now fails, and the table stays. Before, Beacon only logged this, and the
+  table came back after a restart.
 - **Zarr and Icechunk arrays with the `numcodecs.zlib` codec read.** A group with such an array failed
   with `codec numcodecs.zlib is not supported`. VirtualiZarr writes this codec for the compressed
   chunks of a netCDF4 or HDF5 file.

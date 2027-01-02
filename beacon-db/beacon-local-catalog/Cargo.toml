@@ -40,3 +40,6 @@ beacon-erddap = { path = "../beacon-table-providers/beacon-erddap" }
 beacon-iceberg = { path = "../beacon-table-providers/beacon-iceberg" }
 beacon-icechunk = { path = "../beacon-table-providers/beacon-icechunk" }
 beacon-lance = { path = "../beacon-table-providers/beacon-lance" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
