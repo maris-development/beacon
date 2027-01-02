@@ -11,21 +11,22 @@ use arrow::datatypes::{Field, Schema as ArrowSchema};
 use beacon_catalog::operations::SchemaChange;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::{ColumnAlteration, NewColumnTransform};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::io::lance_compatible_type;
 use crate::warehouse::LanceWarehouse;
 
-/// Apply `changes` in order to the Lance table at `uri`. Serialized against
-/// concurrent writers via the warehouse's per-dataset lock.
+/// Apply `changes` in order to the Lance table at `uri`.
+///
+/// `_lock` is the lock of `uri` from [`LanceWarehouse::lock`], so no other write runs. The caller
+/// waits for it, because a cancel must stop that wait but not the changes.
 pub async fn alter_table(
     warehouse: &LanceWarehouse,
     uri: &str,
     changes: &[SchemaChange],
+    _lock: OwnedMutexGuard<()>,
 ) -> anyhow::Result<()> {
     tracing::info!(uri = %uri, changes = changes.len(), "altering Lance table");
-
-    let lock = warehouse.lock(uri);
-    let _guard = lock.lock().await;
 
     let mut dataset = DatasetBuilder::from_uri(uri)
         .with_session(warehouse.session())

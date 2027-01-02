@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use arrow::{datatypes::SchemaRef, record_batch::RecordBatch};
+use beacon_catalog::attached_catalogs::lock_table_name;
 use beacon_datafusion_ext::{
     consts::DEFAULT_DB_STORE_URL_OBJECT_URL,
     table_ext::{
@@ -44,6 +45,7 @@ pub(crate) async fn create_materialized_view(
 ) -> anyhow::Result<()> {
     let table_ref = crate::table_name::table_reference(name);
     crate::name_rule::check_new_name("Materialized view", table_ref.table())?;
+    let _lock = lock_table_name(session_ctx, &table_ref).await?;
 
     if session_ctx.table_exist(table_ref.clone())? {
         return Err(crate::schema_persistence::default_table::already_exists_error(
@@ -93,6 +95,7 @@ pub(crate) async fn refresh_table(
     name: &str,
 ) -> anyhow::Result<()> {
     let table_ref = crate::table_name::table_reference(name);
+    let _lock = lock_table_name(session_ctx, &table_ref).await?;
     let provider = session_ctx
         .table_provider(table_ref)
         .await
@@ -202,10 +205,10 @@ pub(crate) async fn delete_tables_prefix(session_ctx: &SessionContext, prefix: &
 ///
 /// Re-runs the view's stored SQL into a fresh versioned Parquet file, so the
 /// existing data remains usable if anything fails before the swap, then reclaims
-/// the old file.
+/// the old file. The caller holds the lock of the name.
 ///
 /// Errors if `name` does not resolve to a `MaterializedView` provider.
-pub(crate) async fn refresh_materialized_view(
+async fn refresh_materialized_view(
     session_ctx: &Arc<SessionContext>,
     name: &str,
 ) -> anyhow::Result<()> {

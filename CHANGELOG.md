@@ -127,6 +127,13 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
 - **Index statements and `COMPACT TABLE` accept each table name.** `CREATE INDEX`, `DROP INDEX`,
   `SHOW INDEXES` and `COMPACT TABLE` did not find a table such as `public."my-table"`, with a schema
   and a dash in its name.
+- **Statements for one table name run one by one.** `CREATE`, `DROP`, `ALTER`, `REFRESH` and the
+  crawlers lock the name of the table. Two `CREATE VIEW` statements for one name could both succeed,
+  and a `REFRESH` next to a `DROP` could bring the table back. A `DROP` now waits for a `REFRESH`, a
+  `CREATE MATERIALIZED VIEW`, a `CREATE EXTERNAL TABLE` or a crawler that works on the same name.
+- **A cancelled `DROP TABLE` completes.** A cancel could remove the table and keep its data. A later
+  `CREATE TABLE` with that name then failed. `ALTER TABLE` and `DROP VIEW` complete too. A cancel
+  before the statement has the lock of the name still stops it.
 - **`DETACH` removes the catalog.** The name stayed as an empty catalog in the listings.
 - **`ATTACH` lists only the tables of the remote itself.** For a remote with an attached
   catalog of its own, the table `lake.public.obs` of that remote showed as its `public.obs`.

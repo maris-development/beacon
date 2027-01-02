@@ -8,17 +8,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use beacon_catalog::attached_catalogs::{catalog_operations, connect_catalog_of};
+use beacon_catalog::attached_catalogs::{beacon_catalog, lock_table_name};
+use beacon_catalog::name_lock::LockedName;
 use beacon_local_catalog::local_catalog::lance_warehouse;
 use beacon_local_catalog::schema_persistence::is_unloaded_view;
 use beacon_catalog::operations::{CreateIndex, SchemaChange};
 use beacon_datafusion_ext::create_external::single_location;
-use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition};
+use beacon_datafusion_ext::table_ext::{MaterializedView, TableDefinition, INTERNAL_TABLE_PREFIX};
 use beacon_remote_catalog::{unresolved_schema, RemoteTableDefinition};
 use beacon_object_store::{secrets::secret_store, EncryptedSecret};
 use beacon_sql_databases::{SqlDatabaseTableDefinition, SqlEngine};
 use datafusion::{
-    catalog::TableProviderFactory,
+    catalog::{TableProvider, TableProviderFactory},
     common::TableReference,
     datasource::ViewTable,
     execution::{SendableRecordBatchStream, TaskContext},
@@ -29,10 +30,20 @@ use datafusion::{
         AlterColumnOperation, AlterTableOperation, ColumnDef as SqlColumnDef, Ident as SqlIdent,
     },
 };
+use tokio::sync::OwnedMutexGuard;
 
 use super::functions::AlterTypeContextProvider;
 use super::logical::{AlterTableSpec, Mutation};
 use super::materialized_view::delete_tables_prefix;
+use crate::run_to_end::run_to_end;
+
+/// The lock to hold while the comments of `table` change.
+///
+/// A comment change can create `__beacon_comments`, which locks that name. So a statement for an
+/// internal table frees its name first, or both can wait forever.
+fn lock_for_comments(table: &TableReference, lock: LockedName) -> Option<LockedName> {
+    (!table.table().starts_with(INTERNAL_TABLE_PREFIX)).then_some(lock)
+}
 
 /// Drop a managed table, reclaiming its backing storage. Materialized views
 /// persist Parquet under a data prefix; Iceberg tables own metadata+data in the
@@ -42,13 +53,29 @@ pub(crate) async fn drop_table(
     name: &TableReference,
     if_exists: bool,
 ) -> anyhow::Result<()> {
-    connect_catalog_of(session, name).await?;
+    let lock = lock_table_name(session, name).await?;
     if !if_exists && !session.table_exist(name.clone())? {
         return Err(anyhow::anyhow!("Table '{}' does not exist", name));
     }
 
     // Inspect the provider before deregistering so we can reclaim its storage.
     let provider = session.table_provider(name.clone()).await.ok();
+    run_to_end(drop_locked_table(
+        session.clone(),
+        lock,
+        name.clone(),
+        provider,
+    ))
+    .await
+}
+
+/// Removes the table, its data and its comments. `provider` is the table, when it loads.
+async fn drop_locked_table(
+    session: Arc<SessionContext>,
+    lock: LockedName,
+    name: TableReference,
+    provider: Option<Arc<dyn TableProvider>>,
+) -> anyhow::Result<()> {
     let materialized_prefix = provider.as_ref().and_then(|provider| {
         provider
             .downcast_ref::<MaterializedView>()
@@ -61,7 +88,6 @@ pub(crate) async fn drop_table(
     });
 
     session.deregister_table(name.clone())?;
-    super::comments::remove_dropped(session, name).await;
 
     // The file statistics of an external table go with it.
     let external = provider
@@ -78,15 +104,21 @@ pub(crate) async fn drop_table(
     }
 
     if let Some(prefix) = materialized_prefix {
-        delete_tables_prefix(session, &prefix).await;
+        delete_tables_prefix(&session, &prefix).await;
     }
 
-    if let Some(location) = lance_location {
-        let warehouse = lance_warehouse(session)?;
-        beacon_lance::drop_lance_table(&warehouse, &location).await?;
-    }
+    let deleted = match lance_location {
+        Some(location) => {
+            let warehouse = lance_warehouse(&session)?;
+            beacon_lance::drop_lance_table(&warehouse, &location).await
+        }
+        None => Ok(()),
+    };
 
-    Ok(())
+    // The table is gone, so its comments go too when the delete of the data fails.
+    let _lock = lock_for_comments(&name, lock);
+    super::comments::remove_dropped(&session, &name).await;
+    deleted
 }
 
 /// `CREATE [PERSISTENT] SECRET <name> (...)`: register object-store credentials.
@@ -201,6 +233,7 @@ pub(crate) async fn create_external_table(
     session: &Arc<SessionContext>,
     cmd: &CreateExternalTable,
 ) -> anyhow::Result<()> {
+    let _lock = lock_table_name(session, &cmd.name).await?;
     let replaced = if cmd.or_replace {
         session.table_provider(cmd.name.clone()).await.ok()
     } else {
@@ -565,6 +598,7 @@ pub(crate) async fn create_view(
     or_replace: bool,
 ) -> anyhow::Result<()> {
     crate::name_rule::check_new_name("View", name.table())?;
+    let _lock = lock_table_name(session, name).await?;
     if !or_replace && session.table_exist(name.clone())? {
         return Err(crate::schema_persistence::default_table::already_exists_error(
             session,
@@ -585,7 +619,13 @@ pub(crate) async fn drop_view(
     name: &TableReference,
     if_exists: bool,
 ) -> anyhow::Result<()> {
-    connect_catalog_of(session, name).await?;
+    if let Some(catalog) = name.catalog() {
+        // A detached catalog has no view to drop.
+        if if_exists && session.catalog(catalog).is_none() {
+            return Ok(());
+        }
+    }
+    let lock = lock_table_name(session, name).await?;
     // A view that does not load has no provider to check.
     if !is_unloaded_view(session, name) {
         let Ok(provider) = session.table_provider(name.clone()).await else {
@@ -598,8 +638,18 @@ pub(crate) async fn drop_view(
             anyhow::bail!("'{name}' is not a view; use DROP TABLE");
         }
     }
+    run_to_end(drop_locked_view(session.clone(), lock, name.clone())).await
+}
+
+/// Removes the view and its comments.
+async fn drop_locked_view(
+    session: Arc<SessionContext>,
+    lock: LockedName,
+    name: TableReference,
+) -> anyhow::Result<()> {
     session.deregister_table(name.clone())?;
-    super::comments::remove_dropped(session, name).await;
+    let _lock = lock_for_comments(&name, lock);
+    super::comments::remove_dropped(&session, &name).await;
     Ok(())
 }
 
@@ -608,6 +658,8 @@ pub(crate) async fn drop_view(
 /// Iceberg). For `CREATE TABLE AS SELECT` (`is_ctas`), also populate it from
 /// `child` and return the inserted-row count stream; otherwise return `None`.
 /// `definition` is the statement text that is stored with the table.
+///
+/// The name is locked until the empty table is registered, not during the insert.
 pub(crate) async fn create_table(
     session: &Arc<SessionContext>,
     name: &TableReference,
@@ -616,49 +668,71 @@ pub(crate) async fn create_table(
     if_not_exists: bool,
     definition: Option<String>,
 ) -> anyhow::Result<Option<SendableRecordBatchStream>> {
-    let table_name = name.table().to_string();
+    let arrow_schema = child.schema();
+    let lock = lock_table_name(session, name).await?;
+    let created = run_to_end(create_empty_table(
+        session.clone(),
+        lock,
+        name.clone(),
+        arrow_schema.clone(),
+        if_not_exists,
+        definition,
+    ))
+    .await?;
 
+    let Some(location) = created else {
+        return Ok(None);
+    };
+    if !is_ctas {
+        return Ok(None);
+    }
+    let stream = insert_into(session, name, InsertOp::Append, child).await?;
+    Ok(Some(build_default_indexes_after(
+        stream,
+        lance_warehouse(session)?,
+        location,
+        arrow_schema,
+    )))
+}
+
+/// Creates and registers an empty managed table, and returns its location.
+///
+/// Returns `None` when the name is in use and `if_not_exists` is set.
+async fn create_empty_table(
+    session: Arc<SessionContext>,
+    _lock: LockedName,
+    name: TableReference,
+    schema: datafusion::arrow::datatypes::SchemaRef,
+    if_not_exists: bool,
+    definition: Option<String>,
+) -> anyhow::Result<Option<String>> {
     if session.table_exist(name.clone())? {
         if if_not_exists {
             return Ok(None);
         }
         return Err(crate::schema_persistence::default_table::already_exists_error(
-            session,
+            &session,
             name.clone(),
             "Table",
         )
         .await);
     }
-    crate::name_rule::check_new_name("Table", &table_name)?;
-
-    let arrow_schema = child.schema();
+    crate::name_rule::check_new_name("Table", name.table())?;
 
     // Beacon-managed tables are Lance. They live in the redb (`db://`) store
     // alongside their `table.json`, so this works regardless of the datasets
     // backend (S3 only ever applies to the datasets store).
-    let warehouse = lance_warehouse(session)?;
+    let warehouse = lance_warehouse(&session)?;
     let namespace = beacon_lance::beacon_namespace();
-    let table =
-        beacon_lance::create_lance_table(warehouse.clone(), &namespace, &table_name, &arrow_schema)
-            .await?
-            .with_sql_definition(definition);
+    let table = beacon_lance::create_lance_table(warehouse, &namespace, name.table(), &schema)
+        .await?
+        .with_sql_definition(definition);
     let location = table.definition().location.clone();
     let provider: Arc<dyn datafusion::catalog::TableProvider> = Arc::new(table);
 
     // Registration persists the table's `table.json` pointer via the PersistentSchemaProvider.
-    session.register_table(name.clone(), provider)?;
-
-    if is_ctas {
-        let stream = insert_into(session, name, InsertOp::Append, child).await?;
-        Ok(Some(build_default_indexes_after(
-            stream,
-            warehouse,
-            location,
-            arrow_schema,
-        )))
-    } else {
-        Ok(None)
-    }
+    session.register_table(name, provider)?;
+    Ok(Some(location))
 }
 
 /// Run `stream` to completion, then build the table's default indexes.
@@ -765,6 +839,7 @@ pub(crate) async fn alter_table(
     spec: &AlterTableSpec,
 ) -> anyhow::Result<()> {
     let table_ref = crate::table_name::object_name_table_reference(&spec.name);
+    let lock = lock_table_name(session, &table_ref).await?;
 
     let provider = session.table_provider(table_ref.clone()).await?;
     let definition = provider
@@ -828,8 +903,31 @@ pub(crate) async fn alter_table(
         }
     }
 
+    // An `INSERT` can hold this lock for a long time, so a cancel stops the wait.
     let warehouse = lance_warehouse(session)?;
-    beacon_lance::alter_table(&warehouse, &definition.location, &changes).await?;
+    let write_lock = warehouse.lock(&definition.location).lock_owned().await;
+    run_to_end(change_locked_table(
+        session.clone(),
+        lock,
+        write_lock,
+        table_ref,
+        definition,
+        changes,
+    ))
+    .await
+}
+
+/// Applies `changes` to the columns of a managed table and to their comments.
+async fn change_locked_table(
+    session: Arc<SessionContext>,
+    lock: LockedName,
+    write_lock: OwnedMutexGuard<()>,
+    table_ref: TableReference,
+    definition: beacon_lance::LanceTableDefinition,
+    changes: Vec<SchemaChange>,
+) -> anyhow::Result<()> {
+    let warehouse = lance_warehouse(&session)?;
+    beacon_lance::alter_table(&warehouse, &definition.location, &changes, write_lock).await?;
 
     let fresh = definition.build_provider(session.clone()).await?;
     session.register_table(table_ref.clone(), fresh)?;
@@ -846,7 +944,8 @@ pub(crate) async fn alter_table(
             _ => {}
         }
     }
-    super::comments::change(session, &table_ref, &comment_changes)
+    let _lock = lock_for_comments(&table_ref, lock);
+    super::comments::change(&session, &table_ref, &comment_changes)
         .await
         .map_err(|error| {
             anyhow::anyhow!("the schema change is applied, but the comment update failed: {error}")
@@ -871,8 +970,9 @@ pub(crate) async fn create_index(
         name,
         using,
     };
-    catalog_operations(session, table)
+    beacon_catalog(session, table)
         .await?
+        .operations()
         .create_index(table, index)
         .await
 }
@@ -883,8 +983,9 @@ pub(crate) async fn drop_index(
     table: &TableReference,
     name: &str,
 ) -> anyhow::Result<()> {
-    catalog_operations(session, table)
+    beacon_catalog(session, table)
         .await?
+        .operations()
         .drop_index(table, name)
         .await
 }
@@ -894,8 +995,9 @@ pub(crate) async fn list_indexes(
     session: &Arc<SessionContext>,
     table: &TableReference,
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
-    let indices = catalog_operations(session, table)
+    let indices = beacon_catalog(session, table)
         .await?
+        .operations()
         .list_indexes(table)
         .await?;
 
@@ -1019,8 +1121,9 @@ pub(crate) async fn compact_table(
 ) -> anyhow::Result<arrow::record_batch::RecordBatch> {
     use arrow::array::{ArrayRef, UInt64Array};
 
-    let report = catalog_operations(session, table)
+    let report = beacon_catalog(session, table)
         .await?
+        .operations()
         .compact_table(table, options)
         .await?;
 
