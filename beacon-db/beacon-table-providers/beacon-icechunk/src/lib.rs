@@ -43,23 +43,28 @@
 //! # Virtual chunk references
 //!
 //! An Icechunk repository may reference chunks that live inside files outside
-//! it — a netCDF or HDF5 file left in place, as VirtualiZarr produces. **Beacon
-//! does not read those.** A repository is opened with no authorized virtual
-//! chunk containers, so a query that touches a virtual reference fails with an
-//! icechunk authorization error naming the container it would have needed.
+//! it — a netCDF or HDF5 file left in place, as VirtualiZarr produces. **By
+//! default, Beacon does not read those.** A query that touches a virtual
+//! reference fails with an icechunk authorization error naming the container it
+//! would have needed.
 //!
 //! The reason is that such a read is not a read of the repository. It needs the
 //! credentials of the referenced file's own store, which is a different store
 //! from the repository's and outside the permissions the caller was granted on
 //! the dataset. Silently following the reference would let a repository name any
-//! object the *server* can reach. Chunks stored inside the repository — the
-//! normal case — read exactly as any zarr chunk does.
+//! object the *server* can reach.
+//!
+//! The option `virtual_chunk_containers` of `CREATE EXTERNAL TABLE` permits a
+//! list of URL prefixes for one table. Beacon reads them through the object
+//! stores of the session, and never uses the endpoint that the repository gives.
 
 pub mod definition;
 pub mod fixture;
+mod object_storage;
 pub mod provider;
 pub mod repository;
 pub mod table_function;
+pub mod virtual_chunks;
 
 pub use definition::IcechunkTableDefinition;
 pub use provider::IcechunkTable;

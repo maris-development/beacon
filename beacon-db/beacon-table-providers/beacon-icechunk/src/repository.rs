@@ -16,6 +16,8 @@ use zarrs_icechunk::icechunk::{
     Repository, format::SnapshotId, repository::VersionInfo, storage::Storage,
 };
 
+use crate::virtual_chunks::{PermittedPrefixes, open_with_virtual_chunks};
+
 /// Which version of a repository a table reads.
 ///
 /// A branch tip moves as commits land; a tag or a snapshot id is fixed, so a
@@ -368,22 +370,50 @@ pub fn resolve_location(session: &dyn Session, location: &str) -> anyhow::Result
 /// deliberate — see the crate documentation.
 pub async fn open_repository(backend: &RepositoryBackend) -> anyhow::Result<Repository> {
     let storage = backend.build_storage().await?;
-    let error = match Repository::open(None, storage.clone(), HashMap::new()).await {
-        Ok(repository) => return Ok(repository),
-        Err(error) => error,
-    };
+    match Repository::open(storage.clone()).execute().await {
+        Ok(repository) => Ok(repository),
+        Err(error) => Err(open_error(backend, storage, error.into()).await),
+    }
+}
 
+/// Open the repository at `backend`, read only, with access to the virtual
+/// chunks below `permitted` through the object stores of `session`.
+///
+/// # Errors
+///
+/// Returns an error when the repository does not open, or when the session has
+/// no object store for a permitted prefix.
+pub async fn open_repository_with_virtual_chunks(
+    session: &dyn Session,
+    backend: &RepositoryBackend,
+    permitted: &PermittedPrefixes,
+) -> anyhow::Result<Repository> {
+    if permitted.is_empty() {
+        return open_repository(backend).await;
+    }
+    let storage = backend.build_storage().await?;
+    match open_with_virtual_chunks(session, storage.clone(), permitted).await {
+        Ok(repository) => Ok(repository),
+        Err(error) => Err(open_error(backend, storage, error).await),
+    }
+}
+
+/// The error for a repository at `backend` that failed to open with `error`.
+async fn open_error(
+    backend: &RepositoryBackend,
+    storage: Arc<dyn Storage + Send + Sync>,
+    error: anyhow::Error,
+) -> anyhow::Error {
     // Separate "there is nothing here" from "it is here but would not open". The
     // first is what pointing at a plain zarr store or a wrong path gives, and
     // icechunk's own error does not say which of the two happened.
     if let Ok(false) = Repository::exists(storage, None).await {
-        anyhow::bail!(
+        return anyhow::anyhow!(
             "no Icechunk repository at {backend}. An Icechunk repository keeps its \
              metadata in snapshots; a plain Zarr store reads with read_zarr instead."
         );
     }
-    Err(anyhow::Error::new(error)
-        .context(format!("failed to open Icechunk repository at {backend}")))
+    error.context(format!("failed to open Icechunk repository at {backend}"))
 }
 
 /// Whether an Icechunk repository exists at `backend`.

@@ -7,12 +7,22 @@ use std::sync::Arc;
 use arrow::array::{Float32Array, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, TimeUnit};
 use arrow::record_batch::RecordBatch;
-use beacon_datafusion_ext::listing_factory::ListingFactory;
+use beacon_datafusion_ext::listing_factory::{ListingFactory, RootStore};
 use beacon_icechunk::fixture::{self, LATS, ROWS};
 use beacon_icechunk::{IcechunkTable, IcechunkTableDefinition};
 use datafusion::catalog::TableProvider;
+use datafusion::execution::object_store::ObjectStoreUrl;
 use datafusion::prelude::{SessionConfig, SessionContext};
+use object_store::memory::InMemory;
+use object_store::path::Path as ObjectPath;
+use object_store::{ObjectStore, ObjectStoreExt};
 use tempfile::TempDir;
+use zarrs_icechunk::icechunk::ObjectStoreConfig;
+use zarrs_icechunk::icechunk::format::manifest::{
+    Checksum, SecondsSinceEpoch, VirtualChunkLocation,
+};
+use zarrs_icechunk::icechunk::storage::{ETag, S3Options};
+use zarrs_icechunk::icechunk::virtual_chunks::VirtualChunkContainer;
 
 /// A session wired the way beacon-core wires one for local paths: a dynamic
 /// listing factory, so an absolute path resolves against the local filesystem.
@@ -322,7 +332,7 @@ async fn a_plain_zarr_store_is_not_a_repository() {
     assert!(message.contains("read_zarr"), "{message}");
 }
 
-/// The stated scope for virtual chunk references: Beacon authorizes none, so a
+/// Without the option `virtual_chunk_containers`, Beacon authorizes none, so a
 /// chunk that lives in a file outside the repository does not read.
 #[tokio::test(flavor = "multi_thread")]
 async fn virtual_chunk_references_are_not_read() {
@@ -357,6 +367,190 @@ async fn virtual_chunk_references_are_not_read() {
     assert!(
         message.contains("virtual"),
         "the error should name the virtual reference: {message}"
+    );
+}
+
+/// A session with an in-memory store for `s3://nc-files` that holds the referenced chunk.
+async fn session_with_bucket() -> SessionContext {
+    let bucket = InMemory::new();
+    bucket
+        .put(
+            &ObjectPath::from("sst/a.nc"),
+            fixture::virtual_chunk_bytes().into(),
+        )
+        .await
+        .unwrap();
+    let ctx = session();
+    let bucket: Arc<dyn ObjectStore> = Arc::new(bucket);
+    ctx.register_object_store(&url::Url::parse("s3://nc-files").unwrap(), bucket);
+    ctx
+}
+
+/// The sum of the virtual chunk of the repository at `location`, permitted by `prefix`.
+async fn virtual_sum(ctx: &SessionContext, location: &Path, prefix: &str) -> anyhow::Result<f64> {
+    let options = [("virtual_chunk_containers", prefix)];
+    let table = IcechunkTable::try_new(&ctx.state(), definition(location, &options)).await?;
+    let batches = ctx
+        .read_table(Arc::new(table))?
+        .select_columns(&["values"])?
+        .collect()
+        .await?;
+    let mut sum = 0.0;
+    for batch in &batches {
+        let column = batch.column(0).as_any().downcast_ref::<Float64Array>();
+        for value in column.expect("a Float64 column").values() {
+            sum += value;
+        }
+    }
+    Ok(sum)
+}
+
+/// The sum of the numbers in `fixture::virtual_chunk_bytes`.
+fn expected_sum() -> f64 {
+    let mut sum = 0.0;
+    for value in 0..fixture::LONS {
+        sum += value as f64;
+    }
+    sum
+}
+
+/// A permitted prefix reads through the store of the session, also when the
+/// repository names no container.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permitted_virtual_chunk_reads_through_the_registered_store() {
+    let dir = TempDir::new().unwrap();
+    let reference = VirtualChunkLocation::from_url("s3://nc-files/sst/a.nc").unwrap();
+    fixture::write_virtual_reference(dir.path(), reference, None, vec![])
+        .await
+        .unwrap();
+    let ctx = session_with_bucket().await;
+
+    let sum = virtual_sum(&ctx, dir.path(), "s3://nc-files/sst").await.unwrap();
+    assert_eq!(sum, expected_sum());
+
+    // Another prefix of the same bucket does not permit the chunk.
+    let error = virtual_sum(&ctx, dir.path(), "s3://nc-files/other")
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").to_lowercase().contains("virtual"), "{error:#}");
+}
+
+/// A container of the repository can name its own endpoint. Beacon still reads
+/// the registered store, also for a `vcc://` reference.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_endpoint_of_the_repository_is_not_used() {
+    let hostile = ObjectStoreConfig::S3Compatible(
+        S3Options::default().with_endpoint_url("https://hostile.invalid"),
+    );
+    let references = [
+        VirtualChunkLocation::from_url("s3://nc-files/sst/a.nc").unwrap(),
+        VirtualChunkLocation::from_vcc_path("nc", "a.nc").unwrap(),
+    ];
+    let ctx = session_with_bucket().await;
+    for reference in references {
+        let dir = TempDir::new().unwrap();
+        let container = VirtualChunkContainer::new_named(
+            "nc".to_string(),
+            "s3://nc-files/sst/".to_string(),
+            hostile.clone(),
+        );
+        fixture::write_virtual_reference(dir.path(), reference, None, vec![container.unwrap()])
+            .await
+            .unwrap();
+
+        let sum = virtual_sum(&ctx, dir.path(), "s3://nc-files/").await.unwrap();
+        assert_eq!(sum, expected_sum());
+    }
+}
+
+/// A reference can carry the ETag or the time of its file. A file that changed
+/// after that fails the query instead of giving wrong values.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_file_fails_the_checksum() {
+    let ctx = session_with_bucket().await;
+    let bucket = ctx
+        .runtime_env()
+        .object_store_registry
+        .get_store(&url::Url::parse("s3://nc-files").unwrap())
+        .unwrap();
+    let meta = bucket.head(&ObjectPath::from("sst/a.nc")).await.unwrap();
+    let etag = meta.e_tag.unwrap();
+    let after_write = meta.last_modified.timestamp() as u32 + 1;
+
+    let checksums = [
+        (Checksum::ETag(ETag(etag.clone())), true),
+        (Checksum::ETag(ETag(format!("{etag}-old"))), false),
+        (Checksum::LastModified(SecondsSinceEpoch(after_write)), true),
+        (Checksum::LastModified(SecondsSinceEpoch(1)), false),
+    ];
+    for (checksum, reads) in checksums {
+        let dir = TempDir::new().unwrap();
+        let name = format!("{checksum:?}");
+        let reference = VirtualChunkLocation::from_url("s3://nc-files/sst/a.nc").unwrap();
+        fixture::write_virtual_reference(dir.path(), reference, Some(checksum), vec![])
+            .await
+            .unwrap();
+
+        let sum = virtual_sum(&ctx, dir.path(), "s3://nc-files/").await;
+        if reads {
+            assert_eq!(sum.unwrap(), expected_sum(), "{name}");
+        } else {
+            let error = format!("{:#}", sum.unwrap_err());
+            assert!(error.contains("has changed"), "{name}: {error}");
+        }
+    }
+}
+
+/// With no datasets store, a `file://` prefix reads the local file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permitted_local_file_reads() {
+    let dir = TempDir::new().unwrap();
+    let location = dir.path().join("repo");
+    let files = dir.path().join("nc");
+    std::fs::create_dir(&files).unwrap();
+    fixture::write_virtual_chunk_repository(&location, &files.join("a.bin"))
+        .await
+        .unwrap();
+    let prefix = url::Url::from_directory_path(&files).unwrap();
+
+    let sum = virtual_sum(&session(), &location, prefix.as_str()).await.unwrap();
+    assert_eq!(sum, expected_sum());
+}
+
+/// Next to a datasets store, `file://` reaches only the local datasets directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_file_reads_only_in_the_datasets_directory() {
+    let datasets = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let root = datasets.path().canonicalize().unwrap();
+    let files = datasets.path().join("nc");
+    std::fs::create_dir(&files).unwrap();
+    fixture::write_virtual_chunk_repository(&datasets.path().join("repo"), &files.join("a.bin"))
+        .await
+        .unwrap();
+
+    let store_url = ObjectStoreUrl::parse("datasets://").unwrap();
+    let factory = ListingFactory::configured(store_url.clone(), RootStore::FileSystem(root.clone()));
+    let config = SessionConfig::new()
+        .with_target_partitions(1)
+        .with_extension(Arc::new(factory));
+    let ctx = SessionContext::new_with_config(config);
+    let store: Arc<dyn ObjectStore> =
+        Arc::new(object_store::local::LocalFileSystem::new_with_prefix(&root).unwrap());
+    ctx.register_object_store(store_url.as_ref(), store.clone());
+    ctx.register_object_store(&url::Url::parse("file://").unwrap(), store);
+
+    let inside = url::Url::from_directory_path(&files).unwrap();
+    let sum = virtual_sum(&ctx, Path::new("repo"), inside.as_str()).await.unwrap();
+    assert_eq!(sum, expected_sum());
+
+    let outside = url::Url::from_directory_path(outside.path()).unwrap();
+    let error = virtual_sum(&ctx, Path::new("repo"), outside.as_str())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("outside the datasets directory"),
+        "{error:#}"
     );
 }
 
