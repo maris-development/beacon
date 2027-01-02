@@ -24,6 +24,8 @@ fn running_queries_schema() -> SchemaRef {
         ),
         Field::new("elapsed_ms", DataType::UInt64, false),
         Field::new("cpu_time_ms", DataType::UInt64, false),
+        Field::new("input_rows", DataType::UInt64, false),
+        Field::new("input_bytes", DataType::UInt64, false),
         Field::new("result_num_rows", DataType::UInt64, false),
         Field::new("query", DataType::Utf8, false),
     ]))
@@ -49,6 +51,8 @@ pub(super) fn running_queries_table(queries: Arc<QueryRegistry>) -> SystemTable 
                 .collect();
             let elapsed: UInt64Array = rows.iter().map(|row| Some(row.elapsed_ms)).collect();
             let cpu: UInt64Array = rows.iter().map(|row| Some(row.cpu_time_ms)).collect();
+            let input_rows: UInt64Array = rows.iter().map(|row| Some(row.input_rows)).collect();
+            let input_bytes: UInt64Array = rows.iter().map(|row| Some(row.input_bytes)).collect();
             let result_rows: UInt64Array =
                 rows.iter().map(|row| Some(row.result_num_rows)).collect();
             let queries: StringArray = rows
@@ -64,6 +68,8 @@ pub(super) fn running_queries_table(queries: Arc<QueryRegistry>) -> SystemTable 
                     Arc::new(started),
                     Arc::new(elapsed),
                     Arc::new(cpu),
+                    Arc::new(input_rows),
+                    Arc::new(input_bytes),
                     Arc::new(result_rows),
                     Arc::new(queries),
                 ],

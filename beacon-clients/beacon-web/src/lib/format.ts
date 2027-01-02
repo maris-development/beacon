@@ -1,9 +1,31 @@
 /** Display helpers for query rows and Arrow values in the results grid. */
 
+/** An exact decimal. It acts as a number for a sort, a bar or a chart. */
+export class DecimalValue {
+  constructor(readonly text: string) {}
+
+  /** Puts the decimal point in `digits`, a whole number as text. */
+  static of(digits: string, scale: number): DecimalValue {
+    if (scale <= 0) return new DecimalValue(digits + (digits === "0" ? "" : "0".repeat(-scale)));
+    const sign = digits.startsWith("-") ? "-" : "";
+    const all = digits.slice(sign.length).padStart(scale + 1, "0");
+    return new DecimalValue(`${sign}${all.slice(0, -scale)}.${all.slice(-scale)}`);
+  }
+
+  valueOf(): number {
+    return Number(this.text);
+  }
+
+  toJSON(): string {
+    return this.text;
+  }
+}
+
 /** Formats an arbitrary cell value (BigInt, Date, typed-array, object) as text. */
 export function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "bigint") return value.toString();
+  if (value instanceof DecimalValue) return value.text;
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "object") {
     try {
@@ -33,6 +55,11 @@ export function formatTimestamp(value: unknown): string {
   return Number.isNaN(date.getTime()) ? formatCell(value) : date.toISOString();
 }
 
+/** Formats an Arrow date, which the getters give in milliseconds, as `2024-01-31`. */
+export function formatDay(value: unknown): string {
+  return formatTimestamp(value).replace(/T00:00:00\.000Z$/, "");
+}
+
 /** Compact byte-size label, e.g. 1536 -> "1.5 KB". */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes)) return "—";
@@ -44,4 +71,16 @@ export function formatBytes(bytes: number): string {
     i++;
   }
   return `${i === 0 ? n : n.toFixed(1)} ${units[i]}`;
+}
+
+/** A row count with its unit, e.g. 1 -> "1 row". */
+export function formatRows(rows: number): string {
+  return `${rows.toLocaleString("en-US")} ${rows === 1 ? "row" : "rows"}`;
+}
+
+const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+/** A short number, e.g. 1500000 -> "1.5M". */
+export function formatCompact(value: number): string {
+  return COMPACT.format(value);
 }

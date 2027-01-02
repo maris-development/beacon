@@ -9,19 +9,26 @@
  *   `(` and documented with their signature, description, and parameters. Table
  *   functions (`read_parquet`, …) are absent: DataFusion does not catalog UDTFs,
  *   so the server has no list to serve,
- * - SQL keywords.
- *
- * **Not** column names. A beacon table can carry 100K+ columns — an
- * N-dimensional dataset flattened into one — so completing them would mean
- * downloading schemas the browser cannot afford. Columns are browsed instead:
- * expand a table in the data panel, or open it on the Tables page.
+ * - SQL keywords,
+ * - the columns of the tables that the statement names. A beacon table can carry
+ *   100K+ columns, so a schema loads only when a query names its table, stays in
+ *   memory, and the search returns a short list (see `column-search`).
  */
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useBeacon } from "@/lib/beacon-context";
-import { isDefaultSchema, sqlName, useCatalogTree } from "@/lib/catalog";
+import {
+  isDefaultSchema,
+  refKey,
+  sqlName,
+  useCatalogTree,
+  type CatalogTree,
+  type TableRef,
+} from "@/lib/catalog";
+import { HISTORY_MARKER } from "@/lib/query-history";
+import { parseTableSchema, type TableSchema } from "@/lib/schema";
 
 /** Parsed function metadata used to build completions and their documentation. */
 export interface FnMeta {
@@ -36,9 +43,56 @@ export interface SqlMetadata {
   /** Table names as they would be written in SQL (qualified when they must be). */
   tables: string[];
   functions: FnMeta[];
+  /** The names of the aggregate functions. */
+  aggregates: ReadonlySet<string>;
+  tree: CatalogTree;
+  /** The columns of a table: at once when they are in memory. Null when the server refuses. */
+  loadSchema: (table: TableRef) => TableSchema | null | Promise<TableSchema | null>;
 }
 
-export const EMPTY_METADATA: SqlMetadata = { tables: [], functions: [] };
+/** The aggregates that the editor knows when the server gives no list. */
+const BASE_AGGREGATES = ["count", "sum", "avg", "mean", "min", "max", "median"];
+
+const AGGREGATES_SQL = `${HISTORY_MARKER} SELECT DISTINCT routine_name FROM information_schema.routines WHERE function_type = 'AGGREGATE'`;
+
+export const EMPTY_METADATA: SqlMetadata = {
+  tables: [],
+  functions: [],
+  aggregates: new Set(BASE_AGGREGATES),
+  tree: { defaults: { catalog: "", schema: "" }, catalogs: [], tables: [] },
+  loadSchema: () => null,
+};
+
+/** The columns in memory are good for this time. After it, they load again in the background. */
+const SCHEMA_FRESH_MS = 5 * 60_000;
+const SCHEMA_KEEP_MS = 30 * 60_000;
+/** The time before a new try for a table without a readable schema. */
+const SCHEMA_RETRY_MS = 30_000;
+
+function useSchemaLoader(): SqlMetadata["loadSchema"] {
+  const beacon = useBeacon();
+  const queryClient = useQueryClient();
+  return React.useCallback(
+    (table: TableRef) => {
+      const queryKey = ["table-schema", refKey(table)];
+      const state = queryClient.getQueryState<TableSchema>(queryKey);
+      if (state?.status === "error" && Date.now() - state.errorUpdatedAt < SCHEMA_RETRY_MS) return null;
+      const load = queryClient
+        .fetchQuery({
+          queryKey,
+          queryFn: async () =>
+            parseTableSchema(
+              await beacon.tableSchema(table.name, { catalog: table.catalog, schema: table.schema }),
+            ),
+          staleTime: SCHEMA_FRESH_MS,
+          gcTime: SCHEMA_KEEP_MS,
+        })
+        .catch(() => null);
+      return state?.data ?? load;
+    },
+    [beacon, queryClient],
+  );
+}
 
 /** Pull a function name out of a metadata object (the API isn't uniform). */
 function fnName(o: Record<string, unknown>): string | undefined {
@@ -90,12 +144,13 @@ export function fnDocumentation(fn: FnMeta): string {
 /**
  * Loads the metadata the completion provider offers.
  *
- * Both sources are small and cached: the catalog tree is names only, and the
- * function catalog is a few hundred entries fetched once per session.
+ * The catalog tree is names only, and the function catalog is a few hundred
+ * entries fetched once per session. Columns load when a query names their table.
  */
 export function useSqlMetadata(enabled = true): SqlMetadata {
   const beacon = useBeacon();
   const { tree } = useCatalogTree(enabled);
+  const loadSchema = useSchemaLoader();
 
   const fnQuery = useQuery({
     queryKey: ["sql-function-docs"],
@@ -115,6 +170,16 @@ export function useSqlMetadata(enabled = true): SqlMetadata {
     enabled,
   });
 
+  const aggregateQuery = useQuery({
+    queryKey: ["sql-aggregates"],
+    queryFn: async () => {
+      const { rows } = await beacon.query({ sql: AGGREGATES_SQL });
+      return rows.map((row) => String((row as Record<string, unknown>).routine_name));
+    },
+    staleTime: Infinity,
+    enabled,
+  });
+
   return React.useMemo(() => {
     if (!enabled) return EMPTY_METADATA;
     // A table in the default schema completes bare; anything else completes as
@@ -122,8 +187,9 @@ export function useSqlMetadata(enabled = true): SqlMetadata {
     const tables = tree.tables.map((table) =>
       isDefaultSchema(table, tree.defaults) ? table.name : sqlName(table, tree.defaults),
     );
-    return { tables, functions: fnQuery.data ?? [] };
-  }, [enabled, tree, fnQuery.data]);
+    const aggregates = new Set([...BASE_AGGREGATES, ...(aggregateQuery.data ?? [])]);
+    return { tables, functions: fnQuery.data ?? [], aggregates, tree, loadSchema };
+  }, [enabled, tree, fnQuery.data, aggregateQuery.data, loadSchema]);
 }
 
 /**

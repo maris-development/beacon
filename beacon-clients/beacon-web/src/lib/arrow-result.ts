@@ -2,15 +2,24 @@
 
 import type { ArrowRecordBatch, ArrowTable, ArrowVector } from "@maris-development/beacon-client";
 
+import { DecimalValue } from "@/lib/format";
+
 /** A decoded Arrow chunk: one streamed record batch, or a whole table. */
 export type ArrowChunk = ArrowTable | ArrowRecordBatch;
 
 /** A column of the result, named by the Arrow schema. */
 export interface ResultColumn {
   name: string;
+  /** The Arrow type as text, e.g. `Float64`. */
+  type: string;
+  /** An integer, float or decimal column, which the grid aligns right and gives bars. */
+  numeric: boolean;
   /** An Arrow `Timestamp` column, which the grid renders as a date. */
   timestamp: boolean;
 }
+
+/** Reads the value of one row. */
+export type ValueReader = Pick<ArrowVector, "get">;
 
 /**
  * One chunk of the result, with its columns resolved on arrival so the grid
@@ -22,7 +31,7 @@ export interface ResultChunk {
   /** Rows to take from this chunk. The last chunk is clipped at the row limit. */
   numRows: number;
   /** One vector per entry of {@link ArrowResult.columns}; null when the chunk lacks it. */
-  vectors: Array<ArrowVector | null>;
+  vectors: Array<ValueReader | null>;
 }
 
 /**
@@ -56,7 +65,7 @@ export function appendChunk(
   if (numRows === 0) return result;
   // Every batch of one Arrow IPC stream shares the schema of the first.
   const columns = result.columns.length > 0 ? result.columns : columnsOf(chunk);
-  const vectors = columns.map((_, i) => chunk.getChildAt(i));
+  const vectors = columns.map((_, i) => readerOf(chunk, i));
   return {
     columns,
     chunks: [...result.chunks, { offset: result.numRows, numRows, vectors }],
@@ -85,6 +94,31 @@ function columnsOf(chunk: ArrowChunk): ResultColumn[] {
   // as `Timestamp<MICROSECOND, UTC>` — match the name, not the parameters.
   return fields.map((field) => ({
     name: String(field.name),
+    type: String(field.type),
+    numeric: /^(Int|Uint|Float)\d+$|^Decimal/.test(String(field.type)),
     timestamp: String(field.type).startsWith("Timestamp<"),
   }));
+}
+
+/** The vector of a column. Arrow gives a decimal without its scale, so this adds it. */
+function readerOf(chunk: ArrowChunk, column: number): ValueReader | null {
+  const vector = chunk.getChildAt(column);
+  const type: unknown = chunk.schema?.fields?.[column]?.type;
+  if (!vector || !String(type).startsWith("Decimal")) return vector;
+  const { scale } = type as { scale: number };
+  return {
+    get(row) {
+      const value: unknown = vector.get(row);
+      return value === null || value === undefined ? null : DecimalValue.of(String(value), scale);
+    },
+  };
+}
+
+/** The first `count` rows of `result`, or `result` itself when it has no more. */
+export function firstRows(result: ArrowResult, count: number): ArrowResult {
+  if (result.numRows <= count) return result;
+  const chunks = result.chunks
+    .filter((chunk) => chunk.offset < count)
+    .map((chunk) => ({ ...chunk, numRows: Math.min(chunk.numRows, count - chunk.offset) }));
+  return { ...result, chunks, numRows: count };
 }

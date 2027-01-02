@@ -438,7 +438,7 @@ export function DatasetsPage() {
       return (
         <button onClick={() => enter(row.name)} className={rowClass + " text-left"}>
           <span className="flex min-w-0 items-center gap-1.5 font-mono">
-            <Folder className="h-3.5 w-3.5 shrink-0 text-primary" />
+            <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{row.name}</span>
           </span>
           <span className="text-muted-foreground">
@@ -454,7 +454,7 @@ export function DatasetsPage() {
     return (
       <div className={rowClass}>
         <button
-          className="flex min-w-0 items-center gap-1.5 text-left font-mono hover:text-primary hover:underline"
+          className="flex min-w-0 items-center gap-1.5 text-left font-mono hover:text-foreground hover:underline"
           onClick={() => setDialog({ path: d.path, format: d.format, tab: "preview" })}
           title={d.path}
         >
@@ -565,7 +565,7 @@ export function DatasetsPage() {
         <nav className="flex flex-wrap items-center gap-1 text-sm">
           <button
             onClick={() => goTo("")}
-            className={cn("hover:text-primary", path === "" ? "font-medium" : "text-muted-foreground")}
+            className={cn("hover:text-foreground", path === "" ? "font-medium" : "text-muted-foreground")}
           >
             datasets
           </button>
@@ -575,7 +575,7 @@ export function DatasetsPage() {
               <button
                 onClick={() => goTo(crumbs.slice(0, i + 1).join("/") + "/")}
                 className={cn(
-                  "hover:text-primary",
+                  "hover:text-foreground",
                   i === crumbs.length - 1 ? "font-medium" : "text-muted-foreground",
                 )}
               >
@@ -964,7 +964,7 @@ function UploadDialog({
                   {started && (
                     <>
                       {" — "}
-                      <span className="text-emerald-600">{counts.done} done</span>
+                      <span className="text-success">{counts.done} done</span>
                       {" · "}
                       <span className={counts.failed > 0 ? "text-destructive" : undefined}>
                         {counts.failed} failed
@@ -988,7 +988,7 @@ function UploadDialog({
                             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-muted-foreground" />
                           )}
                           {st?.state === "done" && (
-                            <Check className="h-3 w-3 shrink-0 text-emerald-500" />
+                            <Check className="h-3 w-3 shrink-0 text-success" />
                           )}
                           {st?.state === "error" && (
                             <X className="h-3 w-3 shrink-0 text-destructive" />

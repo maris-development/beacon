@@ -59,6 +59,49 @@ pub struct ConsolidatedMetrics {
     pub node_metrics: NodeMetrics,
 }
 
+/// The name that the records show for a caller. An empty name means that nobody
+/// authenticated.
+fn recorded_username(username: String) -> String {
+    if username.is_empty() {
+        "anonymous".to_string()
+    } else {
+        username
+    }
+}
+
+/// A query that ended with an error.
+#[derive(Debug, Clone)]
+pub(crate) struct FailedQuery {
+    pub(crate) query_id: uuid::Uuid,
+    pub(crate) username: String,
+    pub(crate) failed_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) query: serde_json::Value,
+    pub(crate) execution_time_ms: u64,
+    /// The error message, cut to the length of a log text.
+    pub(crate) error: String,
+}
+
+impl FailedQuery {
+    /// The record of a query that fails now and started at `start`.
+    pub(crate) fn new(
+        query_id: uuid::Uuid,
+        username: String,
+        query: serde_json::Value,
+        start: std::time::Instant,
+        error: &dyn std::fmt::Display,
+    ) -> Self {
+        Self {
+            query_id,
+            username: recorded_username(username),
+            failed_at: chrono::Utc::now(),
+            query,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+            // An error can name each column of a wide table.
+            error: crate::query_log_text::cut(error.to_string()),
+        }
+    }
+}
+
 /// Tracks metrics during query execution.
 ///
 /// This struct is thread-safe and allows concurrent updates to metrics.
@@ -91,14 +134,7 @@ impl MetricsTracker {
         query_id: uuid::Uuid,
         username: impl Into<String>,
     ) -> Arc<Self> {
-        // An empty username means nobody authenticated, which is what anonymous
-        // is — recording it as such keeps the column answerable.
-        let username = username.into();
-        let username = if username.is_empty() {
-            "anonymous".to_string()
-        } else {
-            username
-        };
+        let username = recorded_username(username.into());
         Arc::new(Self {
             start_time: std::time::Instant::now(),
             query: input_query,
@@ -148,6 +184,17 @@ impl MetricsTracker {
             error = %error,
             "query failed"
         );
+    }
+
+    /// The record of this query when it fails now with `error`.
+    pub(crate) fn failed_query(&self, error: &dyn std::fmt::Display) -> FailedQuery {
+        FailedQuery::new(
+            self.query_id,
+            self.username.clone(),
+            self.query.clone(),
+            self.start_time,
+            error,
+        )
     }
 
     /// Logs the end of a query whose result the caller dropped before its end.
@@ -210,6 +257,20 @@ impl MetricsTracker {
     /// Add file paths accessed during execution.
     pub fn add_file_paths(&self, paths: Vec<String>) {
         self.file_paths.lock().extend(paths);
+    }
+
+    /// The rows and bytes that the scans have read at this moment.
+    ///
+    /// The bytes cover only scans with a `bytes_scanned` metric. The size of an open
+    /// file says nothing about how much of it the scan has read.
+    pub fn live_input(&self) -> (u64, u64) {
+        let physical_plan = self.physical_plan.read().clone();
+        let mut rows = self.input_rows.load(std::sync::atomic::Ordering::Relaxed);
+        let mut bytes = self.input_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(plan) = physical_plan {
+            add_live_input(plan.as_ref(), &mut rows, &mut bytes);
+        }
+        (rows, bytes)
     }
 
     /// Consolidate all metrics into a serializable struct.
@@ -343,12 +404,30 @@ fn collect_scan_totals(plan: &dyn ExecutionPlan, totals: &mut ScanTotals) {
         .extend(files.iter().map(|file| file.location.to_string()));
 }
 
+/// Adds the counters of every leaf scan under `plan`.
+fn add_live_input(plan: &dyn ExecutionPlan, rows: &mut u64, bytes: &mut u64) {
+    let children = plan.children();
+    if !children.is_empty() {
+        for child in children {
+            add_live_input(child.as_ref(), rows, bytes);
+        }
+        return;
+    }
+    if let Some(metrics) = plan.metrics() {
+        *rows += metrics.output_rows().unwrap_or(0) as u64;
+        *bytes += metrics
+            .sum_by_name("bytes_scanned")
+            .map_or(0, |value| value.as_usize() as u64);
+    }
+}
+
 /// Recursively collect metrics from an execution plan node.
 fn collect_metrics_json(plan: &dyn ExecutionPlan) -> NodeMetrics {
     let mut metrics_map = HashMap::new();
 
     if let Some(metrics_set) = plan.metrics() {
-        for metric in metrics_set.iter() {
+        // Each partition has its own metric, so the node needs their total.
+        for metric in metrics_set.aggregate_by_name().iter() {
             metrics_map.insert(
                 metric.value().name().to_string(),
                 serde_json::to_value(metric.value().as_usize()).unwrap(),
@@ -487,6 +566,27 @@ mod tests {
             .await
             .unwrap();
         plan
+    }
+
+    /// The stored metrics of a node cover all its partitions.
+    #[tokio::test]
+    async fn node_metrics_add_up_the_partitions() {
+        use datafusion::physical_plan::ExecutionPlanProperties;
+        use datafusion::prelude::SessionConfig;
+
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(8));
+        let df = ctx
+            .sql("SELECT value, count(*) FROM generate_series(1, 1000) GROUP BY value")
+            .await
+            .unwrap();
+        let plan = df.create_physical_plan().await.unwrap();
+        datafusion::physical_plan::collect(plan.clone(), ctx.task_ctx())
+            .await
+            .unwrap();
+
+        let node = collect_metrics_json(plan.as_ref());
+        assert!(plan.output_partitioning().partition_count() > 1);
+        assert_eq!(node.metrics["output_rows"], serde_json::json!(1000));
     }
 
     /// The pgjson output must be the array-wrapped `"Plan"` shape that pgjson

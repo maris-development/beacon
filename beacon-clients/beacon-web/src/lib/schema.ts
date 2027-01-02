@@ -7,6 +7,14 @@ export interface SchemaColumn {
   name: string;
   dataType: string;
   nullable?: boolean;
+  /** The description of the column, or an empty text. */
+  comment: string;
+}
+
+/** The columns and the description of a table. */
+export interface TableSchema {
+  comment: string;
+  columns: SchemaColumn[];
 }
 
 interface RawField {
@@ -15,6 +23,21 @@ interface RawField {
   dataType?: unknown;
   type?: unknown;
   nullable?: boolean;
+  metadata?: unknown;
+}
+
+/** The `comment` of Arrow metadata, or an empty text. */
+function commentOf(metadata: unknown): string {
+  const comment = (metadata as { comment?: unknown } | null | undefined)?.comment;
+  return typeof comment === "string" ? comment : "";
+}
+
+/** Reads the schema of a table, with its comments. */
+export function parseTableSchema(schema: unknown): TableSchema {
+  return {
+    comment: commentOf((schema as { metadata?: unknown } | null)?.metadata),
+    columns: parseSchema(schema),
+  };
 }
 
 /** Extracts a flat column list from any Beacon schema shape (`fields` or `columns`). */
@@ -30,6 +53,7 @@ export function parseSchema(schema: unknown): SchemaColumn[] {
       name: f.name as string,
       dataType: stringifyType(f.data_type ?? f.dataType ?? f.type),
       nullable: f.nullable,
+      comment: commentOf(f.metadata),
     }));
 }
 

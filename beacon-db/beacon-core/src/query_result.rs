@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use crate::metrics::MetricsTracker;
+use crate::query_cpu::QueryCancelled;
 use crate::query::temp_object::TempObject;
 use datafusion::execution::SendableRecordBatchStream;
 use futures::{future::BoxFuture, Future, Stream};
@@ -29,6 +30,7 @@ impl QueryResult {
                 stream,
                 recorder: None,
                 recording: None,
+                failure: None,
                 _live: None,
             }),
             query_id: uuid::Uuid::new_v4(),
@@ -143,6 +145,8 @@ pub struct ArrowOutputStream {
     /// of the stream — means the metrics are durable by the time a caller sees
     /// the stream finish, which is what makes them readable immediately after.
     recording: Option<BoxFuture<'static, ()>>,
+    /// The error of the query, which the caller gets after `recording`.
+    failure: Option<datafusion::error::DataFusionError>,
     /// Keeps the query in the list of live queries. Its drop cancels the query.
     _live: Option<crate::query_registry::LiveQueryGuard>,
 }
@@ -161,12 +165,35 @@ impl ArrowOutputStream {
             stream,
             recorder: Some((metrics, store)),
             recording: None,
+            failure: None,
             _live: Some(live),
         }
     }
 
     pub fn schema(&self) -> SchemaRef {
         self.stream.schema()
+    }
+
+    /// Records the failed query, then gives `error` to the caller. A cancelled query
+    /// has no record.
+    fn fail(
+        &mut self,
+        error: datafusion::error::DataFusionError,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<<Self as Stream>::Item>> {
+        // The query ends here, so a later end of the stream records nothing.
+        let Some((metrics, store)) = self.recorder.take() else {
+            return std::task::Poll::Ready(Some(Err(error)));
+        };
+        metrics.log_failed(&error);
+        if QueryCancelled::is_cause_of_datafusion(&error) {
+            return std::task::Poll::Ready(Some(Err(error)));
+        }
+        let failed = metrics.failed_query(&error);
+        self.recording = Some(Box::pin(async move { store.record_failed(failed).await }));
+        self.failure = Some(error);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
     }
 }
 
@@ -191,13 +218,19 @@ impl Stream for ArrowOutputStream {
             return match recording.as_mut().poll(cx) {
                 std::task::Poll::Ready(()) => {
                     self.recording = None;
-                    std::task::Poll::Ready(None)
+                    match self.failure.take() {
+                        Some(error) => std::task::Poll::Ready(Some(Err(error))),
+                        None => std::task::Poll::Ready(None),
+                    }
                 }
                 std::task::Poll::Pending => std::task::Poll::Pending,
             };
         }
 
         let poll = std::pin::Pin::new(&mut self.stream).poll_next(cx);
+        if let std::task::Poll::Ready(Some(Err(error))) = poll {
+            return self.fail(error, cx);
+        }
         let Some((metrics, store)) = &self.recorder else {
             return poll;
         };
@@ -207,7 +240,6 @@ impl Stream for ArrowOutputStream {
                 metrics.add_output_rows(batch.num_rows() as u64);
                 metrics.add_output_bytes(batch.get_array_memory_size() as u64);
             }
-            std::task::Poll::Ready(Some(Err(error))) => metrics.log_failed(error),
             // When the stream is finished, record the consolidated metrics. The
             // write is polled on the next turn (below), so this poll yields
             // rather than reporting the end straight away.

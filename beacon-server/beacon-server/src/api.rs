@@ -193,6 +193,57 @@ impl QueryRequest {
     }
 }
 
+/// A span around a log line: the work that the line is part of.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
+pub struct LogSpanView {
+    #[schema(example = "http_request")]
+    pub name: String,
+    #[schema(value_type = Object)]
+    pub fields: Value,
+}
+
+/// One line of the server log, from `GET /api/admin/logs`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
+pub struct LogLineView {
+    /// Counts from 1 since the start of the server.
+    pub id: u64,
+    /// RFC 3339 in UTC.
+    #[schema(example = "2026-12-11T09:21:03.114Z")]
+    pub time: String,
+    /// `error`, `warn`, `info`, `debug` or `trace`.
+    #[schema(example = "info")]
+    pub level: String,
+    /// The module that wrote the line.
+    #[schema(example = "beacon_server::axum::router")]
+    pub target: String,
+    pub message: String,
+    #[schema(value_type = Object)]
+    pub fields: Value,
+    /// The outer span comes first.
+    pub spans: Vec<LogSpanView>,
+}
+
+impl From<&crate::server::logs::LogLine> for LogLineView {
+    fn from(line: &crate::server::logs::LogLine) -> Self {
+        let mut spans = Vec::with_capacity(line.spans.len());
+        for span in &line.spans {
+            spans.push(LogSpanView {
+                name: span.name.to_string(),
+                fields: Value::Object(span.fields.clone()),
+            });
+        }
+        Self {
+            id: line.id,
+            time: line.time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            level: line.level.as_str().to_lowercase(),
+            target: line.target.clone(),
+            message: line.message.clone(),
+            fields: Value::Object(line.fields.clone()),
+            spans,
+        }
+    }
+}
+
 /// One query that runs now, from `GET /api/admin/queries`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ToSchema)]
 pub struct RunningQueryView {
@@ -211,6 +262,10 @@ pub struct RunningQueryView {
     pub elapsed_ms: u64,
     /// CPU time the query has used, in milliseconds.
     pub cpu_time_ms: u64,
+    /// Rows that the scans have read.
+    pub input_rows: u64,
+    /// Bytes that the scans have read, for scans that count them.
+    pub input_bytes: u64,
     /// Rows that the client has received.
     pub result_num_rows: u64,
     /// The original query payload.
@@ -230,6 +285,8 @@ impl From<beacon_core::query_registry::RunningQuery> for RunningQueryView {
                 .to_string(),
             elapsed_ms: query.elapsed_ms,
             cpu_time_ms: query.cpu_time_ms,
+            input_rows: query.input_rows,
+            input_bytes: query.input_bytes,
             result_num_rows: query.result_num_rows,
             query: query.query,
         }

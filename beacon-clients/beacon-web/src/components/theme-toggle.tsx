@@ -1,11 +1,13 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 
-import { cn } from "@/lib/utils";
-import { useTheme, type Theme } from "@/lib/theme";
+import { PALETTES, useTheme, type Theme } from "@/lib/theme";
 import {
   DropdownMenu,
+  DropdownMenuCheck,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
@@ -15,15 +17,17 @@ const OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: "system", label: "System", icon: Monitor },
 ];
 
-/** Top-bar control to switch between light, dark, and system themes. */
+const LABEL = "text-xs font-medium text-muted-foreground";
+
+/** Sidebar control for the color theme, and for the light, dark or system mode. */
 export function ThemeToggle() {
-  const { theme, resolved, setTheme } = useTheme();
+  const { theme, resolved, setTheme, palette, setPalette } = useTheme();
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
-          className="flex h-8 w-8 items-center justify-center rounded text-topbar-foreground/80 hover:bg-topbar-foreground/10 hover:text-topbar-foreground"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Change theme"
           title="Theme"
         >
@@ -31,14 +35,37 @@ export function ThemeToggle() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuLabel className={LABEL}>Theme</DropdownMenuLabel>
+        {PALETTES.map(({ value, label }) => (
+          <DropdownMenuItem
+            key={value}
+            // The menu stays open, so the user can compare the themes.
+            onSelect={(event) => event.preventDefault()}
+            onClick={() => setPalette(value)}
+          >
+            <span
+              data-palette={value}
+              className="flex h-4 w-7 overflow-hidden rounded-sm border"
+              aria-hidden
+            >
+              <span className="flex-1 bg-sidebar" />
+              <span className="flex-1 bg-primary" />
+            </span>
+            {label}
+            {palette === value && <DropdownMenuCheck className="ml-auto" aria-label="Selected" />}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className={LABEL}>Mode</DropdownMenuLabel>
         {OPTIONS.map(({ value, label, icon: Icon }) => (
           <DropdownMenuItem
             key={value}
+            onSelect={(event) => event.preventDefault()}
             onClick={() => setTheme(value)}
-            className={cn(theme === value && "font-semibold text-primary")}
           >
             <Icon className="h-4 w-4" />
             {label}
+            {theme === value && <DropdownMenuCheck className="ml-auto" aria-label="Selected" />}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>

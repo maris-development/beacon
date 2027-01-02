@@ -86,7 +86,7 @@ does not matter:
 | Schema | What it exposes |
 | --- | --- |
 | `information_schema` | Every catalog, schema, table and column name of the server |
-| `beacon.system` | The auth directory with `users` and `roles`. It also holds `query_metrics`: the caller, the end time, the text and the plans of every query. Beacon keeps them across a restart |
+| `beacon.system` | The auth directory with `users` and `roles`. It also holds `query_metrics`: the caller, the end time, the text and the plans of every finished query. `failed_queries` holds the caller, the text and the error of every failed query. Beacon keeps both across a restart |
 
 The internal `__beacon_*` tables need the super-user too. Another principal gets
 `permission denied` on a read. This also holds for `SHOW TABLES`, with or without `FROM`, and for

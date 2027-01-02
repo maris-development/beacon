@@ -212,6 +212,36 @@ export interface CatalogsView {
   catalogs: Catalog[];
 }
 
+/** The level of a log line, from the most important to the least. */
+export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+
+/** One line of the server log (`GET /api/admin/logs`). */
+export interface LogLine {
+  /** Counts from 1 since the start of the server. */
+  id: number;
+  /** RFC 3339 in UTC. */
+  time: string;
+  level: LogLevel;
+  /** The module that wrote the line. */
+  target: string;
+  message: string;
+  fields: Record<string, unknown>;
+  /** The work that the line is part of, such as a query. The outer one comes first. */
+  spans: { name: string; fields: Record<string, unknown> }[];
+}
+
+/** Which log lines to read. */
+export interface LogOptions {
+  /** The least important level. Without it, all levels. */
+  level?: LogLevel;
+  /** A text in the message, the module or a field. Case does not matter. */
+  search?: string;
+  /** False leaves out the lines of HTTP requests that did not fail. */
+  requests?: boolean;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
 /** The state of a live query. `cancelling` means a cancel was requested. */
 export type RunningQueryState = "planning" | "running" | "cancelling";
 
@@ -224,6 +254,10 @@ export interface RunningQuery {
   started_at: string;
   elapsed_ms: number;
   cpu_time_ms: number;
+  /** Rows that the scans have read. An older server does not send it. */
+  input_rows?: number;
+  /** Bytes that the scans have read, for scans that count them. */
+  input_bytes?: number;
   result_num_rows: number;
   /** The request body of the query: `{ sql }` or a JSON query. */
   query: unknown;

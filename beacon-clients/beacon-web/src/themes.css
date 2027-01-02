@@ -1,0 +1,282 @@
+/* The color themes next to Arctic, which is in index.css. Status colors are the same in each theme.
+   The attribute also works on a part of the page, for the samples in the theme menu. */
+
+/* Lagoon: sea gray and teal. */
+[data-palette="lagoon"] {
+  --background: 0 0% 100%;
+  --foreground: 190 24% 8%;
+  --card: 0 0% 100%;
+  --card-foreground: 190 24% 8%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 190 24% 8%;
+  --primary: 184 88% 25%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 190 20% 95%;
+  --secondary-foreground: 190 24% 14%;
+  --muted: 190 20% 96%;
+  --muted-foreground: 190 10% 39%;
+  --accent: 182 45% 94%;
+  --accent-foreground: 186 70% 20%;
+  --border: 190 20% 89%;
+  --input: 190 16% 81%;
+  --ring: 184 80% 34%;
+  --chart-2: 180 45% 60%;
+  --series-1: 182 100% 30%;
+  --series-2: 32 95% 44%;
+  --series-3: 262 60% 55%;
+  --sidebar: 190 22% 98%;
+  --sidebar-foreground: 190 12% 31%;
+  --sidebar-accent: 182 50% 92%;
+  --sidebar-accent-foreground: 186 85% 22%;
+  --code-keyword: 184 88% 25%;
+  --code-function: 262 50% 48%;
+  --code-string: 36 88% 30%;
+  --code-number: 214 75% 42%;
+  --code-operator: 195 30% 36%;
+  --code-comment: 195 10% 42%;
+}
+
+.dark[data-palette="lagoon"],
+.dark [data-palette="lagoon"] {
+  --background: 198 28% 6%;
+  --foreground: 198 25% 94%;
+  --card: 198 28% 8%;
+  --card-foreground: 198 25% 94%;
+  --popover: 198 25% 11%;
+  --popover-foreground: 198 25% 94%;
+  --primary: 176 58% 56%;
+  --primary-foreground: 190 70% 8%;
+  --secondary: 198 22% 14%;
+  --secondary-foreground: 198 25% 94%;
+  --muted: 198 22% 14%;
+  --muted-foreground: 198 14% 64%;
+  --accent: 188 32% 16%;
+  --accent-foreground: 190 20% 94%;
+  --border: 198 22% 18%;
+  --input: 198 20% 26%;
+  --ring: 176 55% 50%;
+  --chart-2: 184 45% 36%;
+  --series-1: 178 75% 38%;
+  --series-2: 32 95% 44%;
+  --series-3: 262 75% 69%;
+  --sidebar: 198 28% 8%;
+  --sidebar-foreground: 198 14% 72%;
+  --sidebar-accent: 186 48% 15%;
+  --sidebar-accent-foreground: 175 60% 68%;
+  --code-keyword: 176 58% 56%;
+  --code-function: 262 85% 80%;
+  --code-string: 37 58% 67%;
+  --code-number: 208 80% 74%;
+  --code-operator: 190 25% 72%;
+  --code-comment: 195 10% 55%;
+}
+
+/* Aurora: cool violet. */
+[data-palette="aurora"] {
+  --background: 0 0% 100%;
+  --foreground: 258 24% 8%;
+  --card: 0 0% 100%;
+  --card-foreground: 258 24% 8%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 258 24% 8%;
+  --primary: 262 68% 50%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 258 20% 95%;
+  --secondary-foreground: 258 24% 14%;
+  --muted: 258 20% 96%;
+  --muted-foreground: 258 10% 39%;
+  --accent: 262 60% 96%;
+  --accent-foreground: 262 55% 32%;
+  --border: 258 20% 89%;
+  --input: 258 16% 81%;
+  --ring: 262 70% 58%;
+  --chart-2: 262 75% 76%;
+  --series-1: 262 68% 54%;
+  --series-2: 32 95% 44%;
+  --series-3: 175 84% 32%;
+  --sidebar: 258 22% 98%;
+  --sidebar-foreground: 258 12% 31%;
+  --sidebar-accent: 262 75% 95%;
+  --sidebar-accent-foreground: 262 65% 44%;
+  --code-keyword: 262 68% 48%;
+  --code-function: 175 77% 25%;
+  --code-string: 36 88% 30%;
+  --code-number: 214 75% 42%;
+  --code-operator: 258 25% 42%;
+  --code-comment: 258 9% 44%;
+}
+
+.dark[data-palette="aurora"],
+.dark [data-palette="aurora"] {
+  --background: 256 18% 7%;
+  --foreground: 256 16% 94%;
+  --card: 256 18% 9%;
+  --card-foreground: 256 16% 94%;
+  --popover: 256 16% 12%;
+  --popover-foreground: 256 16% 94%;
+  --primary: 262 92% 78%;
+  --primary-foreground: 262 60% 12%;
+  --secondary: 256 14% 15%;
+  --secondary-foreground: 256 16% 94%;
+  --muted: 256 14% 15%;
+  --muted-foreground: 256 9% 64%;
+  --accent: 260 24% 19%;
+  --accent-foreground: 258 20% 94%;
+  --border: 256 14% 19%;
+  --input: 256 13% 27%;
+  --ring: 262 80% 70%;
+  --chart-2: 262 42% 54%;
+  --series-1: 262 82% 70%;
+  --series-2: 32 95% 44%;
+  --series-3: 175 84% 32%;
+  --sidebar: 256 18% 9%;
+  --sidebar-foreground: 256 9% 72%;
+  --sidebar-accent: 262 36% 21%;
+  --sidebar-accent-foreground: 262 95% 84%;
+  --code-keyword: 262 92% 80%;
+  --code-function: 171 50% 58%;
+  --code-string: 37 58% 67%;
+  --code-number: 208 80% 74%;
+  --code-operator: 258 30% 76%;
+  --code-comment: 258 10% 58%;
+}
+
+/* Dune: warm sand and sea blue. */
+[data-palette="dune"] {
+  --background: 42 50% 97%;
+  --foreground: 38 31% 8%;
+  --card: 44 60% 99%;
+  --card-foreground: 38 31% 8%;
+  --popover: 44 60% 99%;
+  --popover-foreground: 38 31% 8%;
+  --primary: 200 80% 29%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 40 32% 92%;
+  --secondary-foreground: 38 31% 14%;
+  --muted: 40 32% 93%;
+  --muted-foreground: 34 14% 36%;
+  --accent: 40 42% 90%;
+  --accent-foreground: 28 35% 18%;
+  --border: 38 26% 85%;
+  --input: 36 20% 74%;
+  --ring: 200 70% 42%;
+  --chart-2: 200 45% 62%;
+  --series-1: 200 85% 36%;
+  --series-2: 32 95% 44%;
+  --series-3: 325 55% 47%;
+  --sidebar: 40 36% 94%;
+  --sidebar-foreground: 38 16% 31%;
+  --sidebar-accent: 40 42% 87%;
+  --sidebar-accent-foreground: 200 80% 25%;
+  --code-keyword: 200 80% 29%;
+  --code-function: 325 55% 38%;
+  --code-string: 32 85% 29%;
+  --code-number: 175 77% 23%;
+  --code-operator: 30 20% 36%;
+  --code-comment: 34 12% 40%;
+}
+
+.dark[data-palette="dune"],
+.dark [data-palette="dune"] {
+  --background: 32 14% 8%;
+  --foreground: 38 24% 91%;
+  --card: 32 14% 10%;
+  --card-foreground: 32 13% 94%;
+  --popover: 32 13% 13%;
+  --popover-foreground: 32 13% 94%;
+  --primary: 198 62% 66%;
+  --primary-foreground: 200 70% 10%;
+  --secondary: 32 11% 16%;
+  --secondary-foreground: 32 13% 94%;
+  --muted: 32 11% 16%;
+  --muted-foreground: 32 7% 64%;
+  --accent: 32 16% 19%;
+  --accent-foreground: 38 24% 92%;
+  --border: 32 11% 20%;
+  --input: 32 10% 28%;
+  --ring: 198 60% 58%;
+  --chart-2: 199 38% 44%;
+  --series-1: 199 70% 50%;
+  --series-2: 32 95% 44%;
+  --series-3: 325 60% 62%;
+  --sidebar: 32 14% 10%;
+  --sidebar-foreground: 32 7% 72%;
+  --sidebar-accent: 34 20% 19%;
+  --sidebar-accent-foreground: 198 65% 74%;
+  --code-keyword: 198 62% 68%;
+  --code-function: 325 62% 78%;
+  --code-string: 40 62% 66%;
+  --code-number: 171 45% 60%;
+  --code-operator: 36 18% 74%;
+  --code-comment: 34 10% 56%;
+}
+
+/* Graphite: black, white and gray. */
+[data-palette="graphite"] {
+  --background: 0 0% 100%;
+  --foreground: 0 0% 8%;
+  --card: 0 0% 100%;
+  --card-foreground: 0 0% 8%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 0 0% 8%;
+  --primary: 0 0% 13%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 0 0% 95%;
+  --secondary-foreground: 0 0% 14%;
+  --muted: 0 0% 96%;
+  --muted-foreground: 0 0% 39%;
+  --accent: 0 0% 94%;
+  --accent-foreground: 0 0% 9%;
+  --border: 0 0% 89%;
+  --input: 0 0% 81%;
+  --ring: 0 0% 45%;
+  --chart-2: 0 0% 65%;
+  --series-1: 224 76% 48%;
+  --series-2: 32 95% 44%;
+  --series-3: 175 84% 32%;
+  --sidebar: 0 0% 98%;
+  --sidebar-foreground: 0 0% 31%;
+  --sidebar-accent: 0 0% 92%;
+  --sidebar-accent-foreground: 0 0% 9%;
+  --code-keyword: 224 60% 42%;
+  --code-function: 175 60% 24%;
+  --code-string: 36 70% 29%;
+  --code-number: 201 70% 33%;
+  --code-operator: 0 0% 34%;
+  --code-comment: 0 0% 43%;
+}
+
+.dark[data-palette="graphite"],
+.dark [data-palette="graphite"] {
+  --background: 0 0% 7%;
+  --foreground: 0 0% 94%;
+  --card: 0 0% 9%;
+  --card-foreground: 0 0% 94%;
+  --popover: 0 0% 12%;
+  --popover-foreground: 0 0% 94%;
+  --primary: 0 0% 92%;
+  --primary-foreground: 0 0% 9%;
+  --secondary: 0 0% 15%;
+  --secondary-foreground: 0 0% 94%;
+  --muted: 0 0% 15%;
+  --muted-foreground: 0 0% 64%;
+  --accent: 0 0% 18%;
+  --accent-foreground: 0 0% 96%;
+  --border: 0 0% 19%;
+  --input: 0 0% 27%;
+  --ring: 0 0% 60%;
+  --chart-2: 0 0% 50%;
+  --series-1: 227 100% 71%;
+  --series-2: 32 95% 44%;
+  --series-3: 175 84% 32%;
+  --sidebar: 0 0% 9%;
+  --sidebar-foreground: 0 0% 72%;
+  --sidebar-accent: 0 0% 19%;
+  --sidebar-accent-foreground: 0 0% 98%;
+  --code-keyword: 222 75% 78%;
+  --code-function: 171 38% 60%;
+  --code-string: 37 48% 67%;
+  --code-number: 202 60% 72%;
+  --code-operator: 0 0% 74%;
+  --code-comment: 0 0% 56%;
+}

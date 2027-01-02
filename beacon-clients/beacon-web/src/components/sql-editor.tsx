@@ -1,12 +1,16 @@
 import * as React from "react";
 
-import { monaco, SQL_LANGUAGE_ID, THEMES } from "@/lib/monaco";
+import { applyEditorTheme, monaco, SQL_LANGUAGE_ID } from "@/lib/monaco";
 import { useTheme } from "@/lib/theme";
+import type { SqlErrorMark } from "@/lib/sql-error";
+import { layoutSql, sameOffset } from "@/lib/sql-layout";
+import { readCursor, resolveTable, tablesIn } from "@/lib/sql-scope";
+import { findTarget, splitStatements, type SqlTarget } from "@/lib/sql-statements";
+import { suggest, suggestClause, type Suggestion } from "@/lib/sql-suggest";
 import {
   EMPTY_METADATA,
   fnDocumentation,
   fnSignature,
-  SQL_KEYWORDS,
   useSqlMetadata,
   type SqlMetadata,
 } from "@/lib/sql-completion";
@@ -16,12 +20,24 @@ export interface SqlEditorHandle {
   /** Replaces the selection (or inserts at the cursor) and refocuses. */
   insert: (text: string) => void;
   focus: () => void;
+  /** Selects a part of the text and scrolls to it. */
+  select: (mark: SqlErrorMark) => void;
+  /** Gives the text a clean layout. One undo brings the old text back. */
+  format: () => void;
+  /** The selection or the statement at the cursor, or null without one. */
+  target: () => SqlTarget | null;
 }
 
 interface SqlEditorProps {
   value: string;
   onChange: (value: string) => void;
   onRun?: () => void;
+  /** Gets the part that `target` returns, each time that it changes. */
+  onTargetChange?: (target: SqlTarget | null) => void;
+  /** The parts of the text with an error. */
+  errorMarks?: readonly SqlErrorMark[];
+  /** The text that shows when the user points at a mark. */
+  errorText?: string;
   /** Enable metadata-aware autocomplete (default true). */
   autocomplete?: boolean;
   /**
@@ -32,6 +48,74 @@ interface SqlEditorProps {
    * shared document. Omit for a standalone editor.
    */
   modelKey?: string;
+}
+
+const NO_MARKS: readonly SqlErrorMark[] = [];
+
+function rangeOf(model: monaco.editor.ITextModel, mark: SqlErrorMark): monaco.Range {
+  return monaco.Range.fromPositions(model.getPositionAt(mark.start), model.getPositionAt(mark.end));
+}
+
+function targetOf(editor: monaco.editor.ICodeEditor, statements?: ReturnType<typeof splitStatements>) {
+  const model = editor.getModel();
+  const selection = editor.getSelection();
+  if (!model || !selection) return null;
+  const cursor = {
+    start: model.getOffsetAt(selection.getStartPosition()),
+    end: model.getOffsetAt(selection.getEndPosition()),
+  };
+  return findTarget(model.getValue(), cursor, statements);
+}
+
+/** Keeps a bar next to the part that runs, when the text has more than one statement. */
+function trackTarget(
+  editor: monaco.editor.IStandaloneCodeEditor,
+  onChange: (target: SqlTarget | null) => void,
+): () => void {
+  const bar = editor.createDecorationsCollection();
+  let statements = splitStatements(editor.getValue());
+  function update() {
+    const model = editor.getModel();
+    if (!model) return;
+    const target = targetOf(editor, statements);
+    onChange(target);
+    const options = { isWholeLine: true, linesDecorationsClassName: "sql-target-bar" };
+    bar.set(target && target.count > 1 ? [{ range: rangeOf(model, target), options }] : []);
+  }
+  function read() {
+    statements = splitStatements(editor.getValue());
+    update();
+  }
+  const listeners = [
+    editor.onDidChangeModelContent(read),
+    editor.onDidChangeModel(read),
+    editor.onDidChangeCursorSelection(update),
+  ];
+  update();
+  return () => listeners.forEach((listener) => listener.dispose());
+}
+
+function formatText(editor: monaco.editor.ICodeEditor) {
+  const model = editor.getModel();
+  const cursor = editor.getPosition();
+  if (!model || !cursor) return;
+  // The model can use CRLF, which the layout code does not write.
+  const before = model.getValue(monaco.editor.EndOfLinePreference.LF);
+  const after = layoutSql(before);
+  if (after !== before) {
+    const offset = model.getValueInRange(
+      new monaco.Range(1, 1, cursor.lineNumber, cursor.column),
+      monaco.editor.EndOfLinePreference.LF,
+    ).length;
+    editor.pushUndoStop();
+    editor.executeEdits("format", [{ range: model.getFullModelRange(), text: after }]);
+    editor.pushUndoStop();
+    const lines = after.slice(0, sameOffset(before, after, offset)).split("\n");
+    const position = new monaco.Position(lines.length, lines[lines.length - 1].length + 1);
+    editor.setPosition(position);
+    editor.revealPositionInCenterIfOutsideViewport(position);
+  }
+  editor.focus();
 }
 
 /**
@@ -71,6 +155,54 @@ export function disposeEditorModel(key: string) {
   model?.dispose();
 }
 
+function toCompletionItem(
+  suggestion: Suggestion,
+  place: number,
+  target: { range: monaco.Range; filterText: string },
+): monaco.languages.CompletionItem {
+  const { CompletionItemKind, CompletionItemInsertTextRule } = monaco.languages;
+  const base = {
+    ...target,
+    label: suggestion.label,
+    insertText: suggestion.insert,
+    sortText: String(place).padStart(6, "0"),
+  };
+  switch (suggestion.kind) {
+    case "column": {
+      const { table, column } = suggestion;
+      const description = table ? `${table} · ${column.dataType}` : column.dataType;
+      return {
+        ...base,
+        label: { label: suggestion.label, description },
+        kind: CompletionItemKind.Field,
+        documentation: column.comment || undefined,
+      };
+    }
+    case "table":
+      return { ...base, kind: CompletionItemKind.Struct, detail: "table" };
+    case "function":
+      return {
+        ...base,
+        kind: CompletionItemKind.Function,
+        detail: suggestion.fn.returnType ?? "function",
+        documentation: { value: fnDocumentation(suggestion.fn) },
+        // Insert the call and leave the cursor between the parentheses.
+        insertTextRules: CompletionItemInsertTextRule.InsertAsSnippet,
+      };
+    case "clause":
+      return {
+        ...base,
+        label: { label: suggestion.label, description: suggestion.detail },
+        kind: CompletionItemKind.Snippet,
+      };
+    case "keyword":
+      return { ...base, kind: CompletionItemKind.Keyword };
+  }
+}
+
+/** The pause in the typing before the columns of new tables load. */
+const PRELOAD_MS = 300;
+
 let providersRegistered = false;
 
 function registerProviders() {
@@ -78,44 +210,31 @@ function registerProviders() {
   providersRegistered = true;
 
   monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
-    provideCompletionItems(model: monaco.editor.ITextModel, position: monaco.Position) {
+    triggerCharacters: [".", '"', " ", "("],
+    async provideCompletionItems(
+      model: monaco.editor.ITextModel,
+      position: monaco.Position,
+      trigger: monaco.languages.CompletionContext,
+    ) {
       if (!metadataBox.enabled) return { suggestions: [] };
-      const word = model.getWordUntilPosition(position);
-      const range = {
-        startLineNumber: position.lineNumber,
-        endLineNumber: position.lineNumber,
-        startColumn: word.startColumn,
-        endColumn: word.endColumn,
-      };
-      const { tables, functions } = metadataBox.current;
-      const { CompletionItemKind } = monaco.languages;
-
-      const suggestions: monaco.languages.CompletionItem[] = [
-        ...tables.map((name) => ({
-          label: name,
-          kind: CompletionItemKind.Struct,
-          detail: "table",
-          insertText: name,
-          range,
-        })),
-        ...functions.map((fn) => ({
-          label: fn.name,
-          kind: CompletionItemKind.Function,
-          detail: fn.returnType ?? "function",
-          documentation: { value: fnDocumentation(fn) },
-          // Insert the call and leave the cursor between the parentheses.
-          insertText: `${fn.name}($0)`,
-          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-          range,
-        })),
-        ...SQL_KEYWORDS.map((keyword) => ({
-          label: keyword,
-          kind: CompletionItemKind.Keyword,
-          insertText: keyword,
-          range,
-        })),
-      ];
-      return { suggestions };
+      const offset = model.getOffsetAt(position);
+      const context = readCursor(model.getValue(), offset);
+      if (!context) return { suggestions: [] };
+      // A space or a bracket opens the list only for a join or a GROUP BY. Inside quotes, it is text.
+      const clauseOnly = [" ", "("].includes(trigger.triggerCharacter ?? "") && !context.quoted;
+      const found = await (clauseOnly ? suggestClause : suggest)(context, metadataBox.current);
+      if (model.isDisposed()) return { suggestions: [] };
+      const end = model.getPositionAt(context.end);
+      const suggestions = found.map((suggestion, i) => {
+        const start = model.getPositionAt(suggestion.start);
+        return toCompletionItem(suggestion, i, {
+          range: monaco.Range.fromPositions(start, end),
+          // The list is already filtered and sorted, so each item matches the typed text.
+          filterText: model.getValueInRange(monaco.Range.fromPositions(start, position)),
+        });
+      });
+      // The list is a part of all matches, so each key needs a new one.
+      return { suggestions, incomplete: true };
     },
   });
 
@@ -164,16 +283,30 @@ function registerProviders() {
  * never tears the editor down.
  */
 export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
-  ({ value, onChange, onRun, autocomplete = true, modelKey }, ref) => {
-    const { resolved } = useTheme();
+  (
+    {
+      value,
+      onChange,
+      onRun,
+      onTargetChange,
+      errorMarks = NO_MARKS,
+      errorText = "",
+      autocomplete = true,
+      modelKey,
+    },
+    ref,
+  ) => {
+    const { resolved, palette } = useTheme();
     const metadata = useSqlMetadata(autocomplete);
 
     const container = React.useRef<HTMLDivElement>(null);
     const editorRef = React.useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
     const onChangeRef = React.useRef(onChange);
     const onRunRef = React.useRef(onRun);
+    const onTargetRef = React.useRef(onTargetChange);
     onChangeRef.current = onChange;
     onRunRef.current = onRun;
+    onTargetRef.current = onTargetChange;
 
     // Publish the metadata for the shared provider to read.
     metadataBox.current = metadata;
@@ -185,7 +318,7 @@ export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
 
       const editor = monaco.editor.create(container.current, {
         model: modelKey ? modelFor(modelKey, value) : monaco.editor.createModel(value, SQL_LANGUAGE_ID),
-        theme: THEMES[resolved === "dark" ? "dark" : "light"],
+        theme: applyEditorTheme(palette, resolved),
         automaticLayout: true,
         minimap: { enabled: false },
         scrollBeyondLastLine: false,
@@ -213,6 +346,7 @@ export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
       const changed = editor.onDidChangeModelContent(() => {
         onChangeRef.current(editor.getValue());
       });
+      const stopTracking = trackTarget(editor, (target) => onTargetRef.current?.(target));
       // `addCommand` rather than a keydown handler: it takes precedence over
       // Monaco's own bindings and does not fire while the suggest widget owns
       // the keystroke.
@@ -220,8 +354,17 @@ export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
         onRunRef.current?.();
       });
 
+      editor.addAction({
+        id: "beacon.format",
+        label: "Format SQL",
+        keybindings: [monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF],
+        contextMenuGroupId: "1_modification",
+        run: formatText,
+      });
+
       return () => {
         changed.dispose();
+        stopTracking();
         // A keyed model belongs to its tab and is disposed when that tab closes;
         // an unkeyed one belongs to this editor and goes with it.
         const model = editor.getModel();
@@ -254,9 +397,33 @@ export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
       if (editor && value !== editor.getValue()) editor.setValue(value);
     }, [value]);
 
+    // After the two effects above, the model has the text of the marks.
     React.useEffect(() => {
-      monaco.editor.setTheme(THEMES[resolved === "dark" ? "dark" : "light"]);
-    }, [resolved]);
+      const model = editorRef.current?.getModel();
+      if (!model) return;
+      const markers = errorMarks.map((mark) => ({
+        ...rangeOf(model, mark),
+        message: errorText,
+        severity: monaco.MarkerSeverity.Error,
+      }));
+      monaco.editor.setModelMarkers(model, "beacon", markers);
+    }, [errorMarks, errorText, modelKey]);
+
+    // The columns are in memory before the user types the first one.
+    React.useEffect(() => {
+      if (!autocomplete) return;
+      const timer = setTimeout(() => {
+        for (const { path } of tablesIn(value)) {
+          const table = resolveTable(path, metadata.tree);
+          if (table) void metadata.loadSchema(table);
+        }
+      }, PRELOAD_MS);
+      return () => clearTimeout(timer);
+    }, [value, metadata, autocomplete]);
+
+    React.useEffect(() => {
+      applyEditorTheme(palette, resolved);
+    }, [palette, resolved]);
 
     React.useEffect(() => {
       editorRef.current?.updateOptions({
@@ -278,6 +445,21 @@ export const SqlEditor = React.forwardRef<SqlEditorHandle, SqlEditorProps>(
         },
         focus() {
           editorRef.current?.focus();
+        },
+        format() {
+          if (editorRef.current) formatText(editorRef.current);
+        },
+        target() {
+          return editorRef.current && targetOf(editorRef.current);
+        },
+        select(mark: SqlErrorMark) {
+          const editor = editorRef.current;
+          const model = editor?.getModel();
+          if (!editor || !model) return;
+          const range = rangeOf(model, mark);
+          editor.setSelection(range);
+          editor.revealRangeInCenterIfOutsideViewport(range);
+          editor.focus();
         },
       }),
       [],

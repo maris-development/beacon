@@ -260,6 +260,32 @@ directory. In the Docker image the working directory is `/beacon`, so the files 
 `BEACON_LOG_LEVEL` and `RUST_LOG` control how much Beacon writes. See [Server](#server). When both
 places are on, the file and stdout get the same lines. The file holds no ANSI colour codes.
 
+### Read the log through the API
+
+Beacon also keeps the newest 10,000 log lines in memory. It keeps fewer when the lines are long. A
+restart clears them. The **Logs** tab of the [admin UI](../connect/web-admin-ui.md) shows them. Only
+the super-user can read them:
+
+```bash
+curl -u beacon-admin:beacon-password "http://localhost:5001/api/admin/logs?level=warn&limit=50"
+```
+
+The result is a JSON array with the newest line first.
+
+| Parameter | Description |
+| --- | --- |
+| `level` | The least important level: `error`, `warn`, `info`, `debug` or `trace`. The default is `trace`. |
+| `search` | A text in the message, the module or a field, such as a query ID. Case does not matter. |
+| `requests` | `false` leaves out the lines of HTTP requests that did not fail. The default is `true`. |
+| `limit` | The most lines to return. The default is 200 and the maximum is 10,000. |
+
+`BEACON_LOG_LEVEL` and `RUST_LOG` select the lines here too. `BEACON_LOG_OUTPUT` has no effect on
+them. Beacon does not keep the log lines of the requests for this endpoint.
+
+::: warning A log line can contain the text of a query
+Beacon writes the SQL text of each query to the log. Keep secrets out of a query.
+:::
+
 ### Write the log files to your machine
 
 Mount a host directory on `/beacon/logs`:

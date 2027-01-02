@@ -568,6 +568,37 @@ async fn table_discovery_endpoints_reflect_a_created_table() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
+/// `/api/table-schema` sends gzip, but only to a client that accepts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn table_schema_is_compressed_on_request() {
+    let (router, harness, _cfg) = app(config(false)).await;
+    let mut columns = Vec::new();
+    for i in 0..200 {
+        columns.push(format!("column_{i} BIGINT"));
+    }
+    let sql = format!("CREATE TABLE wide ({})", columns.join(", "));
+    seed(&harness.server, &sql).await;
+
+    let uri = "/api/table-schema?table_name=wide";
+    let plain = send(&router, get(uri, None)).await;
+    assert_eq!(plain.headers.get(header::CONTENT_ENCODING), None);
+    assert_eq!(json(&plain.body)["fields"].as_array().unwrap().len(), 200);
+
+    let mut request = get(uri, None);
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+    let packed = send(&router, request).await;
+    assert_eq!(packed.status, StatusCode::OK);
+    assert_eq!(packed.headers[header::CONTENT_ENCODING], "gzip");
+    assert!(
+        packed.body.len() * 5 < plain.body.len(),
+        "{} bytes of {}",
+        packed.body.len(),
+        plain.body.len()
+    );
+}
+
 /// `/api/table-schema` carries the comments as Arrow schema and field metadata.
 #[tokio::test(flavor = "multi_thread")]
 async fn table_schema_carries_the_comments() {

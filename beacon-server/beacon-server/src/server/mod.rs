@@ -17,6 +17,7 @@
 //! auth context and the runtime.
 
 pub mod catalog;
+pub mod logs;
 pub mod sql;
 pub mod storage;
 pub mod sys;
@@ -53,6 +54,9 @@ pub struct Server {
     runtime: Arc<Runtime>,
     /// The users, the roles and the rules. The engine knows none of them.
     auth: Arc<AuthContext>,
+    /// Measures the host. `None` when `BEACON_ENABLE_SYS_INFO` is off.
+    host: Option<sys::HostMonitor>,
+    logs: Arc<logs::LogBuffer>,
 }
 
 impl Server {
@@ -78,12 +82,30 @@ impl Server {
             .await
             .context("failed to open the auth store")?;
 
+        let host = config
+            .runtime
+            .enable_sys_info
+            .then(sys::HostMonitor::new);
+
         Ok(Self {
             config,
             store,
             runtime: Arc::new(runtime),
             auth,
+            host,
+            logs: Arc::default(),
         })
+    }
+
+    /// Reads the log lines from `logs`, which the binary fills through its tracing layer.
+    pub fn with_logs(mut self, logs: Arc<logs::LogBuffer>) -> Self {
+        self.logs = logs;
+        self
+    }
+
+    /// The newest log lines. Empty without [`Self::with_logs`].
+    pub fn logs(&self) -> &Arc<logs::LogBuffer> {
+        &self.logs
     }
 
     /// The users, the roles and the rules of the server.
@@ -179,7 +201,7 @@ impl Server {
 
     /// Host and build information for `GET /api/info`.
     pub fn system_info(&self) -> sys::SystemInfo {
-        sys::SystemInfo::new(self.config.runtime.enable_sys_info)
+        sys::SystemInfo::new(self.host.as_ref())
     }
 
     /// Disk space of the datasets store, for `GET /api/admin/datasets/storage`.

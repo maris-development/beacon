@@ -3,7 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   Activity,
   BookOpen,
-  ChevronDown,
+  CircleUser,
   ExternalLink,
   FileStack,
   LogOut,
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/base-path";
 import { useBeaconSession } from "@/lib/beacon-context";
 import { identityLabel } from "@/lib/auth";
+import { QueryPanelsProvider } from "@/lib/query-panels-context";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
   DropdownMenu,
@@ -41,6 +42,10 @@ const NAV = [
   { to: "/server", label: "Server", icon: Server },
 ];
 
+/** Shared look of the sidebar entries. */
+const NAV_ITEM =
+  "flex items-center justify-center gap-2.5 rounded-md px-2 py-1.5 text-[13px] outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring md:justify-start";
+
 export function AppShell() {
   const { connection, logout } = useBeaconSession();
   const navigate = useNavigate();
@@ -54,33 +59,66 @@ export function AppShell() {
   const identity = identityLabel(connection);
 
   return (
-    <div className="flex h-screen flex-col bg-background">
-      {/* Top navigation bar (AWS-console style). */}
-      <header className="flex h-12 shrink-0 items-center gap-3 bg-topbar px-4 text-topbar-foreground">
-        <div className="flex items-center gap-2">
-          <img src={assetUrl("beacon-logo-small.png")} alt="" className="h-7 w-7" />
-          <span className="beacon-gradient-text text-[16px] font-bold tracking-tight">Beacon</span>
-          <span className="rounded bg-topbar-foreground/10 px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-topbar-foreground/70">
-            Admin
-          </span>
+    <div className="flex h-screen bg-background">
+      {/* A narrow window shows the icons only. */}
+      <aside className="flex w-14 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:w-56">
+        <div className="flex h-12 shrink-0 items-center justify-center gap-2.5 md:justify-start md:px-4">
+          <img src={assetUrl("beacon-logo-small.png")} alt="Beacon" className="h-6 w-6" />
+          <span className="hidden text-sm font-semibold text-foreground md:inline">Beacon</span>
+          <span className="hidden text-sm text-muted-foreground md:inline">Admin</span>
         </div>
-        <div className="ml-auto flex items-center gap-3">
-          <span className="hidden items-center gap-1.5 text-xs text-topbar-foreground/70 sm:flex">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            {host}
-          </span>
-          <ThemeToggle />
+
+        <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+          {NAV.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              title={label}
+              aria-label={label}
+              className={({ isActive }) =>
+                cn(NAV_ITEM, isActive && "bg-sidebar-accent font-medium text-sidebar-accent-foreground")
+              }
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="hidden truncate md:inline">{label}</span>
+            </NavLink>
+          ))}
+          <a
+            href={DOCS_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="Documentation"
+            aria-label="Documentation"
+            className={cn(NAV_ITEM, "mt-auto")}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            <span className="hidden truncate md:inline">Documentation</span>
+            <ExternalLink className="ml-auto hidden h-3 w-3 text-muted-foreground md:block" />
+          </a>
+        </nav>
+
+        <div className="flex shrink-0 flex-col items-center gap-1 border-t p-2 md:flex-row">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button className="flex items-center gap-1.5 rounded px-2 py-1 text-sm text-topbar-foreground/90 hover:bg-topbar-foreground/10">
-                {identity}
-                <ChevronDown className="h-4 w-4" />
+              <button
+                className={cn(NAV_ITEM, "min-w-0 md:flex-1")}
+                title={`${identity} on ${host}`}
+                aria-label="Account"
+              >
+                <CircleUser className="h-4 w-4 shrink-0" />
+                <span className="hidden min-w-0 flex-1 text-left md:block">
+                  <span className="block truncate font-medium text-foreground">{identity}</span>
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+                    <span className="truncate">{host}</span>
+                  </span>
+                </span>
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent side="top" align="start" className="max-w-xs">
               <DropdownMenuLabel className="font-normal">
-                <div className="text-sm font-medium">{identity}</div>
-                <div className="text-xs text-muted-foreground">{connection?.url}</div>
+                <div className="truncate text-sm font-medium">{identity}</div>
+                <div className="break-all text-xs text-muted-foreground">{connection?.url}</div>
                 {connection?.mode === "proxy" && (
                   <div className="mt-1 text-xs text-muted-foreground">
                     Authenticated by the gateway in front of Beacon.
@@ -94,49 +132,15 @@ export function AppShell() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          <ThemeToggle />
         </div>
-      </header>
-      {/* Brand accent line (matches the docs hero gradient + wordmark). */}
-      <div className="h-0.5 shrink-0 bg-gradient-to-r from-[#ff512f] via-[#dd2476] to-[#24c6dc]" />
+      </aside>
 
-      <div className="flex min-h-0 flex-1">
-        {/* Left navigation. */}
-        <nav className="flex w-52 shrink-0 flex-col gap-0.5 border-r bg-card p-2">
-          {NAV.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                  isActive
-                    ? "bg-primary/10 text-primary"
-                    : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
-                )
-              }
-            >
-              <Icon className="h-4 w-4" />
-              {label}
-            </NavLink>
-          ))}
-          <a
-            href={DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="mt-auto flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
-          >
-            <BookOpen className="h-4 w-4" />
-            Documentation
-            <ExternalLink className="ml-auto h-3 w-3" />
-          </a>
-          <div className="px-3 py-2 text-[11px] text-muted-foreground">Beacon Admin UI</div>
-        </nav>
-
-        {/* Page content. */}
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <QueryPanelsProvider>
           <Outlet />
-        </main>
-      </div>
+        </QueryPanelsProvider>
+      </main>
     </div>
   );
 }
@@ -163,14 +167,14 @@ export function PageContainer({
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-start justify-between gap-4 border-b bg-card px-6 py-4">
+      <div className="flex flex-wrap items-start justify-between gap-4 px-5 pb-3 pt-4">
         <div>
-          <h1 className="text-lg font-semibold">{title}</h1>
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
+          <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+          {description && <p className="mt-0.5 text-[13px] text-muted-foreground">{description}</p>}
         </div>
         {actions}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-6">{children}</div>
+      <div className="min-h-0 flex-1 overflow-auto px-5 pb-5 pt-1">{children}</div>
     </div>
   );
 }

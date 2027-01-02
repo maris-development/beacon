@@ -56,6 +56,10 @@ pub struct RunningQuery {
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub elapsed_ms: u64,
     pub cpu_time_ms: u64,
+    /// The rows that the scans have read.
+    pub input_rows: u64,
+    /// The bytes that the scans have read, for scans that count them.
+    pub input_bytes: u64,
     /// The rows that the client has received.
     pub result_num_rows: u64,
     pub query: serde_json::Value,
@@ -84,6 +88,10 @@ impl LiveQuery {
     }
 
     fn snapshot(&self) -> RunningQuery {
+        let (input_rows, input_bytes) = self
+            .tracker
+            .get()
+            .map_or((0, 0), |tracker| tracker.live_input());
         RunningQuery {
             query_id: self.query_id,
             username: self.username.clone(),
@@ -91,6 +99,8 @@ impl LiveQuery {
             started_at: self.started_at,
             elapsed_ms: self.start.elapsed().as_millis() as u64,
             cpu_time_ms: self.cpu_meter.used().as_millis() as u64,
+            input_rows,
+            input_bytes,
             result_num_rows: self
                 .tracker
                 .get()
@@ -141,22 +151,17 @@ impl QueryRegistry {
 
     /// The live queries, oldest first.
     pub fn list(&self) -> Vec<RunningQuery> {
-        let mut queries: Vec<RunningQuery> = self
-            .queries
-            .read()
-            .values()
-            .map(|query| query.snapshot())
-            .collect();
+        // A snapshot walks the plan, so it runs without the lock.
+        let live: Vec<Arc<LiveQuery>> = self.queries.read().values().cloned().collect();
+        let mut queries: Vec<RunningQuery> = live.iter().map(|query| query.snapshot()).collect();
         queries.sort_by_key(|query| query.started_at);
         queries
     }
 
     /// The live query `query_id`, or `None` when it ended or never existed.
     pub fn get(&self, query_id: uuid::Uuid) -> Option<RunningQuery> {
-        self.queries
-            .read()
-            .get(&query_id)
-            .map(|query| query.snapshot())
+        let query = self.queries.read().get(&query_id).cloned()?;
+        Some(query.snapshot())
     }
 
     /// Fires the token of `query_id`. Returns `false` for an id that is not live.

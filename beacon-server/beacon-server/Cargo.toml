@@ -65,6 +65,8 @@ anyhow = { workspace = true}
 arrow = { workspace = true}
 arrow-json = "59.2"
 uuid = {workspace = true}
+chrono = { workspace = true }
+parking_lot = { workspace = true }
 tracing = { workspace = true}
 tracing-subscriber = { workspace = true}
 tracing-appender = { workspace = true}

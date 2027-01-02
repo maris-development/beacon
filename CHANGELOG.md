@@ -52,9 +52,61 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   `/api/admin/table-comments/{table}` routes take a full table name. See
   [Comments on an attached table](docs/docs/2.1.0/sql/comment-on.md#comments-on-an-attached-table).
   ([#801](https://github.com/maris-development/beacon/issues/801))
+- **Dashboard in the admin UI.** The **Server** page shows charts of the finished queries, their
+  duration and the rows that they read, for 1 hour to 30 days. It also lists the slowest queries.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
+- **Query history in the admin UI.** The **Queries** page has a **History** tab with the finished
+  queries. You can search and sort them, see the plan graph, and open a query in the editor.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
+- **Server log in the admin UI.** The **Logs** tab of the **Server** page shows the newest log lines, with
+  a level filter and a search. `GET /api/admin/logs` returns them as JSON. Only the super-user can read
+  them. Beacon keeps at most 10,000 lines in memory, and a restart clears them.
+- **Failed queries with their error.** The new table `beacon.system.failed_queries` holds each query that
+  ends with an error: the caller, the time, the text, the duration and the error. The **Queries** page of
+  the admin UI shows them on the **Failed** tab. Beacon does not delete old rows.
+  See [Querying](docs/docs/2.1.0/api/querying/index.md).
+- **Sort and filter all rows of a result in the admin UI.** A click on a column header sorts the full result on
+  the server when only a part of it is loaded. Each column also has a filter.
+- **Run one of many statements in the admin UI.** The SQL editor runs the selected text, or the statement
+  at the cursor.
+- **Column completion in the SQL editor of the admin UI.** The editor suggests the columns of the tables
+  that a query names. It stays fast for a table with more than 100,000 columns. It finds names by words,
+  and it puts the names that you use often first. It also suggests join conditions after `ON`, and the
+  columns for `GROUP BY`.
+- **Compressed table schemas.** `GET /api/table-schema` sends gzip to a client that accepts it.
+- **SQL formatter in the admin UI.** Click **Format** in the query editor, or press Shift + Alt + F.
+- **Create statements in the query editor of the admin UI.** Each table in the table list has a menu
+  that previews its rows, and opens or copies its create statement with line breaks. The **Definition**
+  tab on the **Tables** page shows the same layout, with SQL colors.
+- **Error marks in the SQL editor of the admin UI.** The editor underlines the word that a syntax
+  error points at, and unknown columns, tables and functions.
+- **Column profiles in the admin UI.** On the **Tables** page, click a column name to see its range,
+  mean, empty values and distinct values.
+- **Descriptions in the admin UI.** The **Tables** page shows the comments of a table and its columns,
+  and you can edit them there. The table list of the query editor shows them as tooltips.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
+- **Query tabs keep their results in the admin UI.** A query continues when you open another tab or
+  page. Its results stay until you close the tab, reload the browser or sign out.
+- **Charts of query results in the admin UI.** The results panel has a **Chart** view with line, bar
+  and scatter charts of up to 10,000 rows. An axis for a depth can go down.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
+- **New results panel in the admin UI.** The query editor shows the time, the rows and bytes read, and
+  the speed of a query while it runs. The grid is denser, shows the column types and has a bar in each
+  number cell. You can sort the loaded rows and copy a cell or all loaded rows.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
+- **Live rows and bytes read.** `GET /api/admin/queries` and `beacon.system.running_queries` have the new
+  fields `input_rows` and `input_bytes`. See [Querying](docs/docs/2.1.0/api/querying/index.md).
+- **Graph of a query plan in the admin UI.** **Explain** and **Analyze** show the plan as a graph with
+  blocks for the stages: read, network, compute, exchange and output. The
+  link width shows the rows, and a bar shows the share of the compute time. Slow operators are
+  orange. The text tree stays.
+  See [Admin Web UI](docs/docs/2.1.0/connect/web-admin-ui.md).
 
 ### Changed
 
+- **New look of the admin UI.** The UI has cool gray colors with one cobalt blue, compact controls and
+  one sidebar. The SQL colors fit this theme, and red is for errors only. The top bar is gone.
+  Arctic is the default theme. The other themes are Lagoon, Aurora, Dune and Graphite.
 - **Comments are in one internal table.** Beacon keeps all comments in `__beacon_comments`. The
   first start copies the comments of 2.1.0 or earlier. The internal table `__beacon_migrations`
   records this change. `beacon.system.comments` has the new first columns `table_catalog` and
@@ -106,6 +158,12 @@ released from a single `v*` tag. Releases before 2.0.0 are recorded in the
   catalog. Use `SHOW TABLES FROM <catalog>` for those.
 
 ### Fixed
+- **Operator metrics of finished queries.** `node_metrics` in `beacon.system.query_metrics` held the
+  numbers of one partition. It now holds the total of all partitions. Older rows keep the low numbers.
+- **Decimals and dates in the admin UI.** The result grid showed a decimal without its decimal point, so
+  `1.00` was `100`. It showed a date as a number of milliseconds.
+- **CPU use on the Server page.** `GET /api/info` gave 100% for each CPU on Windows, and the average
+  since the start of the computer on Linux. It now gives the load between two requests.
 
 - **Zarr and Icechunk arrays with the `numcodecs.zlib` codec read.** A group with such an array failed
   with `codec numcodecs.zlib is not supported`. VirtualiZarr writes this codec for the compressed

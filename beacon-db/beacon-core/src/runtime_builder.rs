@@ -401,7 +401,7 @@ impl RuntimeBuilder {
             session_cell.clone(),
             self.read_only,
         ));
-        query_metrics.ensure_table().await?;
+        query_metrics.ensure_tables().await?;
 
         // The comments, crawlers and catalogs tables always exist. `read_only` refuses only the statements of a caller,
         // so a read-only database gets the tables too.

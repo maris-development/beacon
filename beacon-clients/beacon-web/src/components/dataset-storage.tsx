@@ -50,7 +50,7 @@ export function DatasetStorageCard() {
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="flex items-center gap-2 text-base">
-          <HardDrive className="h-4 w-4 text-primary" /> Datasets storage
+          <HardDrive className="h-4 w-4 text-muted-foreground" /> Datasets storage
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -107,7 +107,7 @@ export function DatasetStorageBar() {
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-xs">
       <span className="flex items-center gap-1.5 font-medium">
-        <HardDrive className="h-3.5 w-3.5 text-primary" />
+        <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="max-w-[18rem] truncate font-mono" title={data.location}>
           {data.kind === "s3" ? `s3://${data.location}` : data.location}
         </span>

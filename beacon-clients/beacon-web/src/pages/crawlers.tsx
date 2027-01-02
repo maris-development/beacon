@@ -114,7 +114,7 @@ export function CrawlersPage() {
           return (
             <Card key={`${name}-${i}`} className="p-4">
               <div className="mb-3 flex items-center gap-2">
-                <Radar className="h-4 w-4 text-primary" />
+                <Radar className="h-4 w-4 text-muted-foreground" />
                 <span className="font-semibold">{name}</span>
                 <div className="ml-auto flex gap-2">
                   <Button

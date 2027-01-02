@@ -20,7 +20,7 @@ pub(crate) fn loggable_text(query: &Query) -> String {
 }
 
 /// Cuts `text` to [`MAX_LOG_TEXT_CHARS`] characters, on a character boundary.
-fn cut(mut text: String) -> String {
+pub(crate) fn cut(mut text: String) -> String {
     let Some((end, _)) = text.char_indices().nth(MAX_LOG_TEXT_CHARS) else {
         return text;
     };

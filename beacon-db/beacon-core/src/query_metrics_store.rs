@@ -7,6 +7,9 @@
 //! this table under its public name, and [`Runtime::get_query_metrics`] reads a
 //! single row out of it.
 //!
+//! A query that fails writes one row into `__beacon_failed_queries` instead, which
+//! `beacon.system.failed_queries` shows. A cancelled query writes no row.
+//!
 //! # Reaching the session without a cycle
 //!
 //! The store holds the planner's [`SessionCell`] (a late-filled `Weak`) and
@@ -34,13 +37,16 @@ use arrow::{
 use datafusion::{catalog::TableProvider, prelude::SessionContext, sql::parser::DFParserBuilder};
 use futures::TryStreamExt;
 
-use crate::metrics::ConsolidatedMetrics;
+use crate::metrics::{ConsolidatedMetrics, FailedQuery};
 use beacon_datafusion_ext::session_cell::SessionCell;
 
 /// The internal managed table the metrics land in. The `__beacon_` prefix is what
 /// keeps it out of user-facing listings and gates it to the super-user (see
 /// `statement_plan::authz`).
 pub(crate) const QUERY_METRICS_TABLE: &str = "__beacon_query_metrics";
+
+/// The internal managed table with the queries that failed.
+pub(crate) const FAILED_QUERIES_TABLE: &str = "__beacon_failed_queries";
 
 /// Who ran the query, when it finished, and the scalar counters are typed
 /// columns; everything with an open-ended shape
@@ -108,7 +114,35 @@ fn metrics_batch(metrics: &ConsolidatedMetrics) -> anyhow::Result<RecordBatch> {
     Ok(RecordBatch::try_new(query_metrics_schema(), columns)?)
 }
 
-/// Writes and reads the query-metrics table.
+/// One failed query as a single-row batch, in the column order of its table.
+fn failed_query_batch(failed: &FailedQuery) -> anyhow::Result<RecordBatch> {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("query_id", DataType::Utf8, false),
+        Field::new("username", DataType::Utf8, false),
+        // UTC, without a zone, as `query_metrics.finished_at`.
+        Field::new(
+            "failed_at",
+            DataType::Timestamp(TimeUnit::Millisecond, None),
+            false,
+        ),
+        Field::new("query", DataType::Utf8, false),
+        Field::new("execution_time_ms", DataType::UInt64, false),
+        Field::new("error", DataType::Utf8, false),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![failed.query_id.to_string()])),
+        Arc::new(StringArray::from(vec![failed.username.clone()])),
+        Arc::new(TimestampMillisecondArray::from(vec![failed
+            .failed_at
+            .timestamp_millis()])),
+        Arc::new(StringArray::from(vec![json_string(&failed.query)])),
+        Arc::new(UInt64Array::from(vec![failed.execution_time_ms])),
+        Arc::new(StringArray::from(vec![failed.error.clone()])),
+    ];
+    Ok(RecordBatch::try_new(schema, columns)?)
+}
+
+/// Writes and reads the query-metrics tables.
 pub(crate) struct QueryMetricsStore {
     /// Late-filled weak handle to the session, upgraded per call.
     session: SessionCell,
@@ -149,9 +183,9 @@ impl QueryMetricsStore {
         Ok(stream.try_collect::<Vec<_>>().await?)
     }
 
-    /// Creates the table if it does not already exist. Idempotent, so it is safe
+    /// Creates the tables that do not exist yet. Idempotent, so it is safe
     /// on every start; a read-only database skips it and simply records nothing.
-    pub(crate) async fn ensure_table(&self) -> anyhow::Result<()> {
+    pub(crate) async fn ensure_tables(&self) -> anyhow::Result<()> {
         if self.read_only {
             return Ok(());
         }
@@ -171,16 +205,26 @@ impl QueryMetricsStore {
                  optimized_logical_plan VARCHAR, \
                  node_metrics VARCHAR)"
         ))
-        .await
-        .map(|_| ())
+        .await?;
+        self.run(format!(
+            "CREATE TABLE IF NOT EXISTS {FAILED_QUERIES_TABLE} (\
+                 query_id VARCHAR, \
+                 username VARCHAR, \
+                 failed_at TIMESTAMP(3), \
+                 query VARCHAR, \
+                 execution_time_ms BIGINT UNSIGNED, \
+                 error VARCHAR)"
+        ))
+        .await?;
+        Ok(())
     }
 
-    /// The live table provider, or `None` when the table is not registered (a
-    /// read-only database, or a start where `ensure_table` failed).
-    async fn provider(&self) -> Option<Arc<dyn TableProvider>> {
+    /// The live provider of `table`, or `None` when the table is not registered (a
+    /// read-only database, or a start where `ensure_tables` failed).
+    async fn provider(&self, table: &str) -> Option<Arc<dyn TableProvider>> {
         self.session()
             .ok()?
-            .table_provider(QUERY_METRICS_TABLE)
+            .table_provider(table)
             .await
             .ok()
     }
@@ -201,26 +245,45 @@ impl QueryMetricsStore {
             execution_time_ms = metrics.execution_time_ms,
             "query finished"
         );
-        if let Err(error) = self.insert(metrics).await {
+        let written = match metrics_batch(&metrics) {
+            Ok(row) => self.insert(QUERY_METRICS_TABLE, row).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
             tracing::warn!(%query_id, ?error, "failed to record query metrics");
         }
     }
 
-    async fn insert(&self, metrics: ConsolidatedMetrics) -> anyhow::Result<()> {
+    /// Appends one failed query. As in [`Self::record`], a failure here is only logged,
+    /// so the caller gets the error of the query.
+    pub(crate) async fn record_failed(&self, failed: FailedQuery) {
+        if self.read_only {
+            return;
+        }
+        let written = match failed_query_batch(&failed) {
+            Ok(row) => self.insert(FAILED_QUERIES_TABLE, row).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(query_id = %failed.query_id, ?error, "failed to record a failed query");
+        }
+    }
+
+    /// Appends `row` to `table`.
+    async fn insert(&self, table: &str, row: RecordBatch) -> anyhow::Result<()> {
         let session = self.session()?;
-        let target = self
-            .provider()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("`{QUERY_METRICS_TABLE}` is not registered"))?;
+        let Some(target) = self.provider(table).await else {
+            anyhow::bail!("`{table}` is not registered");
+        };
 
         // Cast to whatever the table settled on (a managed table may store the
         // view string layout, or a different integer width) so the insert's input
         // matches its target exactly.
-        let batch = cast_to(&metrics_batch(&metrics)?, target.schema())?;
+        let batch = cast_to(&row, target.schema())?;
         session
             .read_batch(batch)?
             .write_table(
-                QUERY_METRICS_TABLE,
+                table,
                 datafusion::dataframe::DataFrameWriteOptions::new().with_insert_operation(
                     datafusion::logical_expr::dml::InsertOp::Append,
                 ),

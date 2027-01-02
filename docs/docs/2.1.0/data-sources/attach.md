@@ -117,8 +117,9 @@ writes a warning to the log for each such `ATTACH`.
 :::
 
 ::: warning The text of a statement
-The log and `beacon.system.query_metrics` keep the text of each statement. A password or a token in
-the text of an `ATTACH` or a `CREATE SECRET` is readable there, and the metrics are in `beacon.db`.
+The log, `beacon.system.query_metrics` and `beacon.system.failed_queries` keep the text of each
+statement, also of a statement that fails. A password or a token in
+the text of an `ATTACH` or a `CREATE SECRET` is readable there, and both tables are in `beacon.db`.
 Keep `beacon.db` and the log private.
 :::
 

@@ -13,7 +13,7 @@ import {
 
 import { cn } from "@/lib/utils";
 import { useBeacon } from "@/lib/beacon-context";
-import { COLUMN_PAGE_SIZE, parseSchema } from "@/lib/schema";
+import { COLUMN_PAGE_SIZE, parseTableSchema } from "@/lib/schema";
 import { errorMessage } from "@/lib/errors";
 import {
   filterTree,
@@ -25,10 +25,16 @@ import {
   type CatalogDefaults,
   type TableRef,
 } from "@/lib/catalog";
+import { TableMenu, type TableActions } from "@/components/table-menu";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
-interface DataPanelProps {
+interface TableEntry {
+  name: string;
+  table_type: string;
+}
+
+interface DataPanelProps extends TableActions {
   /** Called when the user clicks a table or column name, to insert it into the editor. */
   onInsert: (text: string) => void;
 }
@@ -41,7 +47,7 @@ interface DataPanelProps {
  * `system` schema, `information_schema`, attached remotes) are collapsed but
  * present. Typing in the filter expands whatever matches.
  */
-export function DataPanel({ onInsert }: DataPanelProps) {
+export function DataPanel({ onInsert, onOpen, onPreview }: DataPanelProps) {
   const [filter, setFilter] = React.useState("");
   const catalogsQuery = useCatalogTree();
   const tree = filterTree(catalogsQuery.tree, filter);
@@ -50,7 +56,7 @@ export function DataPanel({ onInsert }: DataPanelProps) {
   return (
     <div className="flex h-full flex-col border-r bg-card">
       <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <span className="text-xs font-medium text-muted-foreground">
           Catalogs
         </span>
         <Button
@@ -97,6 +103,8 @@ export function DataPanel({ onInsert }: DataPanelProps) {
             defaults={tree.defaults}
             searching={searching}
             onInsert={onInsert}
+            onOpen={onOpen}
+            onPreview={onPreview}
           />
         ))}
       </div>
@@ -119,9 +127,11 @@ function CatalogNode({
   defaults,
   searching,
   onInsert,
-}: {
+  onOpen,
+  onPreview,
+}: TableActions & {
   name: string;
-  schemas: { name: string; tables: { name: string }[] }[];
+  schemas: { name: string; tables: TableEntry[] }[];
   defaults: CatalogDefaults;
   searching: boolean;
   onInsert: (text: string) => void;
@@ -152,6 +162,8 @@ function CatalogNode({
               defaults={defaults}
               searching={searching}
               onInsert={onInsert}
+              onOpen={onOpen}
+              onPreview={onPreview}
             />
           ))}
         </div>
@@ -167,10 +179,12 @@ function SchemaNode({
   defaults,
   searching,
   onInsert,
-}: {
+  onOpen,
+  onPreview,
+}: TableActions & {
   catalog: string;
   name: string;
-  tables: { name: string }[];
+  tables: TableEntry[];
   defaults: CatalogDefaults;
   searching: boolean;
   onInsert: (text: string) => void;
@@ -198,9 +212,11 @@ function SchemaNode({
           {tables.map((table) => (
             <TableNode
               key={table.name}
-              table={{ catalog, schema: name, name: table.name }}
+              table={{ catalog, schema: name, name: table.name, tableType: table.table_type }}
               defaults={defaults}
               onInsert={onInsert}
+              onOpen={onOpen}
+              onPreview={onPreview}
             />
           ))}
         </div>
@@ -209,11 +225,19 @@ function SchemaNode({
   );
 }
 
+/** What a click inserts, below the description of the table or column. */
+function tooltip(name: string, comment: string | undefined): string {
+  const insert = `Insert "${name}"`;
+  return comment ? `${comment}\n\n${insert}` : insert;
+}
+
 function TableNode({
   table,
   defaults,
   onInsert,
-}: {
+  onOpen,
+  onPreview,
+}: TableActions & {
   table: TableRef;
   defaults: CatalogDefaults;
   onInsert: (text: string) => void;
@@ -225,20 +249,20 @@ function TableNode({
   const schemaQuery = useQuery({
     queryKey: ["table-schema", refKey(table)],
     queryFn: async () =>
-      parseSchema(
+      parseTableSchema(
         await beacon.tableSchema(table.name, { catalog: table.catalog, schema: table.schema }),
       ),
     enabled: open,
   });
 
-  const columns = schemaQuery.data ?? [];
+  const columns = schemaQuery.data?.columns ?? [];
   const hidden = Math.max(0, columns.length - visible);
   // Inserting a table outside the default schema needs its qualified name.
   const insertName = sqlName(table, defaults);
 
   return (
     <div>
-      <div className="flex items-center rounded hover:bg-secondary/60">
+      <div className="group/table flex items-center rounded focus-within:bg-secondary/60 hover:bg-secondary/60">
         <button
           onClick={() => setOpen((o) => !o)}
           className="flex h-7 w-5 items-center justify-center text-muted-foreground"
@@ -249,11 +273,12 @@ function TableNode({
         <button
           onClick={() => onInsert(insertName)}
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-2 text-left text-[13px]"
-          title={`Insert "${insertName}"`}
+          title={tooltip(insertName, schemaQuery.data?.comment)}
         >
-          <Table2 className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <Table2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{table.name}</span>
         </button>
+        <TableMenu table={table} sqlTable={insertName} onOpen={onOpen} onPreview={onPreview} />
       </div>
 
       {open && (
@@ -273,7 +298,7 @@ function TableNode({
               key={col.name}
               onClick={() => onInsert(col.name)}
               className="flex w-full items-center gap-1.5 rounded py-0.5 pr-2 text-left text-[12px] hover:bg-secondary/60"
-              title={`Insert "${col.name}"`}
+              title={tooltip(col.name, col.comment)}
             >
               <Columns3 className="h-3 w-3 shrink-0 text-muted-foreground" />
               <span className="truncate">{col.name}</span>
@@ -290,7 +315,7 @@ function TableNode({
               Show {Math.min(hidden, COLUMN_PAGE_SIZE)} more ({columns.length.toLocaleString()} total)
             </button>
           )}
-          {schemaQuery.data?.length === 0 && (
+          {schemaQuery.data?.columns.length === 0 && (
             <div className="py-1 text-[11px] text-muted-foreground">No columns.</div>
           )}
         </div>
