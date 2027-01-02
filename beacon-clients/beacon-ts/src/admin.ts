@@ -1,7 +1,14 @@
 /** Authenticated administrative endpoints (`/api/admin/*`). */
 
 import type { Http } from "./http.js";
-import type { Crawler, ExternalTableSpec, RunningQuery, TableDefinition } from "./types.js";
+import type {
+  Crawler,
+  ExternalTableSpec,
+  LogLine,
+  LogOptions,
+  RunningQuery,
+  TableDefinition,
+} from "./types.js";
 
 /**
  * Sub-client for Beacon's admin surface. All endpoints require basic-auth
@@ -37,6 +44,16 @@ export class AdminClient {
    */
   async cancelQuery(queryId: string): Promise<void> {
     await this.http.fetchRaw("DELETE", `/api/admin/queries/${encodeURIComponent(queryId)}`);
+  }
+
+  // -- log ----------------------------------------------------------------------
+
+  /** The newest lines of the server log, newest first (`GET /api/admin/logs`). Super-user only. */
+  listLogs({ signal, requests, ...query }: LogOptions = {}): Promise<LogLine[]> {
+    return this.http.fetchJson<LogLine[]>("GET", "/api/admin/logs", {
+      query: { ...query, requests: requests === undefined ? undefined : String(requests) },
+      signal,
+    });
   }
 
   // -- crawlers ---------------------------------------------------------------

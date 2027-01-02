@@ -7,7 +7,8 @@
 //!
 //! `query_metrics` is not a table of its own: it is the internal managed table
 //! [`QUERY_METRICS_TABLE`] under a public name, resolved on each access, so what
-//! this schema shows is exactly what was persisted.
+//! this schema shows is exactly what was persisted. `failed_queries` shows
+//! [`FAILED_QUERIES_TABLE`] in the same way.
 //! Functions are the exception: DataFusion already catalogs them in
 //! `information_schema.routines`, which `SHOW FUNCTIONS` reads, so beacon does
 //! not keep a second copy.
@@ -47,11 +48,24 @@ use datafusion::{
 };
 use parking_lot::RwLock;
 
-use crate::query_metrics_store::QUERY_METRICS_TABLE;
+use crate::query_metrics_store::{FAILED_QUERIES_TABLE, QUERY_METRICS_TABLE};
 use beacon_datafusion_ext::session_cell::{upgrade_session, SessionCell};
 
-/// The name `query_metrics` carries in this schema.
-const QUERY_METRICS: &str = "query_metrics";
+/// The names in this schema that show an internal managed table, with that table.
+const STORED_TABLES: [(&str, &str); 2] = [
+    ("query_metrics", QUERY_METRICS_TABLE),
+    ("failed_queries", FAILED_QUERIES_TABLE),
+];
+
+/// The managed table behind `name`, or `None` for another name.
+fn stored_table(name: &str) -> Option<&'static str> {
+    for (public, internal) in STORED_TABLES {
+        if public == name {
+            return Some(internal);
+        }
+    }
+    None
+}
 
 /// A read-only set of runtime-introspection tables.
 #[derive(Debug)]
@@ -59,8 +73,8 @@ pub struct SystemSchemaProvider {
     /// The snapshot tables built over live runtime state. The lock lets the host add tables
     /// after the session exists.
     tables: RwLock<HashMap<String, Arc<dyn TableProvider>>>,
-    /// Late-filled weak handle to the session, used to resolve `query_metrics`
-    /// to the managed table that backs it.
+    /// Late-filled weak handle to the session, used to resolve each of
+    /// [`STORED_TABLES`] to the managed table that backs it.
     session: SessionCell,
 }
 
@@ -106,19 +120,19 @@ impl SystemSchemaProvider {
         table: Arc<dyn TableProvider>,
     ) -> anyhow::Result<()> {
         let mut tables = self.tables.write();
-        if name == QUERY_METRICS || tables.contains_key(name) {
+        if stored_table(name).is_some() || tables.contains_key(name) {
             anyhow::bail!("`{SYSTEM_SCHEMA_NAME}.{name}` already exists");
         }
         tables.insert(name.to_string(), table);
         Ok(())
     }
 
-    /// The managed table behind `query_metrics`, or `None` when it was never
+    /// The provider of the managed table `table`, or `None` when it was never
     /// created (a read-only database records nothing).
-    async fn query_metrics_table(&self) -> Option<Arc<dyn TableProvider>> {
-        upgrade_session(&self.session, "beacon.system.query_metrics")
+    async fn stored_provider(&self, table: &str) -> Option<Arc<dyn TableProvider>> {
+        upgrade_session(&self.session, SYSTEM_SCHEMA_NAME)
             .ok()?
-            .table_provider(QUERY_METRICS_TABLE)
+            .table_provider(table)
             .await
             .ok()
     }
@@ -128,18 +142,20 @@ impl SystemSchemaProvider {
 impl SchemaProvider for SystemSchemaProvider {
     fn table_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.tables.read().keys().cloned().collect();
-        names.push(QUERY_METRICS.to_string());
+        for (public, _) in STORED_TABLES {
+            names.push(public.to_string());
+        }
         names.sort();
         names
     }
 
     fn table_exist(&self, name: &str) -> bool {
-        self.tables.read().contains_key(name) || name == QUERY_METRICS
+        self.tables.read().contains_key(name) || stored_table(name).is_some()
     }
 
     async fn table(&self, name: &str) -> Result<Option<Arc<dyn TableProvider>>, DataFusionError> {
-        if name == QUERY_METRICS {
-            return Ok(self.query_metrics_table().await);
+        if let Some(table) = stored_table(name) {
+            return Ok(self.stored_provider(table).await);
         }
         Ok(self.tables.read().get(name).cloned())
     }

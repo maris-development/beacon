@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   ChevronRight,
@@ -21,12 +22,15 @@ import { errorMessage } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { PageContainer } from "@/components/app-shell";
 import { DatasetStorageCard } from "@/components/dataset-storage";
+import { QueryDashboard } from "@/components/query-dashboard";
+import { ServerLogs } from "@/components/server-logs";
 import { JsonView } from "@/components/json-view";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Meter } from "@/components/ui/meter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 /** Subset of `sysinfo::System` the dashboard renders (present when host metrics are enabled). */
 interface HostInfo {
@@ -77,7 +81,48 @@ function formatUptime(secs: number): string {
   return parts.join(" ");
 }
 
+/** The server page: a dashboard of its queries, and the host it runs on. */
 export function ServerInfoPage() {
+  const beacon = useBeacon();
+  const [params, setParams] = useSearchParams();
+  const requested = params.get("tab") ?? "";
+  const tab = ["system", "logs"].includes(requested) ? requested : "dashboard";
+  const healthQuery = useQuery({ queryKey: ["health"], queryFn: () => beacon.health() });
+
+  return (
+    <PageContainer
+      title="Server"
+      description="The query load, the host resources, the functions and the log."
+      actions={
+        <Badge variant={healthQuery.data ? "success" : "destructive"}>
+          {healthQuery.isLoading ? "checking…" : healthQuery.data ? "healthy" : "unreachable"}
+        </Badge>
+      }
+    >
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setParams(next === "dashboard" ? {} : { tab: next }, { replace: true })}
+      >
+        <TabsList>
+          <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
+          <TabsTrigger value="system">System</TabsTrigger>
+          <TabsTrigger value="logs">Logs</TabsTrigger>
+        </TabsList>
+        <TabsContent value="dashboard">
+          <QueryDashboard />
+        </TabsContent>
+        <TabsContent value="system">
+          <SystemInfoPanel />
+        </TabsContent>
+        <TabsContent value="logs">
+          <ServerLogs initialSearch={params.get("search") ?? ""} />
+        </TabsContent>
+      </Tabs>
+    </PageContainer>
+  );
+}
+
+function SystemInfoPanel() {
   const beacon = useBeacon();
   const [fnFilter, setFnFilter] = React.useState("");
   const [showRaw, setShowRaw] = React.useState(false);
@@ -88,7 +133,6 @@ export function ServerInfoPage() {
     queryFn: () => beacon.info<SystemInfo>(),
     refetchInterval: 5000,
   });
-  const healthQuery = useQuery({ queryKey: ["health"], queryFn: () => beacon.health() });
   const fnsQuery = useQuery({
     queryKey: ["functions"],
     queryFn: async () => normalizeFns(await beacon.functions()),
@@ -103,20 +147,17 @@ export function ServerInfoPage() {
   );
 
   return (
-    <PageContainer
-      title="Server"
-      description="Runtime health, host resources, and available functions."
-      actions={
-        <div className="flex items-center gap-2">
-          <Badge variant={healthQuery.data ? "success" : "destructive"}>
-            {healthQuery.isLoading ? "checking…" : healthQuery.data ? "healthy" : "unreachable"}
-          </Badge>
-          <Button variant="outline" size="sm" onClick={() => infoQuery.refetch()}>
-            <RefreshCw className={infoQuery.isFetching ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-          </Button>
-        </div>
-      }
-    >
+    <>
+      <div className="mb-4 flex justify-end">
+        <Button
+          variant="outline"
+          size="sm"
+          aria-label="Refresh"
+          onClick={() => infoQuery.refetch()}
+        >
+          <RefreshCw className={infoQuery.isFetching ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
+        </Button>
+      </div>
       {infoQuery.isLoading && <Spinner />}
       {infoQuery.isError && (
         <div className="mb-4 text-sm text-destructive">{errorMessage(infoQuery.error)}</div>
@@ -167,7 +208,7 @@ export function ServerInfoPage() {
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-base">
-                <Gauge className="h-4 w-4 text-primary" /> CPU
+                <Gauge className="h-4 w-4 text-muted-foreground" /> CPU
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -196,7 +237,7 @@ export function ServerInfoPage() {
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <MemoryStick className="h-4 w-4 text-primary" /> Memory
+                  <MemoryStick className="h-4 w-4 text-muted-foreground" /> Memory
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -223,7 +264,7 @@ export function ServerInfoPage() {
               <Card>
                 <CardHeader className="pb-2">
                   <CardTitle className="flex items-center gap-2 text-base">
-                    <Activity className="h-4 w-4 text-primary" /> Load average
+                    <Activity className="h-4 w-4 text-muted-foreground" /> Load average
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="flex gap-6">
@@ -241,7 +282,7 @@ export function ServerInfoPage() {
       <Card className="mt-4 flex min-h-0 flex-col">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-base">
-            <HardDrive className="h-4 w-4 text-primary" /> Functions{" "}
+            <HardDrive className="h-4 w-4 text-muted-foreground" /> Functions{" "}
             <span className="text-sm font-normal text-muted-foreground">({allFns.length})</span>
           </CardTitle>
         </CardHeader>
@@ -292,7 +333,7 @@ export function ServerInfoPage() {
           </div>
         )}
       </div>
-    </PageContainer>
+    </>
   );
 }
 

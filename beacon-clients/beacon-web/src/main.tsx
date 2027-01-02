@@ -8,6 +8,7 @@ import { BeaconProvider } from "./lib/beacon-context";
 import { AppQueryProvider } from "./lib/query-provider";
 import { ThemeProvider } from "./lib/theme";
 import "./index.css";
+import "./themes.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

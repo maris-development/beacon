@@ -1,31 +1,39 @@
-import { Plus, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { QueryTabsApi } from "@/lib/query-tabs";
 
+interface QueryTabsProps extends QueryTabsApi {
+  /** The tabs with a query that runs now. */
+  busy: ReadonlySet<string>;
+}
+
 /** The workbench's tab strip: one tab per open query, plus a button to add one. */
-export function QueryTabs({ tabs, activeId, select, open, close }: QueryTabsApi) {
+export function QueryTabs({ tabs, activeId, select, open, close, busy }: QueryTabsProps) {
   return (
-    <div className="flex items-stretch gap-px overflow-x-auto border-b bg-card">
+    <div className="flex items-stretch gap-px overflow-x-auto border-b bg-sidebar">
       {tabs.map((tab) => {
         const isActive = tab.id === activeId;
         return (
           <div
             key={tab.id}
             className={cn(
-              "group flex shrink-0 items-center gap-1 border-r pl-3 pr-1 text-[13px]",
+              "group flex shrink-0 items-center gap-1 border-r border-t-2 pl-3 pr-1 text-xs",
               isActive
-                ? "border-b-2 border-b-primary bg-background font-medium"
-                : "text-muted-foreground hover:bg-secondary/60",
+                ? "border-t-primary bg-background font-medium"
+                : "border-t-transparent text-muted-foreground hover:bg-secondary/60",
             )}
           >
             <button
               onClick={() => select(tab.id)}
               // The query itself is the tooltip: the label is only a number.
               title={tab.sql.trim() || "Empty query"}
-              className="max-w-[12rem] truncate py-1.5"
+              className="flex max-w-[12rem] items-center gap-1.5 py-1.5"
             >
-              {tab.title}
+              {busy.has(tab.id) && (
+                <Loader2 aria-label="Running" className="h-3 w-3 shrink-0 animate-spin text-primary" />
+              )}
+              <span className="truncate">{tab.title}</span>
             </button>
             <button
               onClick={() => close(tab.id)}

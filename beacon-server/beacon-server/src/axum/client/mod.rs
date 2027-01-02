@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use ::axum::Router;
 use crate::server::Server;
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -35,6 +36,11 @@ pub struct ClientApiDoc;
 /// extensions) is attached by `setup_router`, where the runtime is available as middleware state.
 #[allow(deprecated)]
 pub(crate) fn setup_client_router() -> (Router<Arc<Server>>, utoipa::openapi::OpenApi) {
+    // The schema of a table with 100,000 columns is about 15 MB of text with many repeats.
+    let table_schema = OpenApiRouter::new()
+        .routes(routes!(tables::list_table_schema))
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest));
+
     OpenApiRouter::with_openapi(ClientApiDoc::openapi())
         .routes(routes!(query::query))
         .routes(routes!(query::parse_query))
@@ -50,7 +56,7 @@ pub(crate) fn setup_client_router() -> (Router<Arc<Server>>, utoipa::openapi::Op
         .routes(routes!(tables::list_catalogs))
         .routes(routes!(tables::list_tables_with_schema))
         .routes(routes!(tables::default_table))
-        .routes(routes!(tables::list_table_schema))
+        .merge(table_schema)
         .routes(routes!(tables::list_table_extensions))
         .routes(routes!(tables::default_table_schema))
         .routes(routes!(functions::list_functions))

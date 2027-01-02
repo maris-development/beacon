@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use crate::metrics::MetricsTracker;
+use crate::metrics::{FailedQuery, MetricsTracker};
 use arrow::{array::AsArray, datatypes::UInt64Type};
 use beacon_datafusion_ext::consts::TMP_STORE_URL_OBJECT_URL;
 use beacon_datafusion_ext::read_access::scope_url_schemes;
@@ -241,6 +241,8 @@ impl Runtime {
             .register(query_id, validator.caller(), query_json.clone(), meter.clone());
         // A caller that drops this future cancels a read. A write completes.
         let mut caller_gone = CallerGone::new(&self.queries, query_id);
+        let caller = validator.caller().to_string();
+        let recorded_query = query_json.clone();
         // Planning reads metadata too, so the whole query moves to the executor.
         let runtime = self.clone();
         let metered = meter.meter_future({
@@ -274,14 +276,35 @@ impl Runtime {
                 error = %error,
                 "query failed"
             );
+            self.record_failed(query_id, caller, recorded_query, started, error)
+                .await;
         }
         result
+    }
+
+    /// Adds a query to `beacon.system.failed_queries`, unless a cancel ended it.
+    async fn record_failed(
+        &self,
+        query_id: uuid::Uuid,
+        caller: String,
+        query: serde_json::Value,
+        started: std::time::Instant,
+        error: &anyhow::Error,
+    ) {
+        if crate::query_cpu::QueryCancelled::is_cause_of(error) {
+            return;
+        }
+        let failed = FailedQuery::new(query_id, caller, query, started, error);
+        self.query_metrics.record_failed(failed).await;
     }
 
     /// The schema of the rows that `query` gives, when `validator` permits the query. It does not run
     /// the query.
     ///
     /// The schema is empty for a statement without rows, such as `UPDATE` or `CREATE TABLE`.
+    ///
+    /// A query that fails here is a failed query: a client that asks for the schema first
+    /// does not run it.
     ///
     /// # Errors
     ///
@@ -294,6 +317,9 @@ impl Runtime {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let meter =
             QueryCpuMeter::with_cancellation(validator.limits().cpu_budget, cancellation.clone());
+        let started = std::time::Instant::now();
+        let caller = validator.caller().to_string();
+        let recorded_query = serde_json::to_value(&query)?;
         let runtime = self.clone();
         let planned = async move {
             let plan = runtime
@@ -304,9 +330,15 @@ impl Runtime {
                 .await?;
             crate::run_plan::result_schema(&runtime.session_ctx, &plan).await
         };
-        self.executor
+        let result = self
+            .executor
             .run_until_cancelled(meter.meter_future(planned), cancellation)
-            .await
+            .await;
+        if let Err(error) = &result {
+            self.record_failed(uuid::Uuid::new_v4(), caller, recorded_query, started, error)
+                .await;
+        }
+        result
     }
 
     /// [`Self::run_query`], on the query executor.

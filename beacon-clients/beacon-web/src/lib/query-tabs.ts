@@ -81,8 +81,8 @@ export interface QueryTabsApi {
   select: (id: string) => void;
   /** Replaces the active tab's SQL (what the editor calls on every keystroke). */
   setSql: (id: string, sql: string) => void;
-  /** Opens a tab — with `sql` when another page sent a query over. */
-  open: (sql?: string) => string;
+  /** Opens a tab — with `sql` when another page sent a query over. Without a `title` it gets a number. */
+  open: (sql?: string, title?: string) => string;
   /** Closes a tab, keeping at least one open. */
   close: (id: string) => void;
 }
@@ -112,10 +112,10 @@ export function useQueryTabs(): QueryTabsApi {
     });
   }, []);
 
-  const open = React.useCallback((sql?: string) => {
+  const open = React.useCallback((sql?: string, title?: string) => {
     const id = newId();
     setState((prev) => ({
-      tabs: [...prev.tabs, { id, title: nextTitle(prev.tabs), sql: sql ?? "" }],
+      tabs: [...prev.tabs, { id, title: title ?? nextTitle(prev.tabs), sql: sql ?? "" }],
       activeId: id,
     }));
     return id;

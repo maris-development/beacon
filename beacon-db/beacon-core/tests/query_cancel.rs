@@ -101,6 +101,7 @@ async fn a_streamed_query_is_listed_until_it_is_drained() {
         rt.runtime.running_query(query_id).unwrap().result_num_rows > 0
     })
     .await;
+    assert!(rt.runtime.running_query(query_id).unwrap().input_rows > 0);
 
     drop(stream);
     wait_until("the query leaves the list", || {
@@ -137,6 +138,8 @@ async fn cancel_stops_a_join_that_never_yields() {
     .await;
     assert_select_1_answers(&rt).await;
     assert!(!rt.runtime.cancel_query(query_id));
+    let failed = rt.sql("SELECT * FROM beacon.system.failed_queries").await;
+    assert_eq!(common::total_rows(&failed), 0, "a cancel is not a failure");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

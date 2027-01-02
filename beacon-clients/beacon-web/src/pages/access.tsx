@@ -151,7 +151,7 @@ function UsersCard({
           {users.map((u) => (
             <li key={u.username} className="flex items-center gap-3 px-4 py-2.5 text-sm">
               <span className="flex w-48 shrink-0 items-center gap-1.5 font-mono">
-                {u.is_super_user && <Shield className="h-3.5 w-3.5 text-primary" />}
+                {u.is_super_user && <Shield className="h-3.5 w-3.5 text-muted-foreground" />}
                 {u.username}
               </span>
               {u.is_super_user ? (
@@ -331,7 +331,7 @@ function RolesCard({
             value={newRole}
             onChange={(e) => setNewRole(e.target.value)}
             placeholder="role name"
-            className="h-8 w-40"
+            className="h-7 w-40 text-xs"
           />
           <Button
             size="sm"
@@ -443,7 +443,7 @@ function RuleChips({
             "flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono " +
             (tone === "deny"
               ? "border-destructive/40 text-destructive"
-              : "border-emerald-600/40 text-emerald-700 dark:text-emerald-400")
+              : "border-success/30 text-success")
           }
         >
           {rule.privilege} · {targetLabel(rule)}

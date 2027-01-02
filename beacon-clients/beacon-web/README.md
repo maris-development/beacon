@@ -14,18 +14,29 @@ server URL and the admin Basic-auth credentials (`BEACON_ADMIN_USERNAME` /
 
 ## Features
 
-- **Query editor** — Athena-style workbench: searchable table/column data panel, a CodeMirror
-  SQL editor (run with ⌘/Ctrl + Enter), a results grid, and CSV/Parquet download. **Explain**
-  renders the query's logical plan as a collapsible tree, and queries can be **saved** to the
-  browser and reloaded.
-- **Tables** — browse registered tables, their Arrow schemas, and table configuration, and
+- **Query editor** — Athena-style workbench: searchable table/column data panel, a Monaco
+  SQL editor (run with ⌘/Ctrl + Enter), a results grid, a chart of the results, and CSV/Parquet download. **Explain**
+  shows the logical plan and **Analyze** shows the physical plan with metrics, each as a flow graph
+  or as a text tree. In the graph, link width shows rows. Queries can be **saved** to the
+  browser and reloaded. Each query tab keeps its results while the page is loaded, and its query
+  continues when you open another tab or page. The editor underlines the part of the SQL that an
+  error names, completes tables, columns, functions and keywords, and **Format** gives the SQL a clean layout. The menu of a table in the table list previews its rows, or opens its create statement
+  in a new tab.
+- **Tables** — browse registered tables, their Arrow schemas, and table configuration, describe a
+  table or a column (`COMMENT ON`), show the profile of a column (range, empty and distinct values), and
   drop a table (`DROP TABLE`, leaving the underlying files in place).
 - **Datasets** — explore discovered dataset files and inspect each file's schema.
-- **Queries** — see the queries that run now and stop one. The list refreshes every 2 seconds.
+- **Queries** — see the queries that run now and stop one. The list refreshes every 2 seconds. The
+  **History** tab lists the finished queries with their duration, rows, size and plan graph.
+  The **Failed** tab lists the queries that ended with an error.
 - **Crawlers** — list, create, run, and delete crawlers.
 - **External tables** — register an external table over files in the datasets store.
-- **Server** — runtime info, health, and the available scalar/table functions.
-- **Light / dark / system theme** — switch from the top bar; the choice persists in the browser.
+- **Server** — a **Dashboard** tab with charts of the finished queries and the slowest queries,
+  a **System** tab with runtime info, host resources and the available functions, and a **Logs** tab
+  with the newest log lines of the server.
+- **Color themes** — Arctic (default), Lagoon, Aurora, Dune and Graphite, each in light, dark or system
+  mode. Switch from the sidebar; the choice persists in the browser. To add a theme, add its colors to
+  `src/themes.css` and its name to `PALETTES` in `src/lib/theme.tsx`.
 
 ## Prerequisites
 

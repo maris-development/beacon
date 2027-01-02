@@ -112,6 +112,8 @@ The list always contains the query that reads it. Each query has these fields:
 | `started_at` | The start time in UTC. |
 | `elapsed_ms` | The time since the start, in milliseconds. |
 | `cpu_time_ms` | The CPU time that the query has used, in milliseconds. |
+| `input_rows` | The rows that the scans have read. |
+| `input_bytes` | The bytes that the scans have read. It is 0 for a scan that does not count them. |
 | `result_num_rows` | The rows that the client has received. |
 | `query` | The query as JSON. |
 
@@ -121,6 +123,31 @@ disconnect, so a lost connection does not leave it half applied. Only the super-
 with the `DELETE` route.
 
 The list also shows a query from `/api/explain-analyze-query`.
+
+### See the queries that failed
+
+`beacon.system.failed_queries` has one row for each query that ended with an error. Only the
+super-user can read it:
+
+```sql
+SELECT failed_at, username, error, query
+FROM beacon.system.failed_queries
+ORDER BY failed_at DESC
+LIMIT 20;
+```
+
+| Field | Description |
+| --- | --- |
+| `query_id` | The ID of the query. |
+| `username` | The user that ran the query. `anonymous` for a caller without credentials. |
+| `failed_at` | The time of the error in UTC. |
+| `query` | The query as JSON. |
+| `execution_time_ms` | The time from the start to the error, in milliseconds. |
+| `error` | The error text. Beacon cuts a text of more than 4000 characters. |
+
+A query that a client or the super-user stops is not in the table. An error of the explain routes is not in the
+table. An error of a statement that manages users or roles is not in the table. Beacon does not
+delete old rows, and a read-only database records no rows.
 
 ## Default response: Arrow IPC stream
 

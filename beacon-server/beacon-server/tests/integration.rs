@@ -8,6 +8,7 @@ mod common;
 
 mod admin_datasets_http;
 mod admin_endpoints_http;
+mod admin_logs_http;
 mod admin_queries_http;
 mod api_contract_http;
 mod auth_http;

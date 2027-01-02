@@ -266,7 +266,8 @@ ORDER BY bytes_on_disk DESC;
 the old versions and decreases this value.
 
 The table also shows the internal tables of Beacon. Their names start with `__beacon_`. For example,
-`__beacon_query_metrics` holds the recorded query metrics. `__beacon_migrations` lists the changes that
+`__beacon_query_metrics` holds the recorded query metrics, and `__beacon_failed_queries` holds the
+failed queries. `__beacon_migrations` lists the changes that
 Beacon made to its stored state at a start.
 
 Beacon measures each table when you query `beacon.system.table_sizes`. The query time increases

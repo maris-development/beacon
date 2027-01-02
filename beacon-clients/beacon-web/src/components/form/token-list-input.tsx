@@ -26,7 +26,7 @@ export function TokenListInput({ values, onChange, placeholder }: TokenListInput
   return (
     <div
       className={cn(
-        "flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-input bg-card px-2 py-1.5 text-sm shadow-sm focus-within:ring-2 focus-within:ring-ring",
+        "flex min-h-8 flex-wrap items-center gap-1.5 rounded-md border border-input bg-card px-2 py-1 text-sm focus-within:border-ring focus-within:ring-1 focus-within:ring-ring",
       )}
     >
       {values.map((v, i) => (

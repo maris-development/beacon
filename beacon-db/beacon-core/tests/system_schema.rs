@@ -11,8 +11,10 @@
 
 use crate::common;
 
-use common::{restartable_runtime, runtime, scalar_i64, total_rows};
+use common::{restartable_runtime, runtime, scalar_i64, total_rows, TestRuntime};
 use datafusion::arrow::array::{Array, AsArray, StringArray, UInt64Array};
+use datafusion::arrow::record_batch::RecordBatch;
+use futures::StreamExt;
 
 /// The tables are registered and visible through the standard catalog.
 #[tokio::test(flavor = "multi_thread")]
@@ -44,6 +46,7 @@ async fn system_tables_are_listed_in_information_schema() {
         names,
         vec![
             "comments",
+            "failed_queries",
             "plugins",
             "query_metrics",
             "running_queries",
@@ -383,6 +386,74 @@ async fn query_metrics_survive_a_restart() {
     assert_eq!(total_rows(&unknown), 0);
 }
 
+/// The rows of `beacon.system.failed_queries` whose text contains `text`.
+async fn failed_queries(rt: &TestRuntime, text: &str) -> Vec<RecordBatch> {
+    rt.sql(&format!(
+        "SELECT username, error, query, query_id FROM beacon.system.failed_queries \
+         WHERE query LIKE '%{text}%'"
+    ))
+    .await
+}
+
+/// Runs `sql` and drains its result. Gives the error message.
+async fn error_of(rt: &TestRuntime, sql: &str) -> String {
+    let query = beacon_core::query::Query::sql(sql.to_string());
+    let result = match rt.runtime.run_query(query, rt.admin()).await {
+        Ok(result) => result,
+        Err(error) => return error.to_string(),
+    };
+    let mut stream = result.into_record_stream().unwrap();
+    while let Some(batch) = stream.next().await {
+        if let Err(error) = batch {
+            // A caller can poll once more after the error.
+            assert!(!matches!(stream.next().await, Some(Ok(_))));
+            return error.to_string();
+        }
+    }
+    panic!("`{sql}` did not fail");
+}
+
+/// A query that fails is in the list with its error, and not with the finished queries.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_queries_record_the_error() {
+    let rt = restartable_runtime("system-schema-failed", |builder| builder).await;
+
+    let planning = error_of(&rt, "SELECT no_such_column AS fail_plan FROM (SELECT 1 AS a)").await;
+    // The rows are only known to be wrong while the query runs.
+    let running = error_of(
+        &rt,
+        "SELECT 1 / (value - 9) AS fail_run FROM generate_series(1, 20)",
+    )
+    .await;
+
+    let rt = rt.restart().await;
+    for (text, error) in [("fail_plan", planning), ("fail_run", running)] {
+        let rows = failed_queries(&rt, text).await;
+        // The reads of the list complete, so they are not in it.
+        assert_eq!(total_rows(&rows), 1, "{text}");
+        assert_eq!(
+            common::column_strings(&rows, 0),
+            vec![beacon_core::plan_validator::ALLOW_ALL_CALLER]
+        );
+        assert_eq!(common::column_strings(&rows, 1), vec![error]);
+        let id = common::column_strings(&rows, 3)[0].parse().unwrap();
+        let finished = rt.runtime.get_query_metrics(id).await.unwrap();
+        assert_eq!(total_rows(&finished), 0, "{text} did not finish");
+    }
+}
+
+/// A client such as Flight SQL asks for the schema first, and stops at the error.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_queries_record_an_error_of_the_schema_request() {
+    let rt = runtime("system-schema-failed-schema").await;
+    let query = beacon_core::query::Query::sql("SELECT fail_schema FROM nothing".to_string());
+    rt.runtime
+        .result_schema(query, rt.admin())
+        .await
+        .unwrap_err();
+    assert_eq!(total_rows(&failed_queries(&rt, "fail_schema").await), 1);
+}
+
 /// The query that reads the list of live queries is in the list.
 #[tokio::test(flavor = "multi_thread")]
 async fn running_queries_lists_the_query_that_reads_it() {
@@ -409,12 +480,14 @@ async fn running_queries_lists_the_query_that_reads_it() {
             "started_at",
             "elapsed_ms",
             "cpu_time_ms",
+            "input_rows",
+            "input_bytes",
             "result_num_rows",
             "query",
         ]
     );
     assert_eq!(common::column_strings(&batches, 2), vec!["running".to_string()]);
-    let query = &common::column_strings(&batches, 7)[0];
+    let query = &common::column_strings(&batches, 9)[0];
     assert!(query.contains("beacon.system.running_queries"), "{query}");
     let query_id = &common::column_strings(&batches, 0)[0];
     assert!(uuid::Uuid::parse_str(query_id).is_ok(), "{query_id}");

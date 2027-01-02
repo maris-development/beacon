@@ -13,6 +13,7 @@ mod comments;
 mod crawlers;
 mod datasets;
 mod external_tables;
+mod logs;
 mod queries;
 mod tables;
 
@@ -23,7 +24,7 @@ use crate::axum::security::SecurityAddon;
 #[openapi(
     modifiers(&SecurityAddon),
     tags(
-        (name = "admin", description = "Authenticated administrative endpoints (HTTP Basic auth or bearer token, super-user only) for managing crawlers and external tables, inspecting table configuration, and listing and cancelling live queries.")
+        (name = "admin", description = "Authenticated administrative endpoints (HTTP Basic auth or bearer token, super-user only) for managing crawlers and external tables, inspecting table configuration, listing and cancelling live queries, and reading the server log.")
     )
 )]
 pub struct AdminApiDoc;
@@ -56,6 +57,7 @@ pub(crate) fn setup_admin_router() -> (Router<Arc<Server>>, utoipa::openapi::Ope
         .routes(routes!(datasets::storage::dataset_storage))
         .routes(routes!(tables::list_table_config))
         .routes(routes!(tables::get_table_definition))
+        .routes(routes!(logs::list_logs))
         .routes(routes!(queries::list_queries))
         .routes(routes!(queries::get_query, queries::cancel_query))
         .routes(routes!(auth::list_users))

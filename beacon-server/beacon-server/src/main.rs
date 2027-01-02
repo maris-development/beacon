@@ -10,7 +10,7 @@ use anyhow::Context;
 use tokio::runtime::{Builder, Handle};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use beacon_server::{axum::setup_router, flight_sql, Server};
+use beacon_server::{axum::setup_router, flight_sql, server::logs::LogBuffer, Server};
 
 #[cfg(all(feature = "jemalloc", not(target_env = "msvc")))]
 use tikv_jemallocator::Jemalloc;
@@ -62,7 +62,8 @@ async fn async_main(
     config: Arc<beacon_server_config::Config>,
     query_runtime: Handle,
 ) -> anyhow::Result<()> {
-    let log_filter = setup_tracing(&config);
+    let logs = Arc::new(LogBuffer::default());
+    let log_filter = setup_tracing(&config, &logs);
     install_panic_hook();
 
     tracing::info!("Beacon v{}", BEACON_VERSION);
@@ -84,7 +85,7 @@ async fn async_main(
             .await
             .context("the server did not finish opening")??
     };
-    let server = Arc::new(server);
+    let server = Arc::new(server.with_logs(logs));
     // Keep both transports on the same server so metadata and access rules stay aligned.
     let router = setup_router(server.clone(), config.clone())?;
 
@@ -187,11 +188,13 @@ fn log_filter(level: &str) -> String {
 
 /// Configures the stdout and rolling-file tracing subscribers for the API process.
 ///
+/// `logs` gets each line too, for the admin API.
+///
 /// `BEACON_LOG_OUTPUT` (through `config`) selects stdout, the file, or both.
 /// `RUST_LOG` takes precedence when it is set, for the full `EnvFilter` syntax.
 /// `BEACON_LOG_LEVEL` (through `config`) sets the level otherwise. Returns the
 /// filter it applied, for the startup log.
-fn setup_tracing(config: &beacon_server_config::Config) -> String {
+fn setup_tracing(config: &beacon_server_config::Config, logs: &Arc<LogBuffer>) -> String {
     let output = config.server.log_output;
 
     let stdout_layer = output.to_stdout().then(tracing_subscriber::fmt::layer);
@@ -221,6 +224,7 @@ fn setup_tracing(config: &beacon_server_config::Config) -> String {
         .with(filter)
         .with(stdout_layer)
         .with(file_layer)
+        .with(logs.layer())
         .init();
 
     applied

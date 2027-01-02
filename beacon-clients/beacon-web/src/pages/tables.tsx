@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 import {
   AlertTriangle,
   Check,
@@ -18,7 +19,7 @@ import {
 import { cn } from "@/lib/utils";
 import { EMPTY_RESULT, resultFromTable } from "@/lib/arrow-result";
 import { useBeacon } from "@/lib/beacon-context";
-import { COLUMN_PAGE_SIZE, parseSchema } from "@/lib/schema";
+import { COLUMN_PAGE_SIZE, parseTableSchema, type SchemaColumn } from "@/lib/schema";
 import { errorMessage } from "@/lib/errors";
 import {
   filterTree,
@@ -35,7 +36,12 @@ import {
   type CatalogTree,
   type TableRef,
 } from "@/lib/catalog";
+import { copyText } from "@/lib/clipboard";
+import { takesComments } from "@/lib/comments";
+import { layoutSql } from "@/lib/sql-layout";
 import { PageContainer } from "@/components/app-shell";
+import { ColumnProfileView } from "@/components/column-profile";
+import { CommentText } from "@/components/comment-text";
 import { ResultsGrid } from "@/components/results-grid";
 import { InfoBanner } from "@/components/info-banner";
 import { CreateViewDialog } from "@/components/create-view-dialog";
@@ -73,7 +79,9 @@ type CreateTarget =
   | { kind: "external"; format: string };
 
 export function TablesPage() {
-  const [selected, setSelected] = React.useState<TableRef | null>(null);
+  // The query editor can send the table to show.
+  const sent = (useLocation().state as { table?: TableRef } | null)?.table;
+  const [selected, setSelected] = React.useState<TableRef | null>(sent ?? null);
   const [create, setCreate] = React.useState<CreateTarget | null>(null);
 
   const catalogsQuery = useCatalogTree();
@@ -178,7 +186,7 @@ function CatalogList({
 
   return (
     <Card className="flex w-72 shrink-0 flex-col overflow-hidden">
-      <div className="border-b px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="border-b px-3 py-2 text-xs font-medium text-muted-foreground">
         {tree.tables.length} tables in {tree.catalogs.length}{" "}
         {tree.catalogs.length === 1 ? "catalog" : "catalogs"}
       </div>
@@ -205,7 +213,7 @@ function CatalogList({
         )}
         {filtered.catalogs.map((catalog) => (
           <div key={catalog.name} className="mb-1">
-            <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-muted-foreground">
               <Database className="h-3.5 w-3.5" />
               <span className="truncate">{catalog.name}</span>
             </div>
@@ -284,7 +292,7 @@ function SchemaGroup({
                     : "hover:bg-secondary/60 text-muted-foreground",
                 )}
               >
-                <Table2 className="h-4 w-4 shrink-0 text-primary" />
+                <Table2 className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="truncate">{table.name}</span>
               </button>
             );
@@ -315,9 +323,12 @@ function TableDetail({
   const schemaQuery = useQuery({
     queryKey: ["table-schema", key],
     queryFn: async () =>
-      parseSchema(await beacon.tableSchema(name, { catalog: table.catalog, schema: table.schema })),
+      parseTableSchema(
+        await beacon.tableSchema(name, { catalog: table.catalog, schema: table.schema }),
+      ),
   });
-  const columns = schemaQuery.data ?? [];
+  const columns = schemaQuery.data?.columns ?? [];
+  const describable = takesComments(table, defaults);
   const [visible, setVisible] = React.useState(COLUMN_PAGE_SIZE);
   const [filter, setFilter] = React.useState("");
 
@@ -331,7 +342,9 @@ function TableDetail({
   const filtered = needle
     ? columns.filter(
         (c) =>
-          c.name.toLowerCase().includes(needle) || c.dataType.toLowerCase().includes(needle),
+          c.name.toLowerCase().includes(needle) ||
+          c.dataType.toLowerCase().includes(needle) ||
+          c.comment.toLowerCase().includes(needle),
       )
     : columns;
 
@@ -344,7 +357,7 @@ function TableDetail({
     <Card className="p-4">
       <div className="mb-3 flex items-center gap-2">
         <h2 className="flex items-center gap-2 text-base font-semibold">
-          <Table2 className="h-4 w-4 text-primary" /> {name}
+          <Table2 className="h-4 w-4 text-muted-foreground" /> {name}
         </h2>
         <span className="font-mono text-xs text-muted-foreground">{schemaLabel(table)}</span>
         <Badge variant="secondary">{tableKind(table)}</Badge>
@@ -353,6 +366,17 @@ function TableDetail({
           {manageable && <DeleteTableDialog name={name} onDeleted={onDeleted} />}
         </div>
       </div>
+      {schemaQuery.data && (describable || schemaQuery.data.comment) && (
+        <div className="-mt-1 mb-3 text-[13px]">
+          <CommentText
+            key={key}
+            table={table}
+            column={null}
+            comment={schemaQuery.data.comment}
+            editable={describable}
+          />
+        </div>
+      )}
       <Tabs defaultValue="schema" key={key}>
         <TabsList>
           <TabsTrigger value="schema">Schema</TabsTrigger>
@@ -378,7 +402,7 @@ function TableDetail({
                 <Input
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
-                  placeholder="Filter columns (e.g. TEMP)"
+                  placeholder="Filter by name, type or description"
                   className="h-8 pl-8"
                 />
               </div>
@@ -389,32 +413,25 @@ function TableDetail({
                       <TableHead>Column</TableHead>
                       <TableHead>Type</TableHead>
                       <TableHead>Nullable</TableHead>
+                      <TableHead className="w-1/2">Description</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {filtered.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={3} className="py-4 text-center text-muted-foreground">
-                          No columns match “{filter}”.
+                        <TableCell colSpan={4} className="py-4 text-center text-muted-foreground">
+                          {needle ? `No columns match “${filter}”.` : "This table has no columns."}
                         </TableCell>
                       </TableRow>
                     )}
                     {filtered.slice(0, visible).map((c) => (
-                      <TableRow key={c.name}>
-                        <TableCell className="font-mono">{c.name}</TableCell>
-                        <TableCell className="font-mono text-muted-foreground">
-                          {c.dataType}
-                        </TableCell>
-                        <TableCell>
-                          {c.nullable === undefined ? (
-                            "—"
-                          ) : (
-                            <Badge variant={c.nullable ? "muted" : "secondary"}>
-                              {c.nullable ? "nullable" : "required"}
-                            </Badge>
-                          )}
-                        </TableCell>
-                      </TableRow>
+                      <ColumnRow
+                        key={`${key} ${c.name}`}
+                        table={table}
+                        defaults={defaults}
+                        column={c}
+                        describable={describable}
+                      />
                     ))}
                   </TableBody>
                 </Table>
@@ -486,6 +503,66 @@ function RefreshMvButton({ table }: { table: TableRef }) {
 
 const PREVIEW_ROWS = 10;
 
+interface ColumnRowProps {
+  table: TableRef;
+  defaults: CatalogDefaults;
+  column: SchemaColumn;
+  describable: boolean;
+}
+
+/** One column of the schema. A click on its name opens the profile below it. */
+function ColumnRow({ table, defaults, column, describable }: ColumnRowProps) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <>
+      <TableRow className={cn(open && "border-b-0")}>
+        <TableCell className="font-mono">
+          <button
+            type="button"
+            aria-expanded={open}
+            title={open ? "Close the profile" : "Show the range and the empty values of this column"}
+            onClick={() => setOpen(!open)}
+            className="-ml-1 inline-flex items-center gap-1 rounded px-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronRight
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
+                open && "rotate-90",
+              )}
+            />
+            {column.name}
+          </button>
+        </TableCell>
+        <TableCell className="font-mono text-muted-foreground">{column.dataType}</TableCell>
+        <TableCell>
+          {column.nullable === undefined ? (
+            "—"
+          ) : (
+            <Badge variant={column.nullable ? "muted" : "secondary"}>
+              {column.nullable ? "nullable" : "required"}
+            </Badge>
+          )}
+        </TableCell>
+        <TableCell>
+          <CommentText
+            table={table}
+            column={column.name}
+            comment={column.comment}
+            editable={describable}
+          />
+        </TableCell>
+      </TableRow>
+      {open && (
+        <TableRow className="bg-muted/40 hover:bg-muted/40">
+          <TableCell colSpan={4} className="pl-8">
+            <ColumnProfileView table={table} defaults={defaults} column={column} />
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
+
 function TablePreview({ table, defaults }: { table: TableRef; defaults: CatalogDefaults }) {
   const beacon = useBeacon();
   const query = useQuery({
@@ -522,6 +599,8 @@ function TablePreview({ table, defaults }: { table: TableRef; defaults: CatalogD
   );
 }
 
+const SqlText = React.lazy(() => import("@/components/sql-text"));
+
 /** The statement that created the table (`SHOW CREATE TABLE`), with a copy button. */
 function TableDefinition({ table }: { table: TableRef }) {
   const beacon = useBeacon();
@@ -536,8 +615,7 @@ function TableDefinition({ table }: { table: TableRef }) {
   if (query.isError)
     return <Err msg={`Could not load the definition: ${errorMessage(query.error)}`} />;
 
-  const definition = query.data?.definition;
-  if (!definition)
+  if (!query.data?.definition)
     return (
       <p className="py-4 text-sm text-muted-foreground">
         Beacon has no stored statement for this table. Tables that a crawler made, and tables
@@ -545,14 +623,12 @@ function TableDefinition({ table }: { table: TableRef }) {
       </p>
     );
 
+  const definition = layoutSql(query.data.definition);
+
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(definition);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
+    if (!(await copyText(definition))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
   };
 
   return (
@@ -568,11 +644,13 @@ function TableDefinition({ table }: { table: TableRef }) {
           {copied ? "Copied" : "Copy"}
         </Button>
         <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words p-3 pr-24 font-mono text-[13px]">
-          {definition}
+          <React.Suspense fallback={definition}>
+            <SqlText sql={definition} />
+          </React.Suspense>
         </pre>
       </div>
       <p className="text-xs text-muted-foreground">
-        Beacon writes the statement again from its parsed form, so spacing and case can differ
+        Beacon writes the statement again from its parsed form, so the layout and case can differ
         from the text you sent. Secret option values show as <span className="font-mono">'***'</span>.
       </p>
     </div>

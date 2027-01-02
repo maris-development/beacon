@@ -5,7 +5,6 @@ import { AlertCircle, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { HeroBackdrop } from "@/components/hero-backdrop";
 import { SessionSplash } from "@/components/session-splash";
 import { useBeaconSession } from "@/lib/beacon-context";
 import {
@@ -57,19 +56,17 @@ export function LoginPage() {
   if (initializing) return <SessionSplash />;
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#0b1020] px-4">
-      <HeroBackdrop />
-      <div className="relative z-10 w-full max-w-sm">
-        <div className="beacon-rise mb-6 flex flex-col items-center gap-2 text-center">
-          <img src={assetUrl("beacon-logo-small.png")} alt="" className="h-16 w-16 drop-shadow-[0_0_18px_rgba(36,198,220,0.45)]" />
-          <h1 className="beacon-gradient-text text-3xl font-bold">Beacon Admin</h1>
-          <p className="text-sm text-white/60">Sign in with your administrator credentials.</p>
+    <div className="flex min-h-screen items-center justify-center bg-sidebar px-4 py-8">
+      <div className="w-full max-w-sm">
+        <div className="mb-6 flex flex-col items-center gap-1.5 text-center">
+          <img src={assetUrl("beacon-logo-small.png")} alt="" className="mb-2 h-10 w-10" />
+          <h1 className="text-xl font-semibold tracking-tight">Beacon Admin</h1>
+          <p className="text-sm text-muted-foreground">Sign in with your administrator credentials.</p>
         </div>
 
         <form
           onSubmit={handleSubmit}
-          className="beacon-rise space-y-4 rounded-lg border border-white/10 bg-card/95 p-6 shadow-2xl backdrop-blur"
-          style={{ animationDelay: "0.1s" }}
+          className="space-y-4 rounded-lg border bg-card p-6"
         >
           {!SAME_ORIGIN && (
             <div className="space-y-1.5">
@@ -121,7 +118,7 @@ export function LoginPage() {
           </Button>
         </form>
 
-        <p className="mt-4 text-center text-xs text-white/40">
+        <p className="mt-4 text-center text-xs text-muted-foreground">
           Credentials are stored in this browser and sent to the Beacon server as HTTP Basic auth.
         </p>
       </div>
