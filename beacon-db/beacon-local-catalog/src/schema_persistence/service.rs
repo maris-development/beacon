@@ -7,7 +7,6 @@ use datafusion::{
     catalog::TableProvider, datasource::ViewTable, error::DataFusionError,
     execution::object_store::ObjectStoreUrl, prelude::SessionContext,
 };
-use futures::StreamExt;
 
 #[derive(Clone)]
 pub struct SchemaPersistenceService {
@@ -52,34 +51,16 @@ impl SchemaPersistenceService {
             })
     }
 
+    /// Delete the stored definition of `table_name`. A definition that is not there is no error.
     pub async fn remove_persisted_table(&self, table_name: &str) -> datafusion::error::Result<()> {
-        let path = object_store::path::Path::from(table_name);
-        let table_object_store = self.table_object_store(table_name)?;
-
-        let mut removable_files = table_object_store.list(Some(&path));
-        while let Some(file) = removable_files.next().await {
-            match file {
-                Ok(file) => {
-                    if let Err(error) = table_object_store.delete(&file.location).await {
-                        tracing::error!(
-                            "Failed to delete file {:?} for table {}: {}",
-                            file.location,
-                            table_name,
-                            error
-                        );
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(
-                        "Failed to list files for table {} during deregistration: {}",
-                        table_name,
-                        error
-                    );
-                }
-            }
+        let store = self.table_object_store(table_name)?;
+        // Other data of the store can be below `<table_name>/`, so this deletes one file only.
+        match store.delete(&definition_path(table_name)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(error) => Err(DataFusionError::Plan(format!(
+                "Failed to delete the definition of table {table_name}: {error}"
+            ))),
         }
-
-        Ok(())
     }
 
     fn serialize_table_provider_definition(
@@ -103,7 +84,7 @@ impl SchemaPersistenceService {
         table_name: &str,
         table_json: String,
     ) -> datafusion::error::Result<()> {
-        let path = object_store::path::Path::from(format!("{}/table.json", table_name));
+        let path = definition_path(table_name);
         let table_object_store = self.table_object_store(table_name)?;
 
         table_object_store
@@ -118,6 +99,11 @@ impl SchemaPersistenceService {
 
         Ok(())
     }
+}
+
+/// The file of the store that holds the definition of `table_name`.
+fn definition_path(table_name: &str) -> object_store::path::Path {
+    object_store::path::Path::from(format!("{table_name}/table.json"))
 }
 
 /// Reconstruct a serializable [`TableDefinition`] from a live table provider by

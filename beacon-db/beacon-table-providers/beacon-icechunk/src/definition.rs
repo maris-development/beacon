@@ -24,7 +24,8 @@ pub struct IcechunkTableDefinition {
     /// store) or `s3://bucket/argo/repo`.
     pub location: String,
     /// Table OPTIONS: `branch` / `tag` / `snapshot` select the version,
-    /// `read_dimensions` narrows the variables that are read.
+    /// `read_dimensions` narrows the variables that are read,
+    /// `virtual_chunk_containers` permits virtual chunks below these URL prefixes.
     pub options: HashMap<String, String>,
     /// Original `CREATE EXTERNAL TABLE` SQL, if available.
     pub definition: Option<String>,

@@ -26,8 +26,10 @@ use zarrs_icechunk::icechunk::Repository;
 
 use crate::definition::IcechunkTableDefinition;
 use crate::repository::{
-    IcechunkVersion, ResolvedLocation, open_repository, resolve_location, version_storage,
+    IcechunkVersion, ResolvedLocation, open_repository_with_virtual_chunks, resolve_location,
+    version_storage,
 };
+use crate::virtual_chunks::PermittedPrefixes;
 
 /// The zarr node path of a repository's root group. Icechunk keeps the whole
 /// hierarchy under it.
@@ -71,12 +73,15 @@ impl IcechunkTable {
         let version = IcechunkVersion::from_options(&definition.options)?;
         let read_dimensions = read_dimensions_option(&definition);
         let skip_unbroadcastable = skip_unbroadcastable_option(&definition)?;
+        let permitted = PermittedPrefixes::from_options(&definition.options)?;
 
         let ResolvedLocation {
             backend,
             object_store_url,
         } = resolve_location(session, &definition.location)?;
-        let repository = Arc::new(open_repository(&backend).await?);
+        let repository = Arc::new(
+            open_repository_with_virtual_chunks(session, &backend, &permitted).await?,
+        );
         let storage = version_storage(&repository, &version).await?;
 
         let schema = schema_from_group_path(

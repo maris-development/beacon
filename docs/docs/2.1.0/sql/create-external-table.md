@@ -261,6 +261,7 @@ the details and more examples.
 | `branch` | Branch name | `main` | `ICECHUNK`. Read the tip of this branch. See [Icechunk](/docs/2.1.0/formats/icechunk-reference#options). |
 | `tag` | Tag name | None | `ICECHUNK`. Read this tag. |
 | `snapshot` | Snapshot id | None | `ICECHUNK`. Read this snapshot. |
+| `virtual_chunk_containers` | List of URL prefixes | None | `ICECHUNK`. Read the virtual chunks below these prefixes. See [Virtual chunk references](/docs/2.1.0/formats/icechunk-reference#virtual-chunk-references). |
 
 An Icechunk table takes one of `branch`, `tag` and `snapshot`.
 
